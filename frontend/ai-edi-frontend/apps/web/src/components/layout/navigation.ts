@@ -1,0 +1,20 @@
+/** Sections of a page reached from the sidebar; the first one is the page's default. */
+export const subNavigation: Record<string, [string, string][]> = {
+  "ai-settings": [
+    ["model", "模型与角色"],
+    ["agent", "Agent 运行"],
+    ["mcp", "MCP 工具"],
+    ["logs", "日志连接"],
+    ["analysis", "自动分析"],
+  ],
+  "edi-settings": [
+    ["runtime", "运行参数"],
+    ["archive", "归档"],
+  ],
+}
+export function currentTab(path: string, tab: string) {
+  if (path === "ai-settings" && tab === "providers") return "model"
+  const tabs = subNavigation[path]
+  if (!tabs) return ""
+  return tabs.some(([id]) => id === tab) ? tab : tabs[0]![0]
+}

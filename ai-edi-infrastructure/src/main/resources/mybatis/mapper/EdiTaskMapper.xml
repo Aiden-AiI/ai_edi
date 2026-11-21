@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.yt.ai.infrastructure.dao.IEdiTaskDao">
+
+    <sql id="cols">
+        id, task_type, biz_key, payload, status, retry_count, max_retry, next_run_at,
+        owner, lease_until, last_error, create_time, update_time
+    </sql>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id" keyColumn="id">
+        INSERT INTO edi_task (
+            task_type, biz_key, payload, status, retry_count, max_retry, next_run_at,
+            owner, lease_until, last_error, create_time, update_time
+        ) VALUES (
+            #{taskType}, #{bizKey}, #{payload}, #{status}, #{retryCount}, #{maxRetry},
+            <choose>
+                <when test="nextRunAt != null">#{nextRunAt}</when>
+                <otherwise>NOW()</otherwise>
+            </choose>,
+            #{owner}, #{leaseUntil}, #{lastError}, NOW(), NOW()
+        )
+    </insert>
+
+    <select id="selectById" resultType="com.yt.ai.infrastructure.dao.po.EdiTaskPO">
+        SELECT <include refid="cols"/>
+        FROM edi_task
+        WHERE id = #{id}
+    </select>
+
+    <select id="selectByTypeAndBizKey" resultType="com.yt.ai.infrastructure.dao.po.EdiTaskPO">
+        SELECT <include refid="cols"/>
+        FROM edi_task
+        WHERE task_type = #{taskType} AND biz_key = #{bizKey}
+    </select>
+
+    <select id="selectClaimCandidate" resultType="com.yt.ai.infrastructure.dao.po.EdiTaskPO">
+        SELECT <include refid="cols"/>
+        FROM edi_task
+        WHERE ((status IN ('PENDING', 'FAILED') AND next_run_at &lt;= NOW())
+            OR (status = 'RUNNING' AND lease_until &lt; NOW()))
+        ORDER BY id
+        LIMIT 1
+    </select>
+
+    <update id="claim">
+        UPDATE edi_task
+        SET status = 'RUNNING', owner = #{owner}, lease_until = #{leaseUntil}, update_time = NOW()
+        WHERE id = #{id}
+          AND ((status IN ('PENDING', 'FAILED') AND next_run_at &lt;= NOW())
+            OR (status = 'RUNNING' AND lease_until &lt; NOW()))
+    </update>
+
+    <select id="lockOwnedTask" resultType="java.lang.Long" useCache="false" flushCache="true">
+        SELECT id FROM edi_task
+        WHERE id = #{id} AND owner = #{owner} AND status = 'RUNNING' AND lease_until &gt; NOW()
+        FOR UPDATE
+    </select>
+
+    <update id="markSuccess">
+        UPDATE edi_task
+        SET status = 'SUCCESS', last_error = NULL, owner = NULL, lease_until = NULL, update_time = NOW()
+        WHERE id = #{id} AND owner = #{owner} AND status = 'RUNNING'
+    </update>
+
+    <update id="markFailed">
+        UPDATE edi_task
+        SET status = #{status},
+            last_error = #{lastError},
+            next_run_at = #{nextRunAt},
+            retry_count = retry_count + 1,
+            owner = NULL,
+            lease_until = NULL,
+            update_time = NOW()
+        WHERE id = #{id} AND owner = #{owner} AND status = 'RUNNING'
+    </update>
+
+</mapper>

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.yt.ai.infrastructure.dao.IEdiDocRuleDao">
+
+    <select id="selectValue" resultType="java.lang.String">
+        SELECT rule_value
+        FROM edi_doc_rule
+        WHERE partner_code = #{partnerCode}
+          AND doc_type = #{docType}
+          AND rule_key = #{ruleKey}
+    </select>
+
+</mapper>

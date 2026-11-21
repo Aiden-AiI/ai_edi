@@ -1,0 +1,31 @@
+{
+  "OrderConfirmation": {
+    "ConfirmationStatus": "AC",
+    "OrderConfirmDate": "20261005",
+    "OrderDetails": {
+      "OrderItem": [
+        {
+          "AcesPartName": "YHTFF00007",
+          "UnitPrice": "99.00000000",
+          "UnitOfMeasure": "EA",
+          "EstShipDate": "20261007",
+          "Quantity": "1",
+          "DistributorSKU": "S176192",
+          "LineNumber": "1"
+        }
+      ]
+    },
+    "DistributorInfo": {
+      "SupplierID": "4659",
+      "DistributorOrderId": "5843944",
+      "DistributorOrderDate": "20261005",
+      "ShipVia": "STANDARD SHIPPING"
+    },
+    "OrderSummary": {
+      "TotalAmountOfOrder": "99.00000000",
+      "TotalNumberOfItems": "1"
+    },
+    "DocumentType": "00",
+    "OrderId": "SO1060528461"
+  }
+}

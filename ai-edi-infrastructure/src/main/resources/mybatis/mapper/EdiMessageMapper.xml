@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.yt.ai.infrastructure.dao.IEdiMessageDao">
+
+    <sql id="cols">
+        id, message_no, partner_code, direction, as2_message_id, raw_path, payload_path,
+        payload_size, payload_sha256, status, mdn_status, mdn_mic, error_code, error_message,
+        shadow, create_time, update_time
+    </sql>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id" keyColumn="id">
+        INSERT INTO edi_message (
+            message_no, partner_code, direction, as2_message_id, raw_path, payload_path,
+            payload_size, payload_sha256, status, mdn_status, mdn_mic, error_code, error_message,
+            shadow, create_time, update_time
+        ) VALUES (
+            #{messageNo}, #{partnerCode}, #{direction}, #{as2MessageId}, #{rawPath}, #{payloadPath},
+            #{payloadSize}, #{payloadSha256}, #{status}, #{mdnStatus}, #{mdnMic}, #{errorCode}, #{errorMessage},
+            #{shadow}, NOW(), NOW()
+        )
+    </insert>
+
+    <update id="updateById">
+        UPDATE edi_message SET
+            partner_code = #{partnerCode},
+            direction = #{direction},
+            as2_message_id = #{as2MessageId},
+            raw_path = #{rawPath},
+            payload_path = #{payloadPath},
+            payload_size = #{payloadSize},
+            payload_sha256 = #{payloadSha256},
+            status = #{status},
+            mdn_status = #{mdnStatus},
+            mdn_mic = #{mdnMic},
+            error_code = #{errorCode},
+            error_message = #{errorMessage},
+            shadow = #{shadow},
+            update_time = NOW()
+        WHERE id = #{id}
+    </update>
+
+    <select id="selectById" resultType="com.yt.ai.infrastructure.dao.po.EdiMessagePO">
+        SELECT <include refid="cols"/>
+        FROM edi_message
+        WHERE id = #{id}
+    </select>
+
+    <select id="selectByMessageNo" resultType="com.yt.ai.infrastructure.dao.po.EdiMessagePO">
+        SELECT <include refid="cols"/>
+        FROM edi_message
+        WHERE message_no = #{messageNo}
+    </select>
+
+    <select id="selectByAs2MessageId" resultType="com.yt.ai.infrastructure.dao.po.EdiMessagePO">
+        SELECT <include refid="cols"/>
+        FROM edi_message
+        WHERE partner_code = #{partnerCode}
+          AND direction = #{direction}
+          AND as2_message_id = #{as2MessageId}
+    </select>
+
+    <select id="list" resultType="com.yt.ai.infrastructure.dao.po.EdiMessagePO">
+        SELECT DISTINCT m.id, m.message_no, m.partner_code, m.direction, m.as2_message_id,
+               m.raw_path, m.payload_path, m.payload_size, m.payload_sha256, m.status,
+               m.mdn_status, m.mdn_mic, m.error_code, m.error_message, m.shadow,
+               m.create_time, m.update_time
+        FROM edi_message m
+        <if test="docType != null">
+            INNER JOIN edi_interchange i ON i.message_id = m.id
+        </if>
+        <where>
+            <if test="partnerCode != null">
+                AND m.partner_code = #{partnerCode}
+            </if>
+            <if test="status != null">
+                AND m.status = #{status}
+            </if>
+            <if test="docType != null">
+                AND i.doc_type = #{docType}
+            </if>
+        </where>
+        ORDER BY m.id DESC
+        LIMIT #{limit}
+    </select>
+
+</mapper>

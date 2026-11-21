@@ -1,0 +1,75 @@
+spring:
+  config:
+    name: ai-edi-app
+    import: "optional:file:.env.local[.properties],optional:file:../.env.local[.properties]"
+  profiles:
+    # 缺省仅用于本地开发；生产镜像必须显式设置 SPRING_PROFILES_ACTIVE=prod。
+    active: ${SPRING_PROFILES_ACTIVE:dev}
+  ai:
+    openai:
+      base-url: ${OPENAI_BASE_URL:https://apihub.agnes-ai.com}
+      api-key: ${OPENAI_API_KEY:}
+      chat:
+        completions-path: /v1/chat/completions
+        options:
+          model: ${OPENAI_MODEL:agnes-2.5-flash}
+  servlet:
+    multipart:
+      max-file-size: 8MB
+      max-request-size: 9MB
+  # 停机等待在途请求结束；与 server.shutdown=graceful 配合使用。
+  lifecycle:
+    timeout-per-shutdown-phase: 65s
+
+# 联调文件持久化；密钥密码和管理令牌不入库、不返回前端。
+edi:
+  # 公司 OA（统一身份）登录。未启用时管理接口维持本机直连/访问令牌方式。
+  auth:
+    enabled: ${EDI_OA_AUTH_ENABLED:false}
+    oa-base-url: ${EDI_OA_BASE_URL:}
+    connect-timeout-ms: ${EDI_OA_CONNECT_TIMEOUT_MS:5000}
+    read-timeout-ms: ${EDI_OA_READ_TIMEOUT_MS:10000}
+    # 登录后再调 OA 复核签名；OA 侧异常时登录失败（fail closed）。
+    recheck-enabled: ${EDI_OA_RECHECK_ENABLED:true}
+    # OA 约定的口令加盐值（loginpw = md5(key+password+key)）；仅在 OA 侧变更时才需覆盖
+    crypt-key: ${EDI_OA_CRYPT_KEY:%^&*f1l5ds%3#cx}
+    session-ttl-minutes: ${EDI_SESSION_TTL_MINUTES:480}
+    max-sessions: ${EDI_SESSION_MAX:5000}
+    # TLS 在 nginx 终止时需显式开启，否则浏览器不会保存 Secure Cookie。
+    cookie-secure: ${EDI_SESSION_COOKIE_SECURE:false}
+  inventory846:
+    max-upload-bytes: ${EDI_INVENTORY846_MAX_UPLOAD_BYTES:268435456}
+  webhook:
+    # Only explicitly trusted socket peers may supply X-Forwarded-For (comma-separated numeric IP/CIDR).
+    trusted-proxies: ${EDI_WEBHOOK_TRUSTED_PROXIES:}
+    allow-anonymous: ${EDI_WEBHOOK_ALLOW_ANONYMOUS:false}
+  as2:
+    data-dir: ${EDI_AS2_DATA_DIR:data/as2}
+    keystore-password: ${EDI_AS2_KEYSTORE_PASSWORD:}
+    admin-token: ${EDI_AS2_ADMIN_TOKEN:}
+
+    # Each receiver bounds crypto/memory use; duplicate Message-ID uses a database receive lock.
+    receive-concurrency: ${EDI_AS2_RECEIVE_CONCURRENCY:8}
+    allow-empty-cidr: ${EDI_AS2_ALLOW_EMPTY_CIDR:false}
+    allow-unsigned-inbound: ${EDI_AS2_ALLOW_UNSIGNED_INBOUND:false}
+    allow-unencrypted-inbound: ${EDI_AS2_ALLOW_UNENCRYPTED_INBOUND:false}
+  order850:
+    schema-init-enabled: ${EDI_ORDER850_SCHEMA_INIT_ENABLED:true}
+    schema-guard-enabled: ${EDI_ORDER850_SCHEMA_GUARD_ENABLED:true}
+    poll-ms: ${EDI_ORDER850_POLL_MS:1000}
+    lease-ms: ${EDI_ORDER850_LEASE_MS:120000}
+    concurrency:
+      global: ${EDI_ORDER850_GLOBAL_CONCURRENCY:8}
+      per-partner: ${EDI_ORDER850_PARTNER_CONCURRENCY:2}
+      queue-capacity: ${EDI_ORDER850_QUEUE_CAPACITY:64}
+
+# Natural-language mapping draft generation (OpenAI-compatible chat/completions URL).
+# 注意：当前映射草稿会把报文体样本（sourceXml）发给模型，凭据不会外发。
+# 涉及真实订单/库存时须先脱敏或改用私有化部署模型。
+
+# Webhook source IP is evaluated from the socket before explicit trusted-proxy processing.
+server:
+  forward-headers-strategy: none
+  # 发布/重启时先停止接收、等在途 AS2 接收与 MDN 回执结束，避免伙伴侧重传。
+  shutdown: graceful
+

@@ -1,0 +1,64 @@
+{
+  "templateOnly": true,
+  "environment": "TEST",
+  "partnerCode": "REPLACE_WITH_TEST_PARTNER_CODE",
+  "partnerName": "REPLACE_WITH_TEST_PARTNER_NAME",
+  "self": {
+    "as2Id": "REPLACE_WITH_SELF_TEST_AS2_ID",
+    "receiveUrl": "https://self.example.invalid/as2/receive",
+    "asyncMdnUrl": "https://self.example.invalid/as2/mdn",
+    "signingIdentityRef": "REPLACE_WITH_LOCAL_SECRET_REFERENCE",
+    "decryptionIdentityRef": "REPLACE_WITH_LOCAL_SECRET_REFERENCE"
+  },
+  "partner": {
+    "as2Id": "REPLACE_WITH_PARTNER_TEST_AS2_ID",
+    "receiveUrl": "https://partner.example.invalid/as2/receive",
+    "verificationCertificateFile": "REPLACE_WITH_PARTNER_PUBLIC_CERTIFICATE_PATH",
+    "encryptionCertificateFile": "REPLACE_WITH_PARTNER_PUBLIC_CERTIFICATE_PATH"
+  },
+  "outbound": {
+    "sign": null,
+    "signAlgorithm": null,
+    "encrypt": null,
+    "encryptAlgorithm": null,
+    "compress": null,
+    "contentType": "application/edi-x12"
+  },
+  "inbound": {
+    "requireSignature": null,
+    "allowedSignAlgorithms": [],
+    "requireEncryption": null,
+    "allowedEncryptAlgorithms": [],
+    "allowCompression": null
+  },
+  "mdn": {
+    "request": null,
+    "mode": null,
+    "requireSignature": null,
+    "micAlgorithms": [],
+    "waitTimeoutSeconds": null,
+    "allowedPartnerCallbackUrls": []
+  },
+  "network": {
+    "restrictSourceIps": null,
+    "partnerSourceCidrs": [],
+    "selfOutboundPublicIps": [],
+    "httpAuthType": null,
+    "httpCredentialRef": null,
+    "requireMutualTls": null,
+    "tlsClientIdentityRef": null
+  },
+  "delivery": {
+    "connectTimeoutSeconds": null,
+    "responseTimeoutSeconds": null,
+    "retryIntervalSeconds": null,
+    "maxRetries": null,
+    "maxPayloadBytes": null
+  },
+  "testPlan": {
+    "partnerReady": false,
+    "agreedTestPayloadFile": "REPLACE_WITH_AGREED_TEST_PAYLOAD_PATH",
+    "allowBusinessPlatformWrites": false,
+    "allowProductionRoutingChanges": false
+  }
+}

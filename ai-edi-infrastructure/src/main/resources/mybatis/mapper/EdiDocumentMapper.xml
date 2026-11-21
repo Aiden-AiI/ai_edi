@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.yt.ai.infrastructure.dao.IEdiDocumentDao">
+
+    <sql id="cols">
+        id, partner_code, po_number, doc_type, direction, interchange_id, platform_ref,
+        status, line_count, total_qty, total_amount, content_json, create_time, update_time
+    </sql>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id" keyColumn="id">
+        INSERT INTO edi_document (
+            partner_code, po_number, doc_type, direction, interchange_id, platform_ref,
+            status, line_count, total_qty, total_amount, content_json, create_time, update_time
+        ) VALUES (
+            #{partnerCode}, #{poNumber}, #{docType}, #{direction}, #{interchangeId}, #{platformRef},
+            #{status}, #{lineCount}, #{totalQty}, #{totalAmount}, #{contentJson}, NOW(), NOW()
+        )
+    </insert>
+
+    <update id="updateById">
+        UPDATE edi_document SET
+            partner_code = #{partnerCode},
+            po_number = #{poNumber},
+            doc_type = #{docType},
+            direction = #{direction},
+            interchange_id = #{interchangeId},
+            platform_ref = #{platformRef},
+            status = #{status},
+            line_count = #{lineCount},
+            total_qty = #{totalQty},
+            total_amount = #{totalAmount},
+            content_json = #{contentJson},
+            update_time = NOW()
+        WHERE id = #{id}
+    </update>
+
+    <select id="selectByPartnerPoDocType" resultType="com.yt.ai.infrastructure.dao.po.EdiDocumentPO">
+        SELECT <include refid="cols"/>
+        FROM edi_document
+        WHERE partner_code = #{partnerCode}
+          AND po_number = #{poNumber}
+          AND doc_type = #{docType}
+        ORDER BY id DESC
+        LIMIT 1
+    </select>
+
+    <select id="selectByPartnerPo" resultType="com.yt.ai.infrastructure.dao.po.EdiDocumentPO">
+        SELECT <include refid="cols"/>
+        FROM edi_document
+        WHERE partner_code = #{partnerCode}
+          AND po_number = #{poNumber}
+        ORDER BY id
+    </select>
+
+</mapper>

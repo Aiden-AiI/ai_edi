@@ -1,0 +1,74 @@
+server:
+  port: 8091
+  # 前端产物约 2MB，压缩后首屏显著变小
+  compression:
+    enabled: true
+    min-response-size: 1024
+
+# 线程池配置
+thread:
+  pool:
+    executor:
+      config:
+        core-pool-size: 20
+        max-pool-size: 50
+        keep-alive-time: 5000
+        block-queue-size: 5000
+        policy: CallerRunsPolicy
+
+# 数据库配置；生产环境通过环境变量注入
+spring:
+  datasource:
+    username: ${DB_USERNAME}
+    password: ${DB_PASSWORD}
+    url: ${DB_URL}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    type: com.zaxxer.hikari.HikariDataSource
+    hikari:
+      pool-name: AiEdi_HikariCP
+      minimum-idle: 2
+      maximum-pool-size: 10
+      idle-timeout: 60000
+      max-lifetime: 300000
+      keepalive-time: 60000
+      connection-timeout: 10000
+      validation-timeout: 3000
+      auto-commit: true
+
+mybatis:
+  mapper-locations: classpath*:/mybatis/mapper/*.xml
+  config-location: classpath:/mybatis/config/mybatis-config.xml
+
+# 日志
+logging:
+  level:
+    root: info
+  config: classpath:logback-spring.xml
+  # 容器内需挂卷；与 Dockerfile 的 LOG_PATH 对应
+  path: ${LOG_PATH:./data/log}
+
+edi:
+  # 生产默认走公司 OA 统一身份登录
+  auth:
+    enabled: ${EDI_OA_AUTH_ENABLED:true}
+    oa-base-url: ${EDI_OA_BASE_URL:https://ytoms-api.cht-group.net}
+    cookie-secure: ${EDI_SESSION_COOKIE_SECURE:true}
+  webhook:
+    allow-anonymous: ${EDI_WEBHOOK_ALLOW_ANONYMOUS:false}
+  order850:
+    schema-init-enabled: ${EDI_ORDER850_SCHEMA_INIT_ENABLED:false}
+    schema-guard-enabled: ${EDI_ORDER850_SCHEMA_GUARD_ENABLED:true}
+  as2:
+    allow-empty-cidr: ${EDI_AS2_ALLOW_EMPTY_CIDR:false}
+    allow-unsigned-inbound: ${EDI_AS2_ALLOW_UNSIGNED_INBOUND:false}
+    allow-unencrypted-inbound: ${EDI_AS2_ALLOW_UNENCRYPTED_INBOUND:false}
+  storage:
+    root: ${EDI_STORAGE_ROOT:./data/edi}
+  shadow:
+    enabled: true
+    inbox: ${EDI_SHADOW_INBOX:./data/edi/inbox}
+    scan-ms: 5000
+  task:
+    poll-ms: 2000
+    batch-size: 10
+    lease-minutes: 5

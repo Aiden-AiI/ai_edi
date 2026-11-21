@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.yt.ai.infrastructure.dao.IEdiProcessLogDao">
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id" keyColumn="id">
+        INSERT INTO edi_process_log (message_id, step, result, detail, create_time)
+        VALUES (#{messageId}, #{step}, #{result}, #{detail}, NOW())
+    </insert>
+
+    <select id="selectByMessageId" resultType="com.yt.ai.infrastructure.dao.po.EdiProcessLogPO">
+        SELECT id, message_id, step, result, detail, create_time
+        FROM edi_process_log
+        WHERE message_id = #{messageId}
+        ORDER BY id
+    </select>
+
+</mapper>

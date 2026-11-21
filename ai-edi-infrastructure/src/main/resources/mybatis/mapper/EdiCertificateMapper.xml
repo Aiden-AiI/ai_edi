@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.yt.ai.infrastructure.dao.IEdiCertificateDao">
+
+    <sql id="cols">
+        id, partner_code, usage_type, status, subject_dn, issuer_dn, serial_number,
+        fingerprint_sha256, not_before, not_after, cert_pem, keystore_alias,
+        create_time, update_time
+    </sql>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id" keyColumn="id">
+        INSERT INTO edi_certificate (
+            partner_code, usage_type, status, subject_dn, issuer_dn, serial_number,
+            fingerprint_sha256, not_before, not_after, cert_pem, keystore_alias,
+            create_time, update_time
+        ) VALUES (
+            #{partnerCode}, #{usageType}, #{status}, #{subjectDn}, #{issuerDn}, #{serialNumber},
+            #{fingerprintSha256}, #{notBefore}, #{notAfter}, #{certPem}, #{keystoreAlias},
+            NOW(), NOW()
+        )
+    </insert>
+
+    <select id="selectUsablePartnerCerts" resultType="com.yt.ai.infrastructure.dao.po.EdiCertificatePO">
+        SELECT <include refid="cols"/>
+        FROM edi_certificate
+        WHERE partner_code = #{partnerCode}
+          AND usage_type = 'PARTNER_PUBLIC'
+          AND status IN ('ACTIVE', 'PARALLEL')
+        ORDER BY id
+    </select>
+
+    <select id="selectActiveSelf" resultType="com.yt.ai.infrastructure.dao.po.EdiCertificatePO">
+        SELECT <include refid="cols"/>
+        FROM edi_certificate
+        WHERE usage_type = 'SELF_PRIVATE'
+          AND status = 'ACTIVE'
+          AND partner_code IS NULL
+        ORDER BY id DESC
+        LIMIT 1
+    </select>
+
+</mapper>

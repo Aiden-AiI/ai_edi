@@ -1,0 +1,30 @@
+{
+  "ASN": {
+    "SupplierId": "4659",
+    "AsnTime": "1304",
+    "TotalWeight": "1",
+    "DistributorOrderId": "5844557",
+    "Packages": [
+      {
+        "Tracking": {
+          "TrackingNumber": "9235990407538200948438",
+          "ShipVia": "USPS"
+        },
+        "WeightUnit": "LB",
+        "Items": [
+          {
+            "ACESPartName": "APAPT014",
+            "QtyShipped": 1,
+            "DistributorSKU": "SD56821"
+          }
+        ],
+        "ShipDate": "20261006",
+        "Weight": "1"
+      }
+    ],
+    "AsnNumber": "SP1598836963",
+    "TotalWeightUnit": "LB",
+    "AsnDate": "20261005",
+    "OrderId": "SO1060495434"
+  }
+}

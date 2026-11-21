@@ -1,0 +1,240 @@
+/* 登录专属视觉：暗夜数据交换星图 + 高对比玻璃登录卡，不影响后台设计令牌。 */
+.edi-login {
+  --login-void: #07101c;
+  --login-panel: #0d1826;
+  --login-text: #edf6ff;
+  --login-muted: #91a5b9;
+  --login-cyan: #59e4d2;
+  --login-blue: #6c91ff;
+  position: relative;
+  isolation: isolate;
+  min-height: 100dvh;
+  overflow: hidden;
+  background: var(--login-void);
+  color: var(--login-text);
+  font-family: "Inter Variable", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+.edi-login::before {
+  content: "";
+  position: absolute;
+  z-index: -2;
+  inset: 0;
+  opacity: .22;
+  background-image: linear-gradient(#7b9ab810 1px, transparent 1px), linear-gradient(90deg, #7b9ab810 1px, transparent 1px);
+  background-size: 56px 56px;
+  mask-image: linear-gradient(to bottom, #000, transparent 85%);
+  pointer-events: none;
+}
+.edi-login-aurora {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.edi-login-aurora::before,
+.edi-login-aurora::after {
+  content: "";
+  position: absolute;
+  border-radius: 50%;
+  filter: blur(2px);
+}
+.edi-login-aurora::before {
+  width: 920px;
+  height: 720px;
+  left: -280px;
+  top: -260px;
+  background: radial-gradient(ellipse, #1d5b70 0%, #163a5c 36%, transparent 70%);
+  opacity: .58;
+}
+.edi-login-aurora::after {
+  width: 760px;
+  height: 680px;
+  right: -220px;
+  bottom: -280px;
+  background: radial-gradient(ellipse, #273d81 0%, #172e58 42%, transparent 72%);
+  opacity: .48;
+}
+.edi-login-topbar,
+.edi-login-layout,
+.edi-login-footer {
+  width: min(1500px, calc(100% - 96px));
+  margin-inline: auto;
+}
+.edi-login-topbar {
+  min-height: 100px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+}
+.edi-login-brand-title { display: flex; align-items: center; gap: 13px; }
+.edi-login-mark {
+  width: 43px;
+  height: 43px;
+  display: grid;
+  place-items: center;
+  border: 1px solid #7ee9da42;
+  border-radius: 11px;
+  background: #59e4d20c;
+  color: var(--login-cyan);
+  box-shadow: inset 0 0 18px #59e4d208;
+}
+.edi-login-mark svg { width: 34px; height: 34px; }
+.edi-login-wordmark { color: #f2f8ff; font-size: 21px; font-weight: 680; line-height: 1; letter-spacing: -.035em; }
+.edi-login-wordmark small { display: block; margin-top: 7px; color: #8299b0; font-size: 8px; font-weight: 550; letter-spacing: .17em; }
+.edi-login-language { display: flex; align-items: center; gap: 8px; color: #9fb1c2; font-size: 12px; }
+.edi-login-language svg { width: 17px; height: 17px; color: #6fd6c8; }
+.edi-login-layout {
+  min-height: calc(100dvh - 164px);
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(410px, 470px);
+  align-items: center;
+  gap: clamp(48px, 7vw, 120px);
+  padding: 24px 0 48px;
+}
+.edi-login-story { min-width: 0; max-width: 700px; }
+.edi-login-intro { margin-bottom: 34px; }
+.edi-login-eyebrow { display: flex; align-items: center; gap: 10px; color: #8ca8bc; font-size: 10px; font-weight: 600; letter-spacing: .2em; }
+.edi-login-eyebrow i { width: 22px; height: 1px; background: var(--login-cyan); box-shadow: 0 0 8px #59e4d288; }
+.edi-login-intro h2 { margin: 20px 0 20px; color: #f1f7ff; font-size: clamp(42px, 4.15vw, 66px); font-weight: 580; line-height: 1.22; letter-spacing: -.06em; text-wrap: balance; }
+.edi-login-intro h2 span { color: #b8c9da; font-weight: 480; }
+.edi-login-intro p { max-width: 510px; margin: 0; color: var(--login-muted); font-size: 14px; line-height: 1.85; }
+.edi-exchange { position: relative; max-width: 640px; }
+.edi-exchange-head,
+.edi-exchange-foot { display: flex; align-items: center; justify-content: space-between; gap: 16px; color: #718ba2; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 9px; letter-spacing: .12em; }
+.edi-exchange-head { padding: 12px 2px; border-bottom: 1px solid #718ca01f; }
+.edi-exchange-head > span:last-child { display: flex; align-items: center; gap: 7px; color: #8ca4b7; font-family: inherit; letter-spacing: .03em; }
+.edi-exchange-head i { width: 5px; height: 5px; border-radius: 50%; background: var(--login-cyan); box-shadow: 0 0 8px #59e4d299; }
+.edi-exchange-map { display: block; width: 100%; height: auto; }
+.edi-exchange-foot { justify-content: flex-start; gap: 30px; padding: 12px 2px; border-top: 1px solid #718ca01f; font-size: 8px; }
+.edi-login-capabilities { display: flex; flex-wrap: wrap; gap: 28px; margin-top: 24px; color: #9db0c1; font-size: 11px; }
+.edi-login-capabilities span { display: flex; align-items: center; gap: 8px; }
+.edi-login-capabilities i { width: 4px; height: 4px; border-radius: 50%; background: #5f7e96; }
+.edi-login-panel { position: relative; width: 100%; min-width: 0; }
+.edi-login-panel::before {
+  content: "";
+  position: absolute;
+  inset: 12% -12% -8%;
+  z-index: -1;
+  background: radial-gradient(ellipse, #4c73cf2e, transparent 66%);
+  filter: blur(34px);
+  pointer-events: none;
+}
+.edi-login-card {
+  min-height: 568px;
+  padding: 36px;
+  border: 1px solid #ffffffd9;
+  border-radius: 18px;
+  background: rgb(248 251 255 / 96%);
+  color: #16243a;
+  box-shadow: 0 30px 90px #00000042, 0 2px 8px #07101c26, inset 0 1px 0 #fff;
+  backdrop-filter: blur(22px);
+}
+.edi-login-card-eyebrow { color: #60738a; font-size: 9px; font-weight: 650; letter-spacing: .19em; }
+.edi-login-card-head h1 { margin: 9px 0 8px; color: #122238; font-size: 32px; font-weight: 650; line-height: 1.35; letter-spacing: -.045em; }
+.edi-login-card-head p { margin: 0; color: #60738a; font-size: 13px; line-height: 1.7; }
+.edi-login-methods { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin: 26px 0 25px; padding: 4px; border: 1px solid #dfe6ef; border-radius: 10px; background: #eaf0f6; }
+.edi-login-methods button { min-height: 40px; display: flex; align-items: center; justify-content: center; gap: 7px; border: 0; border-radius: 7px; background: transparent; color: #61748b; cursor: pointer; font-size: 13px; font-weight: 520; transition: color .16s, background-color .16s, box-shadow .16s; }
+.edi-login-methods button svg { width: 17px; height: 17px; }
+.edi-login-methods button:hover { color: #24466e; }
+.edi-login-methods button.active { background: #fff; color: #2459b8; box-shadow: 0 1px 4px #19304d17, 0 0 0 1px #d5e0ec88; }
+.edi-login-methods button:focus-visible { outline: 2px solid #3978e8; outline-offset: 2px; }
+.edi-login-account form { display: flex; flex-direction: column; }
+.edi-login-account form > label { margin-bottom: 8px; color: #43566e; font-size: 12px; font-weight: 550; }
+.edi-login-control { height: 48px; display: flex; align-items: center; margin-bottom: 18px; border: 1px solid #c8d3e0; border-radius: 9px; background: #fff; transition: border-color .16s, box-shadow .16s; }
+.edi-login-control > svg { width: 18px; height: 18px; margin-left: 14px; flex: none; color: #7c8ea3; }
+.edi-login-control:focus-within { border-color: #4b7bd8; box-shadow: 0 0 0 3px #3978e814; }
+.edi-login-control:focus-within > svg { color: #3978e8; }
+.edi-login-control input { width: 100%; min-width: 0; height: 46px; padding: 0 13px 0 10px; border: 0; border-radius: 8px; background: transparent; color: #172a43; font-size: 16px; outline: none; }
+.edi-login-control input::placeholder { color: #60738a; font-size: 13px; }
+.edi-login-control:has(input[aria-invalid="true"]) { border-color: #d46b78; }
+.edi-login-password input { padding-right: 54px; }
+.edi-login-password { position: relative; }
+.edi-login-password button { position: absolute; right: 3px; top: 2px; min-width: 44px; height: 44px; border: 0; background: transparent; color: #5c718a; cursor: pointer; font-size: 12px; }
+.edi-login-password button:focus-visible { outline: 2px solid #3978e8; outline-offset: -3px; border-radius: 5px; }
+.edi-login-options { min-height: 30px; display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: -2px 0 14px; color: #60738a; font-size: 11px; }
+.edi-login-account .edi-login-remember { display: flex; align-items: center; gap: 8px; min-height: 32px; margin: 0; color: #52667e; cursor: pointer; font-size: 12px; }
+.edi-login-account .edi-login-remember input { width: 15px; height: 15px; margin: 0; accent-color: #356dd7; }
+.edi-login-error { margin: 0 0 14px; padding: 10px 12px; border: 1px solid #efcbd1; border-radius: 7px; background: #fff1f3; color: #ad2638; font-size: 12px; line-height: 1.6; }
+.edi-login-submit { min-height: 48px; display: flex; align-items: center; justify-content: center; gap: 10px; border: 1px solid #3568d5; border-radius: 9px; background: linear-gradient(115deg, #3978e8, #315cc9); color: #fff; cursor: pointer; font-size: 14px; font-weight: 580; box-shadow: 0 7px 18px #315cc92b, inset 0 1px 0 #ffffff26; transition: filter .16s, box-shadow .16s, transform .16s; }
+.edi-login-submit > span:last-child:not(.edi-login-spinner) { margin-left: auto; padding-right: 17px; font-size: 19px; font-weight: 400; }
+.edi-login-submit:not(:has(.edi-login-spinner)) { justify-content: space-between; padding-left: 18px; }
+.edi-login-submit:hover:not(:disabled) { filter: brightness(1.06); box-shadow: 0 9px 24px #315cc93d, inset 0 1px 0 #ffffff26; }
+.edi-login-submit:active:not(:disabled) { transform: translateY(1px); }
+.edi-login-submit:focus-visible { outline: 2px solid #8db5ff; outline-offset: 3px; }
+.edi-login-submit:disabled { opacity: .62; cursor: wait; }
+.edi-login-spinner { width: 15px; height: 15px; display: inline-block; flex: none; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: edi-login-spin .75s linear infinite; }
+@keyframes edi-login-spin { to { transform: rotate(360deg); } }
+.edi-login-note { display: flex; align-items: flex-start; gap: 8px; margin: 17px 0 0; color: #60738a; font-size: 10.5px; line-height: 1.7; }
+.edi-login-note svg { width: 16px; height: 16px; flex: none; margin-top: 1px; color: #6681a1; }
+.edi-login-panel-foot { display: flex; align-items: center; justify-content: center; gap: 7px; margin: 19px 0 0; color: #8097ad; font-size: 10px; }
+.edi-login-panel-foot > span { width: 5px; height: 5px; border-radius: 50%; background: #4d968e; }
+.edi-login-qr { text-align: center; }
+.edi-login-qr h2 { margin: 0 0 6px; color: #172a43; font-size: 18px; font-weight: 620; }
+.edi-login-qr > p { margin: 0 0 18px; color: #60738a; font-size: 12px; }
+.edi-login-qr-frame { position: relative; width: 280px; height: 280px; max-width: 100%; margin: 0 auto; display: flex; align-items: center; justify-content: center; border: 1px solid #d7e1ec; border-radius: 12px; background: #fff; color: #65798f; font-size: 12px; }
+.edi-login-qr-mount { width: calc(100% - 16px); height: calc(100% - 16px); }
+.edi-login-qr-frame iframe { max-width: 100%; }
+.edi-login-qr-status { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 9px; padding: 22px; border-radius: 11px; background: #fffffff2; line-height: 1.7; }
+.edi-login-qr-retry { min-height: 36px; margin-top: 12px; padding: 4px 14px; border: 1px solid #bdccdd; border-radius: 7px; background: #fff; color: #315fb8; cursor: pointer; font-size: 12px; }
+.edi-login-qr-retry:focus-visible { outline: 2px solid #3978e8; outline-offset: 2px; }
+.edi-login-qr .edi-login-qr-hint { margin: 18px 0 0; color: #60738a; font-size: 11px; }
+.edi-login-footer { min-height: 64px; display: flex; align-items: center; justify-content: space-between; gap: 20px; border-top: 1px solid #7792a51c; color: #647e95; font-size: 10px; letter-spacing: .03em; }
+@media (min-width: 1700px) {
+  .edi-login-layout { grid-template-columns: minmax(0, 1.25fr) 480px; }
+  .edi-login-card { padding: 40px; }
+}
+@media (max-width: 1180px) {
+  .edi-login-topbar, .edi-login-layout, .edi-login-footer { width: calc(100% - 64px); }
+  .edi-login-layout { grid-template-columns: minmax(0, 1fr) 420px; gap: 40px; }
+  .edi-login-card { padding: 30px; }
+  .edi-login-intro h2 { font-size: 46px; }
+  .edi-exchange-map { margin-inline: -20px; width: calc(100% + 40px); }
+}
+@media (max-width: 960px) {
+  .edi-login { overflow: hidden; }
+  .edi-login-topbar { min-height: 88px; }
+  .edi-login-layout { display: flex; flex-direction: column; gap: 32px; padding-top: 30px; }
+  .edi-login-story { width: 100%; max-width: 620px; text-align: center; }
+  .edi-login-intro { margin-bottom: 0; }
+  .edi-login-eyebrow { justify-content: center; }
+  .edi-login-intro h2 { margin: 16px 0 12px; font-size: 38px; }
+  .edi-login-intro h2 br { display: none; }
+  .edi-login-intro p { margin-inline: auto; font-size: 13px; }
+  .edi-exchange, .edi-login-capabilities { display: none; }
+  .edi-login-panel { max-width: 480px; }
+  .edi-login-card { min-height: 0; }
+}
+@media (max-width: 560px) {
+  .edi-login-topbar, .edi-login-layout, .edi-login-footer { width: calc(100% - 36px); }
+  .edi-login-topbar { min-height: 82px; }
+  .edi-login-mark { width: 38px; height: 38px; border-radius: 9px; }
+  .edi-login-mark svg { width: 30px; height: 30px; }
+  .edi-login-wordmark { font-size: 19px; }
+  .edi-login-wordmark small { font-size: 6.5px; letter-spacing: .12em; }
+  .edi-login-language { font-size: 0; }
+  .edi-login-language svg { width: 19px; height: 19px; }
+  .edi-login-layout { gap: 26px; padding: 24px 0 32px; }
+  .edi-login-intro h2 { font-size: 31px; line-height: 1.35; }
+  .edi-login-intro h2 br { display: block; }
+  .edi-login-intro p { max-width: 330px; font-size: 12px; line-height: 1.8; }
+  .edi-login-eyebrow { font-size: 8px; }
+  .edi-login-card { padding: 26px 22px; border-radius: 15px; }
+  .edi-login-card-head h1 { font-size: 28px; }
+  .edi-login-methods { margin: 23px 0; }
+  .edi-login-methods button { min-height: 44px; }
+  .edi-login-options { font-size: 10px; }
+  .edi-login-note { font-size: 10px; }
+  .edi-login-footer { min-height: 70px; justify-content: center; text-align: center; }
+  .edi-login-footer > span:last-child { display: none; }
+  .edi-login-panel-foot { margin-bottom: 4px; }
+  .edi-login-qr-frame { width: 260px; height: 280px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .edi-login *, .edi-login *::before, .edi-login *::after { scroll-behavior: auto !important; transition: none !important; animation: none !important; }
+  .edi-packet { display: none; }
+}
+@supports not (backdrop-filter: blur(1px)) {
+  .edi-login-card { background: #f8fbff; }
+}

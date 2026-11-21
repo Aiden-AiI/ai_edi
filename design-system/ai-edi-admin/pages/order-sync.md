@@ -1,0 +1,3 @@
+# Order synchronization page
+
+Keep existing partner-bound APIs and request formats. Use four work areas: order list, inbound validation records, conversion preview, synchronization settings. Keep partner selection and binding context above all work areas. Hide order-specific status and search controls outside the order list. Use a readable records table and Chinese semantic status labels. Switching work areas only toggles visibility, retaining unsaved form input, selected files, order filters and selections. Configuration and preview require a selected partner and display an explicit empty state otherwise. Verify 1440px and 1920px.

@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.yt.ai.infrastructure.dao.IEdiInterchangeDao">
+
+    <sql id="cols">
+        id, message_id, partner_code, direction, isa_control, gs_control, st_control,
+        doc_type, po_number, status, ack_status, ack_interchange_id, error_detail,
+        create_time, update_time
+    </sql>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id" keyColumn="id">
+        INSERT INTO edi_interchange (
+            message_id, partner_code, direction, isa_control, gs_control, st_control,
+            doc_type, po_number, status, ack_status, ack_interchange_id, error_detail,
+            create_time, update_time
+        ) VALUES (
+            #{messageId}, #{partnerCode}, #{direction}, #{isaControl}, #{gsControl}, #{stControl},
+            #{docType}, #{poNumber}, #{status}, #{ackStatus}, #{ackInterchangeId}, #{errorDetail},
+            NOW(), NOW()
+        )
+    </insert>
+
+    <select id="selectByMessageId" resultType="com.yt.ai.infrastructure.dao.po.EdiInterchangePO">
+        SELECT <include refid="cols"/>
+        FROM edi_interchange
+        WHERE message_id = #{messageId}
+        ORDER BY id
+    </select>
+
+    <select id="selectByControls" resultType="com.yt.ai.infrastructure.dao.po.EdiInterchangePO">
+        SELECT <include refid="cols"/>
+        FROM edi_interchange
+        WHERE partner_code = #{partnerCode}
+          AND direction = #{direction}
+          AND isa_control = #{isaControl}
+          AND gs_control = #{gsControl}
+          AND st_control = #{stControl}
+    </select>
+
+</mapper>

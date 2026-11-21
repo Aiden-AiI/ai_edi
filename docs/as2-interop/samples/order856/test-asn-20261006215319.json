@@ -1,0 +1,30 @@
+{
+  "ASN": {
+    "SupplierId": "A-Premium",
+    "AsnTime": "2153",
+    "TotalWeight": "1",
+    "DistributorOrderId": "TEST850-20261005-170490356",
+    "Packages": [
+      {
+        "Tracking": {
+          "TrackingNumber": "9235990407538200948438",
+          "ShipVia": "USPS"
+        },
+        "WeightUnit": "LB",
+        "Items": [
+          {
+            "ACESPartName": "TEST-ACES-1005",
+            "QtyShipped": 1,
+            "DistributorSKU": "TEST-TEST-ACES-1005"
+          }
+        ],
+        "ShipDate": "20261006",
+        "Weight": "1"
+      }
+    ],
+    "AsnNumber": "ASN-TEST-20261006215319",
+    "TotalWeightUnit": "LB",
+    "AsnDate": "20261006",
+    "OrderId": "TEST850-20261005-170490356"
+  }
+}

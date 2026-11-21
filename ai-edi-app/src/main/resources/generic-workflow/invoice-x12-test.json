@@ -1,0 +1,212 @@
+{
+  "kind": "X12",
+  "description": "Test subset informed by public 004010 examples; not full standard or partner IG",
+  "transactionSet": "810",
+  "version": "004010",
+  "functionalId": "IN",
+  "structure": [
+    {
+      "kind": "segment",
+      "tag": "BIG",
+      "min": 1,
+      "max": 1,
+      "elements": [
+        {
+          "value": {
+            "path": "/invoiceDate",
+            "required": true
+          },
+          "type": "DT",
+          "required": true,
+          "minLength": 1,
+          "maxLength": 8
+        },
+        {
+          "value": {
+            "path": "/invoiceNumber",
+            "required": true
+          },
+          "type": "AN",
+          "required": true,
+          "minLength": 1,
+          "maxLength": 22
+        },
+        {
+          "value": {
+            "constant": ""
+          },
+          "type": "AN",
+          "required": false,
+          "minLength": 0,
+          "maxLength": 8
+        },
+        {
+          "value": {
+            "path": "/purchaseOrder",
+            "required": true
+          },
+          "type": "AN",
+          "required": true,
+          "minLength": 1,
+          "maxLength": 22
+        }
+      ]
+    },
+    {
+      "kind": "loop",
+      "path": "/lines",
+      "min": 1,
+      "max": 1000,
+      "children": [
+        {
+          "kind": "segment",
+          "tag": "IT1",
+          "min": 1,
+          "max": 1,
+          "elements": [
+            {
+              "value": {
+                "path": "/line",
+                "required": true
+              },
+              "type": "AN",
+              "required": true,
+              "minLength": 1,
+              "maxLength": 20
+            },
+            {
+              "value": {
+                "path": "/quantity",
+                "required": true
+              },
+              "type": "R",
+              "required": true,
+              "minLength": 1,
+              "maxLength": 10
+            },
+            {
+              "value": {
+                "path": "/unit",
+                "required": true
+              },
+              "type": "ID",
+              "required": true,
+              "minLength": 2,
+              "maxLength": 2,
+              "enum": [
+                "EA"
+              ]
+            },
+            {
+              "value": {
+                "path": "/price",
+                "required": true
+              },
+              "type": "R",
+              "required": true,
+              "minLength": 1,
+              "maxLength": 17
+            },
+            {
+              "value": {
+                "constant": ""
+              },
+              "type": "AN",
+              "required": false,
+              "minLength": 0,
+              "maxLength": 2
+            },
+            {
+              "value": {
+                "constant": "VP"
+              },
+              "type": "ID",
+              "required": true,
+              "minLength": 2,
+              "maxLength": 2,
+              "enum": [
+                "VP"
+              ]
+            },
+            {
+              "value": {
+                "path": "/sku",
+                "required": true
+              },
+              "type": "AN",
+              "required": true,
+              "minLength": 1,
+              "maxLength": 48
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "segment",
+      "tag": "TDS",
+      "min": 1,
+      "max": 1,
+      "elements": [
+        {
+          "value": {
+            "path": "/totalCents",
+            "required": true
+          },
+          "type": "N",
+          "required": true,
+          "minLength": 1,
+          "maxLength": 15
+        }
+      ]
+    },
+    {
+      "kind": "segment",
+      "tag": "TXI",
+      "min": 1,
+      "max": 1,
+      "elements": [
+        {
+          "value": {
+            "constant": "TX"
+          },
+          "type": "ID",
+          "required": true,
+          "minLength": 2,
+          "maxLength": 2,
+          "enum": [
+            "TX"
+          ]
+        },
+        {
+          "value": {
+            "path": "/tax",
+            "required": true
+          },
+          "type": "R",
+          "required": true,
+          "minLength": 1,
+          "maxLength": 18
+        }
+      ]
+    },
+    {
+      "kind": "segment",
+      "tag": "CTT",
+      "min": 1,
+      "max": 1,
+      "elements": [
+        {
+          "value": {
+            "path": "/lineCount",
+            "required": true
+          },
+          "type": "N",
+          "required": true,
+          "minLength": 1,
+          "maxLength": 6
+        }
+      ]
+    }
+  ]
+}

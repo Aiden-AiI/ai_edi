@@ -1,0 +1,154 @@
+{
+  "code": "invoice-test",
+  "name": "810 测试发票",
+  "description": "Test-only generic workflow; mock AS2 transport",
+  "direction": "OUTBOUND",
+  "partnerId": "test",
+  "transactionSet": "810",
+  "x12Version": "004010",
+  "usageIndicator": "T",
+  "nodes": [
+    {
+      "id": "trigger",
+      "type": "WEBHOOK",
+      "name": "trigger",
+      "configuration": {},
+      "x": 0,
+      "y": 80
+    },
+    {
+      "id": "validate",
+      "type": "VALIDATE",
+      "name": "validate",
+      "configuration": {
+        "schemaId": "invoice-json-test",
+        "schemaRevision": 1
+      },
+      "x": 240,
+      "y": 80
+    },
+    {
+      "id": "map",
+      "type": "MAP",
+      "name": "map",
+      "configuration": {
+        "fields": {
+          "invoiceDate": {
+            "path": "/invoiceDate",
+            "required": true,
+            "dateFrom": "uuuu-MM-dd",
+            "dateTo": "uuuuMMdd"
+          },
+          "invoiceNumber": {
+            "path": "/invoiceNumber",
+            "required": true
+          },
+          "purchaseOrder": {
+            "path": "/purchaseOrder",
+            "required": true
+          },
+          "totalCents": {
+            "path": "/totalCents",
+            "required": true
+          },
+          "lineCount": {
+            "path": "/lineCount",
+            "required": true
+          },
+          "tax": {
+            "path": "/tax",
+            "required": true
+          },
+          "lines": {
+            "array": "/lines",
+            "item": {
+              "fields": {
+                "line": {
+                  "path": "/line",
+                  "required": true
+                },
+                "quantity": {
+                  "path": "/quantity",
+                  "required": true
+                },
+                "unit": {
+                  "path": "/unit",
+                  "required": true
+                },
+                "price": {
+                  "path": "/price",
+                  "required": true
+                },
+                "sku": {
+                  "path": "/sku",
+                  "required": true
+                }
+              }
+            }
+          }
+        }
+      },
+      "x": 480,
+      "y": 80
+    },
+    {
+      "id": "generate",
+      "type": "X12_GENERATE",
+      "name": "generate",
+      "configuration": {
+        "schemaId": "invoice-x12-test",
+        "schemaRevision": 1
+      },
+      "x": 720,
+      "y": 80
+    },
+    {
+      "id": "edi-check",
+      "type": "EDI_VALIDATE",
+      "name": "edi-check",
+      "configuration": {
+        "schemaId": "invoice-x12-test",
+        "schemaRevision": 1
+      },
+      "x": 960,
+      "y": 80
+    },
+    {
+      "id": "send",
+      "type": "CONNECTOR",
+      "name": "send",
+      "configuration": {
+        "connectorId": "mock-as2-success"
+      },
+      "x": 1200,
+      "y": 80
+    }
+  ],
+  "edges": [
+    {
+      "source": "trigger",
+      "target": "validate",
+      "branch": null
+    },
+    {
+      "source": "validate",
+      "target": "map",
+      "branch": null
+    },
+    {
+      "source": "map",
+      "target": "generate",
+      "branch": null
+    },
+    {
+      "source": "generate",
+      "target": "edi-check",
+      "branch": null
+    },
+    {
+      "source": "edi-check",
+      "target": "send",
+      "branch": null
+    }
+  ]
+}

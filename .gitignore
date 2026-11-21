@@ -1,0 +1,105 @@
+target/
+!.mvn/wrapper/maven-wrapper.jar
+!**/src/main/**/target/
+!**/src/test/**/target/
+.kotlin
+
+### IntelliJ IDEA ###
+.idea/modules.xml
+.idea/jarRepositories.xml
+.idea/compiler.xml
+.idea/libraries/
+*.iws
+*.iml
+*.ipr
+
+### Eclipse ###
+.apt_generated
+.classpath
+.factorypath
+.project
+.settings
+.springBeans
+.sts4-cache
+
+### NetBeans ###
+/nbproject/private/
+/nbbuild/
+/dist/
+/nbdist/
+/.nb-gradle/
+build/
+!**/src/main/**/build/
+!**/src/test/**/build/
+
+### VS Code ###
+.vscode/
+
+### Mac OS ###
+.DS_Store
+/data/
+/ai-edi-app/data/
+/.idea/
+/.mvn/
+/ai-edi-app/data/
+/docs/prototype/.DS_Store
+
+# React monorepo: commit sources and lockfile, exclude local/build caches
+node_modules/
+.turbo/
+**/dist/
+*.tsbuildinfo
+
+# AI 编码工具的本地配置、技能和工作记录。
+AGENTS.md
+.agent/
+.agents/
+.cursor/
+/docs/superpower/
+/docs/superpowers/
+
+# Accidental copies if files are added from frontend/ai-edi-frontend as cwd
+/apps/
+/package.json
+/package-lock.json
+
+# Local model credentials; commit only the template
+.env*
+!.env.example
+
+# Local code-review reports, remediation state and execution evidence.
+/docs/code-review/
+
+# Local multi-instance assessment; retain other shared architecture documents.
+/docs/architecture/ai-edi-multi-instance-design.md
+
+# Local SQL review reports and execution evidence.
+/docs/sql-review/
+
+# Runtime settings saved by the EDI management page (deployment-specific).
+/config/edi-runtime.properties*
+/ai-edi-app/config/edi-runtime.properties*
+
+# Local UI verification screenshots.
+/docs/performance/*.png
+/docs/performance/*.jpg
+/docs/performance/*.jpeg
+/docs/performance/*.webp
+/docs/dev-ops/**/*.png
+/docs/dev-ops/**/*.jpg
+/docs/dev-ops/**/*.jpeg
+/docs/dev-ops/**/*.webp
+
+# 本地工作记录与视觉验证产物，不提交。
+.zwork/
+/docs/frontend-visual/
+
+# 审计报告、评审记录和生成的验证产物留在内部仓库。
+/docs/architecture/evidence/
+/docs/architecture-audit/
+/docs/architecture/previews/
+/docs/reviews/
+/docs/intent-review/
+/docs/performance/*.json
+/docs/performance/*-report.md
+/docs/performance/*-verification.md

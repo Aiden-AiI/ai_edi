@@ -1,0 +1,240 @@
+package com.yt.ai.as2;
+
+import com.yt.ai.prompt.PromptCatalog;
+import com.yt.ai.as2.runtime.AgentTrace;
+import com.yt.ai.domain.order.adapter.repository.IOrder850Repository;
+import com.yt.ai.infrastructure.transport.as2.As2FileStore;
+import jakarta.annotation.PreDestroy;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.stream.IntStream;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
+
+@Service
+public class AiActivityService {
+
+    public record Analysis(String id, String status, AiEvidenceRepository.Scope scope, String text, String error, String updatedAt, List<OpenObserveLogService.Result> evidence) {
+    }
+
+    private final AiEvidenceRepository evidence;
+
+    private final Order850Database orders;
+
+    private final AiModelService model;
+
+    private final OpenObserveLogService logs;
+
+    private volatile IncidentAiService autoSettings;
+
+    @Autowired
+    void attachAutomatic(IncidentAiService settings) {
+        autoSettings = settings;
+    }
+
+    private final ExecutorService worker = new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(16), r -> {
+        var t = new Thread(r, "edi-ai-workbench");
+        t.setDaemon(true);
+        return t;
+    }, new ThreadPoolExecutor.AbortPolicy());
+
+    public AiActivityService(AiEvidenceRepository evidence, Order850Database orders, AiModelService model, OpenObserveLogService logs) {
+        this.evidence = evidence;
+        this.orders = orders;
+        this.model = model;
+        this.logs = logs;
+    }
+
+    public AiEvidenceRepository.Activity activity(AiEvidenceRepository.Scope scope) {
+        return evidence.activity(scope, orders);
+    }
+
+    public Analysis start(AiEvidenceRepository.Scope scope) {
+        var facts = activity(scope);
+        String id = UUID.randomUUID().toString();
+        var a = new Analysis(id, "QUEUED", scope, "", "", Instant.now().toString(), List.of());
+        evidence.put("ANALYSIS", id, scope.partner(), a);
+        try {
+            worker.execute(() -> executeAnalysis(a, facts));
+        } catch (RejectedExecutionException e) {
+            evidence.put("ANALYSIS", id, scope.partner(), new Analysis(id, "ERROR", scope, "", "分析队列已满", Instant.now().toString(), List.of()));
+        }
+        return get(id);
+    }
+
+    private void executeAnalysis(Analysis queued, AiEvidenceRepository.Activity facts) {
+        String id = queued.id();
+        var scope = queued.scope();
+        var running = new Analysis(id, "RUNNING", scope, "", "", Instant.now().toString(), List.of());
+        if (!evidence.replace("ANALYSIS", id, queued, running))
+            return;
+        var external = new ArrayList<OpenObserveLogService.Result>();
+        try {
+            var payload = collectLocalEvidence(facts);
+            collectExternalEvidence(facts, scope, external);
+            appendExternalModelEvidence(payload, external);
+            String answer = requestAnalysis(payload);
+            completeAnalysis(running, answer, external);
+        } catch (Exception ex) {
+            failAnalysis(running, ex, external);
+        }
+    }
+
+    private Map<String, Object> collectLocalEvidence(AiEvidenceRepository.Activity facts) {
+        var payload = new LinkedHashMap<String, Object>();
+        payload.put("receipts", facts.incoming());
+        payload.put("outgoing", facts.outgoing());
+        payload.put("duplicateReceipts", facts.duplicateReceipts());
+        payload.put("statuses", facts.statuses());
+        payload.put("indexComplete", facts.indexComplete());
+        payload.put("httpErrors", facts.httpErrors());
+        payload.put("unconfirmed", facts.unconfirmed());
+        payload.put("duplicates", facts.duplicates().stream().map(d -> Map.of("kind", d.kind(), "receipts", d.receipts(), "extra", d.extra(), "messageIds", d.messageIds())).toList());
+        payload.put("orderEvidence", IntStream.range(0, Math.min(20, facts.orders().size())).mapToObj(index -> {
+            var job = facts.orders().get(index);
+            var item = new LinkedHashMap<String, Object>(orderEvidence(job, orders.attempts(job.partnerCode(), job.id())));
+            item.put("alias", "ORDER-" + (index + 1));
+            return item;
+        }).toList());
+        return payload;
+    }
+
+    private void collectExternalEvidence(AiEvidenceRepository.Activity facts, AiEvidenceRepository.Scope scope, List<OpenObserveLogService.Result> external) {
+        for (var job : facts.orders().stream().limit(3).toList()) {
+            try {
+                long at = Instant.parse(job.timestamp()).toEpochMilli();
+                external.add(logs.search(job.orderId(), Math.max(0, at - 300000), Math.max(at, Math.min(System.currentTimeMillis(), at + 1800000))));
+            } catch (Exception ex) {
+                external.add(new OpenObserveLogService.Result(job.orderId(), scope.start(), scope.end(), "QUERY_ERROR", Objects.toString(ex.getMessage(), "查询失败"), List.of(), "", false));
+            }
+        }
+    }
+
+    private static void appendExternalModelEvidence(Map<String, Object> payload, List<OpenObserveLogService.Result> external) {
+        // Identifiers stay local; the configured model for this phase receives the sanitized evidence.
+        payload.put("externalEvidence", IntStream.range(0, external.size()).mapToObj(index -> {
+            var item = new LinkedHashMap<String, Object>(modelEvidence(external.get(index)));
+            item.put("orderAlias", "ORDER-" + (index + 1));
+            return item;
+        }).toList());
+    }
+
+    private String requestAnalysis(Map<String, Object> payload) throws Exception {
+        try (var role = AgentTrace.scopedPhase("ACTIVITY")) {
+            return model.completeForHost(PromptCatalog.ACTIVITY_SYSTEM.text(), evidence.encode(payload), null, 4096);
+        }
+    }
+
+    private void completeAnalysis(Analysis running, String answer, List<OpenObserveLogService.Result> external) {
+        evidence.replace("ANALYSIS", running.id(), running, new Analysis(running.id(), "COMPLETED", running.scope(), answer, "", Instant.now().toString(), List.copyOf(external)));
+    }
+
+    private void failAnalysis(Analysis running, Exception error, List<OpenObserveLogService.Result> external) {
+        evidence.replace("ANALYSIS", running.id(), running, new Analysis(running.id(), "ERROR", running.scope(), "", Objects.toString(error.getMessage(), "分析失败"), Instant.now().toString(), List.copyOf(external)));
+    }
+
+    static Map<String, Object> orderEvidence(Order850Runtime.Job job, List<IOrder850Repository.Attempt> attempts) {
+        var result = new LinkedHashMap<String, Object>();
+        result.put("alias", "ORDER");
+        result.put("currentHttpStatus", job.status());
+        result.put("currentHttpSummary", IncidentAiService.summarize(job.detail()));
+        result.put("omsFinalStatus", "PENDING_VERIFICATION");
+        result.put("latestHttpAttempt", attempts.isEmpty() ? Map.of() : attemptEvidence(attempts.get(0)));
+        result.put("historicalHttpAttempts", attempts.stream().skip(1).map(AiActivityService::attemptEvidence).toList());
+        return result;
+    }
+
+    private static Map<String, Object> attemptEvidence(IOrder850Repository.Attempt attempt) {
+        return Map.of("status", attempt.status(), "summary", IncidentAiService.summarize(attempt.detail()));
+    }
+
+    public Analysis get(String id) {
+        var a = evidence.get("ANALYSIS", id, Analysis.class);
+        if (a == null)
+            throw new IllegalArgumentException("分析任务不存在");
+        return a;
+    }
+
+    static Map<String, Object> modelEvidence(OpenObserveLogService.Result result) {
+        var payload = new LinkedHashMap<String, Object>();
+        payload.put("status", IncidentAiService.safeStatus(result.status()));
+        payload.put("truncated", result.truncated());
+        payload.put("logCount", result.logs().size());
+        payload.put("omsFailureEvidenceCount", result.logs().stream().filter(x -> x.summary().contains("发现内部接口OMS同步失败日志")).count());
+        payload.put("skuMissingEvidenceCount", result.logs().stream().filter(x -> x.summary().contains("SKU基础资料未维护或不存在")).count());
+        payload.put("successTextEvidenceCount", result.logs().stream().filter(x -> x.summary().contains("发现含成功文案的日志")).count());
+        var serviceAliases = new LinkedHashMap<String, String>();
+        var traceAliases = new LinkedHashMap<String, String>();
+        var logs = new ArrayList<Map<String, Object>>();
+        for (var item : result.logs().stream().sorted(Comparator.comparing(OpenObserveLogService.Evidence::timestamp)).limit(30).toList()) {
+            String diagnostic = AiLogSanitizer.diagnostic(item.diagnostic() == null || item.diagnostic().isBlank() ? item.summary() : item.diagnostic());
+            // Sanitize again at the outbound boundary, including old stored evidence. Never export actual IDs or services.
+            logs.add(Map.of("sequence", logs.size() + 1, "serviceAlias", serviceAliases.computeIfAbsent(item.service(), k -> "SERVICE-" + (serviceAliases.size() + 1)), "traceAlias", item.trace().isBlank() ? "" : traceAliases.computeIfAbsent(item.trace(), k -> "TRACE-" + (traceAliases.size() + 1)), "level", IncidentAiService.safeStatus(item.level()), "diagnostic", diagnostic));
+        }
+        payload.put("sanitizedLogs", logs);
+        payload.put("sampledLogCount", logs.size());
+        return payload;
+    }
+
+    public record Automatic(String fingerprint, String analysisId) {
+    }
+
+    @Scheduled(initialDelay = 45000, fixedDelay = 60000)
+    public void automatic() {
+        try {
+            if (!automaticEnabled())
+                return;
+            long end = System.currentTimeMillis();
+            var scope = new AiEvidenceRepository.Scope("", end - 86400000, end, "", "", 1, 20);
+            var facts = activity(scope);
+            if (facts.total() == 0 && facts.httpErrors() == 0 && facts.unconfirmed() == 0)
+                return;
+            String fingerprint = automaticFingerprint(facts);
+            var prior = evidence.get("AUTOMATIC", "recent-activity", Automatic.class);
+            if (prior != null && shouldSkipAutomatic(prior, get(prior.analysisId()), fingerprint, end))
+                return;
+            var next = start(scope);
+            evidence.put("AUTOMATIC", "recent-activity", "", new Automatic(fingerprint, next.id()));
+        } catch (Exception ignored) {
+        }
+    }
+
+    private boolean automaticEnabled() throws Exception {
+        if(autoSettings==null || !autoSettings.view(null).automatic()) return false;
+        var selected=businessModelView();
+        return selected.keyConfigured() && selected.enabled();
+    }
+
+    private String automaticFingerprint(AiEvidenceRepository.Activity facts) throws Exception {
+        var selected=businessModelView();
+        var snapshot = Map.of("total", facts.total(), "statuses", facts.statuses(), "errors", facts.httpErrors(), "unknown", facts.unconfirmed(), "modelRevision", selected.revision(), "model", selected.model(), "contextTokens",selected.contextTokens(), "maxOutputTokens",selected.maxOutputTokens(), "jobs", facts.orders().stream().map(job -> Map.of("id", job.id(), "status", job.status(), "timestamp", job.timestamp())).toList());
+        return As2FileStore.hash(evidence.encode(snapshot).getBytes(StandardCharsets.UTF_8));
+    }
+
+    private AiModelService.View businessModelView() throws Exception {
+        try(var role=AgentTrace.scopedPhase("ACTIVITY")) {
+            return model.taskView();
+        }
+    }
+
+    static boolean shouldSkipAutomatic(Automatic prior, Analysis previous, String fingerprint, long now) {
+        if (Set.of("QUEUED", "RUNNING").contains(previous.status()))
+            return true;
+        long age = now - Instant.parse(previous.updatedAt()).toEpochMilli();
+        if (age < 300000)
+            return true;
+        return prior.fingerprint().equals(fingerprint) && age < 1800000;
+    }
+
+    public List<Analysis> recent(String partner) {
+        return evidence.list("ANALYSIS", partner, Analysis.class);
+    }
+
+    @PreDestroy
+    public void stop() {
+        worker.shutdownNow();
+    }
+}

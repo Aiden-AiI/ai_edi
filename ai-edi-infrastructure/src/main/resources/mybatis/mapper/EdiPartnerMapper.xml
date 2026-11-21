@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.yt.ai.infrastructure.dao.IEdiPartnerDao">
+
+    <sql id="cols">
+        id, partner_code, partner_name, status, mode, as2_id, self_as2_id, as2_url,
+        sign_algorithm, encrypt_algorithm, compress, mdn_mode, mdn_signed,
+        connect_timeout_ms, read_timeout_ms, isa_qualifier, isa_id, self_isa_qualifier,
+        self_isa_id, gs_id, self_gs_id, x12_version, gs_version, usage_indicator,
+        element_separator, segment_terminator, component_separator, platform_channel,
+        create_time, update_time
+    </sql>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id" keyColumn="id">
+        INSERT INTO edi_partner (
+            partner_code, partner_name, status, mode, as2_id, self_as2_id, as2_url,
+            sign_algorithm, encrypt_algorithm, compress, mdn_mode, mdn_signed,
+            connect_timeout_ms, read_timeout_ms, isa_qualifier, isa_id, self_isa_qualifier,
+            self_isa_id, gs_id, self_gs_id, x12_version, gs_version, usage_indicator,
+            element_separator, segment_terminator, component_separator, platform_channel,
+            create_time, update_time
+        ) VALUES (
+            #{partnerCode}, #{partnerName}, #{status}, #{mode}, #{as2Id}, #{selfAs2Id}, #{as2Url},
+            #{signAlgorithm}, #{encryptAlgorithm}, #{compress}, #{mdnMode}, #{mdnSigned},
+            #{connectTimeoutMs}, #{readTimeoutMs}, #{isaQualifier}, #{isaId}, #{selfIsaQualifier},
+            #{selfIsaId}, #{gsId}, #{selfGsId}, #{x12Version}, #{gsVersion}, #{usageIndicator},
+            #{elementSeparator}, #{segmentTerminator}, #{componentSeparator}, #{platformChannel},
+            NOW(), NOW()
+        )
+    </insert>
+
+    <update id="updateById">
+        UPDATE edi_partner SET
+            partner_code = #{partnerCode},
+            partner_name = #{partnerName},
+            status = #{status},
+            mode = #{mode},
+            as2_id = #{as2Id},
+            self_as2_id = #{selfAs2Id},
+            as2_url = #{as2Url},
+            sign_algorithm = #{signAlgorithm},
+            encrypt_algorithm = #{encryptAlgorithm},
+            compress = #{compress},
+            mdn_mode = #{mdnMode},
+            mdn_signed = #{mdnSigned},
+            connect_timeout_ms = #{connectTimeoutMs},
+            read_timeout_ms = #{readTimeoutMs},
+            isa_qualifier = #{isaQualifier},
+            isa_id = #{isaId},
+            self_isa_qualifier = #{selfIsaQualifier},
+            self_isa_id = #{selfIsaId},
+            gs_id = #{gsId},
+            self_gs_id = #{selfGsId},
+            x12_version = #{x12Version},
+            gs_version = #{gsVersion},
+            usage_indicator = #{usageIndicator},
+            element_separator = #{elementSeparator},
+            segment_terminator = #{segmentTerminator},
+            component_separator = #{componentSeparator},
+            platform_channel = #{platformChannel},
+            update_time = NOW()
+        WHERE id = #{id}
+    </update>
+
+    <select id="selectByCode" resultType="com.yt.ai.infrastructure.dao.po.EdiPartnerPO">
+        SELECT <include refid="cols"/>
+        FROM edi_partner
+        WHERE partner_code = #{partnerCode}
+    </select>
+
+    <select id="selectByAs2Pair" resultType="com.yt.ai.infrastructure.dao.po.EdiPartnerPO">
+        SELECT <include refid="cols"/>
+        FROM edi_partner
+        WHERE as2_id = #{as2Id} AND self_as2_id = #{selfAs2Id}
+    </select>
+
+    <select id="selectByIsaSender" resultType="com.yt.ai.infrastructure.dao.po.EdiPartnerPO">
+        SELECT <include refid="cols"/>
+        FROM edi_partner
+        WHERE isa_qualifier = #{isaQualifier} AND isa_id = #{isaId}
+    </select>
+
+    <select id="selectAll" resultType="com.yt.ai.infrastructure.dao.po.EdiPartnerPO">
+        SELECT <include refid="cols"/>
+        FROM edi_partner
+        ORDER BY id
+    </select>
+
+</mapper>

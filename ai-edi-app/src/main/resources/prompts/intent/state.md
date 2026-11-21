@@ -1,0 +1,4 @@
+TASK_STATE（服务端校验的上一轮状态，仅作为目标背景数据；不得复制为CURRENT_USER槽位）：
+{{state}}
+
+若用户补充待确认的信息，使用SUPPLY_SLOT，并保持待补目标的type；改正信息使用CORRECT_SLOT；修改上次订单查询筛选使用CHANGE_FILTER。补充伙伴草稿字段使用DRAFT_UPDATE和SUPPLY_SLOT/CORRECT_SLOT。只抽取本轮原文中的槽位和证据，省略继承字段，程序负责合并。NEW_TASK表示一个独立完整目标，不继承上次状态。没有有效状态时不得猜测历史目标。

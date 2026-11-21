@@ -1,0 +1,24 @@
+{
+  "invoiceDate": "2026-10-10",
+  "invoiceNumber": "INV-TEST-1001",
+  "purchaseOrder": "PO-TEST-99",
+  "totalCents": 3250,
+  "lineCount": 2,
+  "tax": "2.50",
+  "lines": [
+    {
+      "line": "1",
+      "quantity": "2",
+      "unit": "EA",
+      "price": "10.00",
+      "sku": "SKU-A"
+    },
+    {
+      "line": "2",
+      "quantity": "1",
+      "unit": "EA",
+      "price": "10.00",
+      "sku": "SKU-B"
+    }
+  ]
+}

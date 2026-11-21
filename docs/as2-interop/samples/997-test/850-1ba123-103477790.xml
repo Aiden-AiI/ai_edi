@@ -1,0 +1,85 @@
+<?xml version='1.0' encoding='utf-8'?>
+<Interchange xmlns="http://www.rssbus.com" Delimiters="&gt;*.  ~" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <Meta>
+    <ISA01>00</ISA01>
+    <ISA02>          </ISA02>
+    <ISA03>00</ISA03>
+    <ISA04>          </ISA04>
+    <ISA05>ZZ</ISA05>
+    <ISA06>PremiumPartsYT </ISA06>
+    <ISA07>ZZ</ISA07>
+    <ISA08>AI_EDI_TEST    </ISA08>
+    <ISA09>261004</ISA09>
+    <ISA10>0807</ISA10>
+    <ISA11>U</ISA11>
+    <ISA12>00401</ISA12>
+    <ISA13>103477790</ISA13>
+    <ISA14>0</ISA14>
+    <ISA15>T</ISA15>
+    <ISA16>&gt;</ISA16>
+  </Meta>
+  <FunctionalGroup>
+    <Meta>
+      <GS01>PO</GS01>
+      <GS02>PremiumPartsYT</GS02>
+      <GS03>AI_EDI_TEST</GS03>
+      <GS04>20261004</GS04>
+      <GS05>0807</GS05>
+      <GS06>103477790</GS06>
+      <GS07>X</GS07>
+      <GS08>004010</GS08>
+    </Meta>
+    <TransactionSet>
+      <TX-00401-850 type="TransactionSet">
+        <Meta>
+          <ST01>850</ST01>
+          <ST02>103477790</ST02>
+        </Meta>
+        <BEG type="Segment">
+          <BEG01>00</BEG01>
+          <BEG02>DS</BEG02>
+          <BEG03>TEST850-20261004-103477790</BEG03>
+          <BEG04 />
+          <BEG05>20261004</BEG05>
+        </BEG>
+        <DTM type="Segment">
+          <DTM01>010</DTM01>
+          <DTM02>20261005</DTM02>
+        </DTM>
+        <N1Loop1 type="Loop">
+          <N1 type="Segment">
+            <N101>ST</N101>
+            <N102>EDI ACK TEST RECEIVER</N102>
+          </N1>
+          <N3 type="Segment">
+            <N301>100 TEST STREET</N301>
+          </N3>
+          <N4 type="Segment">
+            <N401>TEST CITY</N401>
+            <N402>CA</N402>
+            <N403>90001</N403>
+            <N404>US</N404>
+          </N4>
+        </N1Loop1>
+        <PO1Loop1 type="Loop">
+          <PO1 type="Segment">
+            <PO101>1</PO101>
+            <PO102>1</PO102>
+            <PO103>EA</PO103>
+            <PO104>1.00</PO104>
+            <PO105 />
+            <PO106>VP</PO106>
+            <PO107>1ba123</PO107>
+            <PO108>BP</PO108>
+            <PO109>TEST-1ba123</PO109>
+          </PO1>
+        </PO1Loop1>
+        <CTTLoop1 type="Loop">
+          <CTT type="Segment">
+            <CTT01>1</CTT01>
+          </CTT>
+        </CTTLoop1>
+      </TX-00401-850>
+    </TransactionSet>
+  </FunctionalGroup>
+</Interchange>

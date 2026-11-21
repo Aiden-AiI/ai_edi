@@ -1,0 +1,9 @@
+Order: TEST997-20261004-539763231
+Sender ISA/GS: PremiumPartsYT
+Receiver ISA/GS: AI_EDI_TEST
+ISA/GS/ST control: 539763231
+Expected ACK reference: AK1*PO*539763231~AK2*850*539763231~
+SE count: 9
+SKU: APCA2162
+Date: 20261004; ship by: 20261005
+Current runtime does NOT auto-send 997.

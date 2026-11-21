@@ -1,0 +1,420 @@
+import { IncidentInsights } from "./IncidentInsights"
+import { lazy, memo, Suspense, useMemo, useState } from "react"
+import type { ColumnDef } from "@tanstack/react-table"
+import { Button } from "@workspace/ui/components/button"
+import { useRemote } from "@/hooks/useRemote"
+import { monitoringApi } from "@/services/monitoring"
+import { ordersApi } from "@/services/edi"
+import { Feedback, Loading, formatTime } from "@/components/common/Controls"
+import { DataTable } from "@/components/common/DataTable"
+import { EdiStatusBadge } from "@/components/edi/EdiStatusBadge"
+import type { OrderJob } from "@/types/edi"
+import type { RuntimeMetrics } from "@/types/monitoring"
+const Chart = lazy(() =>
+  import("@/components/charts/OrderDistribution").then((m) => ({
+    default: m.OrderDistribution,
+  }))
+)
+const jobStates = [
+  ["READY", "待推送"],
+  ["PAUSED", "暂停"],
+  ["DISPATCHING", "推送中"],
+  ["SYNCED", "已同步"],
+  ["ERROR", "失败"],
+  ["UNCONFIRMED", "待核对"],
+]
+const metricFields: [string, string, string][] = [
+  ["workerActive", "线程池正在执行", "当前进程"],
+  ["workerQueue", "线程池等待任务", "当前进程"],
+  ["workerQueueRemaining", "线程池剩余容量", "当前进程"],
+  ["globalLimit", "全局并发上限", "配置"],
+  ["partnerLimit", "伙伴并发上限", "配置"],
+  ["dispatchActive", "占用全局槽位", "数据库租约"],
+  ["oldestPendingAgeMs", "最老待推送任务等待", "ms，按状态更新时间"],
+  ["finishedAttemptsLastMinute", "最近一分钟完成调用", "含成功和失败尝试"],
+  ["as2.receiveCount", "AS2 接收计数", "本进程启动以来"],
+  ["as2.receiveRejected", "AS2 接收拒绝计数", "本进程启动以来"],
+  ["as2.receiveAvgMs", "AS2 接收平均耗时", "ms，含同步处理与回执"],
+  ["as2.receiveMaxMs", "AS2 接收最大耗时", "ms，非 P95"],
+  ["heapUsedBytes", "JVM 已使用堆", "bytes"],
+]
+const number = (v: number | undefined) =>
+  v === undefined
+    ? "—"
+    : new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 2 }).format(v)
+export function MonitoringPage({ dashboard = false }: { dashboard?: boolean }) {
+  const metrics = useRemote("runtime-metrics", () => monitoringApi.metrics())
+  const jobs = useRemote("recent-orders", () =>
+    ordersApi.jobs(new URLSearchParams({ page: "1", size: "10" }))
+  )
+  const [updated, setUpdated] = useState("")
+  const m: RuntimeMetrics = metrics.error ? {} : (metrics.data ?? {})
+  const entries = jobStates.map(([status, label]) => ({
+    label,
+    count: jobs.data?.counts[status] ?? 0,
+  }))
+  const refresh = () => {
+    metrics.refresh()
+    jobs.refresh()
+    setUpdated(new Date().toLocaleTimeString())
+  }
+  const columns: ColumnDef<OrderJob>[] = useMemo(() => [
+    {
+      accessorKey: "orderId",
+      header: "订单号",
+      cell: ({ row }) => (
+        <a
+          href={
+            "#/order-sync?partner=" +
+            encodeURIComponent(row.original.partnerCode)
+          }
+        >
+          {row.original.orderId}
+        </a>
+      ),
+    },
+    { accessorKey: "partnerCode", header: "伙伴" },
+    {
+      accessorKey: "status",
+      header: "同步状态",
+      cell: ({ row }) => <EdiStatusBadge status={row.original.status} />,
+    },
+    {
+      accessorKey: "detail",
+      header: "处理信息",
+      cell: ({ row }) => (
+        <span className="break-words">{row.original.detail}</span>
+      ),
+    },
+    {
+      accessorKey: "timestamp",
+      header: "更新时间",
+      cell: ({ row }) => formatTime(row.original.timestamp),
+    },
+  ], [])
+  if (dashboard)
+    return (
+      <OperationsOverview
+        metrics={m}
+        jobs={jobs.data?.items ?? []}
+        counts={jobs.data?.counts}
+        total={jobs.data?.total}
+        loading={metrics.loading || jobs.loading}
+        error={metrics.error || jobs.error}
+        updated={updated}
+        refresh={refresh}
+        columns={columns}
+      />
+    )
+  return (
+    <div className="monitoring-workspace space-y-5">
+      <section className="surface">
+        <div className="section-head">
+          <div>
+            <h2>{dashboard ? "运营快照" : "运行指标与队列"}</h2>
+            <p className="muted">
+              当前数据库总量与进程快照 · 手动刷新
+              {updated && " · 最近请求 " + updated}
+            </p>
+          </div>
+          <Button
+            variant="outline"
+            onClick={refresh}
+            disabled={metrics.loading || jobs.loading}
+          >
+            刷新数据
+          </Button>
+        </div>
+        <Feedback error={metrics.error || jobs.error} />
+      </section>
+      {metrics.loading || jobs.loading ? (
+        <Loading />
+      ) : (
+        <div className="metrics">
+          {[
+            ["订单总量", jobs.data?.total, "所有伙伴，数据库当前订单"],
+            [
+              "已同步",
+              jobs.data?.counts.SYNCED ?? (jobs.data ? 0 : undefined),
+              "内部接口确认成功",
+            ],
+            [
+              "失败 / 待核对",
+              jobs.data
+                ? (jobs.data.counts.ERROR ?? 0) +
+                  (jobs.data.counts.UNCONFIRMED ?? 0)
+                : undefined,
+              "不能自动重发待核对订单",
+            ],
+            ["线程池等待", m.workerQueue, "当前进程队列"],
+            [
+              "JVM 堆（MiB）",
+              m.heapUsedBytes === undefined
+                ? undefined
+                : m.heapUsedBytes / 1024 / 1024,
+              "当前堆使用量",
+            ],
+          ].map(([label, value, hint]) => (
+            <section className="surface metric" key={String(label)}>
+              <span>{label}</span>
+              <strong>{number(value as number | undefined)}</strong>
+              <span>{hint}</span>
+            </section>
+          ))}
+        </div>
+      )}
+      {dashboard && (
+        <div className="two-cols">
+          <section className="surface">
+            <h2>订单状态分布</h2>
+            {jobs.loading ? (
+              <Loading />
+            ) : jobs.error ? (
+              <Feedback error={jobs.error} />
+            ) : jobs.data?.total ? (
+              <Suspense fallback={<div className="chart"><Loading /></div>}>
+                <Chart entries={entries} />
+              </Suspense>
+            ) : (
+              <p className="empty">暂无订单数据</p>
+            )}
+          </section>
+          <section className="surface">
+            <h2>需要关注</h2>
+            {["ERROR", "UNCONFIRMED"].map((status) => (
+              <div className="section-title" key={status}>
+                <EdiStatusBadge status={status} />{" "}
+                {number(
+                  jobs.data ? (jobs.data.counts[status] ?? 0) : undefined
+                )}
+                <p>
+                  <a href="#/order-sync">查看订单并按状态筛选 →</a>
+                </p>
+              </div>
+            ))}
+            <a href="#/monitoring">查看运行指标 →</a>
+          </section>
+        </div>
+      )}
+      {!dashboard && (
+        <section className="surface">
+          <h2>数据库任务与接收队列</h2>
+          <div className="metrics">
+            {Object.entries(m)
+              .filter(
+                ([key]) => key.startsWith("jobs.") || key.startsWith("inbox.")
+              )
+              .map(([key, value]) => (
+                <div className="metric" key={key}>
+                  <span>
+                    {key.startsWith("jobs.") ? "订单任务" : "接收队列"}
+                  </span>
+                  <strong>{number(value)}</strong>
+                  <EdiStatusBadge status={key.split(".")[1]} />
+                </div>
+              ))}
+          </div>
+        </section>
+      )}
+      {!dashboard && (
+        <section className="surface">
+          <h2>运行指标</h2>
+          <DataTable
+            label="真实运行指标"
+            rows={metricFields.map(([key, label, scope]) => ({
+              key,
+              label,
+              scope,
+              value: number(m[key]),
+            }))}
+            loading={metrics.loading}
+            columns={[
+              { accessorKey: "label", header: "指标" },
+              { accessorKey: "value", header: "当前值" },
+              { accessorKey: "scope", header: "统计口径" },
+              { accessorKey: "key", header: "后端字段" },
+            ]}
+          />
+        </section>
+      )}
+      {dashboard && (
+        <section className="surface">
+          <div className="section-head">
+            <h2>最近订单任务</h2>
+            <a href="#/order-sync">查看全部订单 →</a>
+          </div>
+          <DataTable
+            rows={jobs.data?.items ?? []}
+            columns={columns}
+            loading={jobs.loading}
+            label="最近10条订单任务"
+          />
+        </section>
+      )}
+    </div>
+  )
+}
+
+const OperationsOverview = memo(function OperationsOverview({
+  metrics: m,
+  jobs,
+  counts,
+  total,
+  loading,
+  error,
+  updated,
+  refresh,
+  columns,
+}: {
+  metrics: RuntimeMetrics
+  jobs: OrderJob[]
+  counts?: Record<string, number>
+  total?: number
+  loading: boolean
+  error?: string
+  updated: string
+  refresh: () => void
+  columns: ColumnDef<OrderJob>[]
+}) {
+  const attention = counts
+    ? (counts.ERROR ?? 0) + (counts.UNCONFIRMED ?? 0)
+    : undefined
+  const stats = [
+    ["订单总量", total, "数据库当前订单", "M4 5h16v14H4z M8 9h8 M8 13h5"],
+    [
+      "已同步",
+      counts ? (counts.SYNCED ?? 0) : undefined,
+      "内部接口确认成功",
+      "m5 12 4 4 10-10",
+    ],
+    [
+      "失败 / 待核对",
+      attention,
+      "需关注的订单任务",
+      "M12 8v5 M12 16h.01 M12 3 2 21h20z",
+    ],
+    [
+      "线程池等待",
+      m.workerQueue,
+      "当前进程队列",
+      "M12 8v4l3 2 M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0",
+    ],
+  ] as const
+  const entries = jobStates.map(([status, label]) => ({
+    label,
+    count: counts?.[status] ?? 0,
+  }))
+  return (
+    <div className="operations-overview">
+      <header className="workspace-heading">
+        <div>
+          <span className="eyebrow">EDI OPERATIONS</span>
+          <h1>运行概览</h1>
+          <p className="workspace-description">集中查看订单同步、通信处理与异常分析，快速定位需要关注的业务任务。</p>
+        </div>
+        <div className="heading-actions">
+          <span className="muted">
+            {updated ? "最近请求 " + updated : "当前快照"}
+          </span>
+          <Button className="refresh-button" disabled={loading} onClick={refresh}>
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+              <path d="M16 6V2m0 4h-4M4 14v4m0-4h4M15.5 6A6.5 6.5 0 0 0 4 5m.5 9A6.5 6.5 0 0 0 16 15" />
+            </svg>
+            {loading ? "正在刷新" : "刷新数据"}
+          </Button>
+        </div>
+      </header>
+      <Feedback error={error} />
+      <div className="overview-grid">
+        <div className="overview-primary">
+          <div className="overview-stats">
+            {stats.map(([label, value, hint, path], i) => (
+              <section className={"stat-card" + (label === "失败 / 待核对" && Number(value) > 0 ? " stat-attention" : "")} key={label}>
+                <div className="stat-heading">
+                  <span>{label}</span>
+                  <span className={"stat-icon stat-icon-" + i}>
+                    <svg
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.5"
+                      aria-hidden="true"
+                    >
+                      <path d={path} />
+                    </svg>
+                  </span>
+                </div>
+                <strong>{loading ? "—" : number(value)}</strong>
+                <small>{hint}</small>
+              </section>
+            ))}
+          </div>
+          <div className="overview-charts">
+            <section className="surface">
+              <div className="panel-heading">
+                <h2>订单状态分布</h2>
+                <span className="panel-meta">全部伙伴</span>
+              </div>
+              {loading ? (
+                <Loading />
+              ) : !counts ? (
+                <p className="empty">数据暂不可用</p>
+              ) : total ? (
+                <Suspense fallback={<div className="chart"><Loading /></div>}>
+                  <Chart entries={entries} />
+                </Suspense>
+              ) : (
+                <p className="empty">暂无订单数据</p>
+              )}
+              <div className="panel-footnote">数据库当前总量</div>
+            </section>
+            <section className="surface runtime-health">
+              <div className="panel-heading">
+                <h2>通信与处理</h2>
+                <a href="#/monitoring">更多指标 →</a>
+              </div>
+              {[
+                ["AS2 接收", m["as2.receiveCount"], "次"],
+                ["接收平均耗时", m["as2.receiveAvgMs"], "ms"],
+                ["执行任务", m.workerActive, "个"],
+                ["全局并发上限", m.globalLimit, "个"],
+                ["伙伴并发上限", m.partnerLimit, "个"],
+                [
+                  "JVM 堆",
+                  m.heapUsedBytes === undefined
+                    ? undefined
+                    : m.heapUsedBytes / 1024 / 1024,
+                  "MiB",
+                ],
+              ].map(([label, value, unit]) => (
+                <div className="health-row" key={String(label)}>
+                  <span>{label}</span>
+                  <strong>
+                    {number(value as number | undefined)} <small>{unit}</small>
+                  </strong>
+                </div>
+              ))}
+              <div className="panel-footnote">
+                进程快照 · AS2 计数重启后归零
+              </div>
+            </section>
+          </div>
+          <section className="surface recent-tasks">
+            <div className="panel-heading">
+              <h2>最近订单任务</h2>
+              <a href="#/order-sync">查看全部 →</a>
+            </div>
+            <DataTable
+              label="最近10条订单任务"
+              showLabel={false}
+              rows={jobs}
+              columns={columns}
+              loading={loading}
+            />
+          </section>
+        </div>
+        <IncidentInsights />
+      </div>
+    </div>
+  )
+})
