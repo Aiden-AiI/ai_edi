@@ -6,7 +6,10 @@ CREATE TABLE IF NOT EXISTS edi_as2_event_index (
  event_time BIGINT NOT NULL, doc_types VARCHAR(128) NOT NULL, event_json LONGTEXT NOT NULL,
  INDEX idx_ai_event_time(partner_code,event_time,id),
  INDEX idx_ai_event_message(partner_code,direction,message_id),
- INDEX idx_ai_event_hash(partner_code,payload_hash)
+ INDEX idx_ai_event_hash(partner_code,payload_hash),
+ INDEX idx_event_direction_page(partner_code,direction,event_time,id),
+ INDEX idx_event_status_page(partner_code,status,event_time,id),
+ INDEX idx_archive_event_scan(event_time,id)
 );
 CREATE TABLE IF NOT EXISTS edi_event_order_link (
  event_id VARCHAR(64) NOT NULL, partner_code VARCHAR(64) NOT NULL, order_id VARCHAR(128) NOT NULL,

@@ -26,7 +26,8 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          # 锁定的 Vitest 5 需要受支持的 Node 主版本。
+          node-version: "24"
 
       - name: Install frontend dependencies
         run: npm --prefix frontend/ai-edi-frontend ci

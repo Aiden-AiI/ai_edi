@@ -33,11 +33,9 @@ case "$java_version" in
   *) echo "必须使用 JDK 17 构建，当前: $java_version" >&2; exit 1 ;;
 esac
 
-echo "==> 1/3 数据库口令扫描"
+echo "==> 1/3 数据库口令与建表基线检查"
 python3 scripts/check-database-secrets.py
-
-# 注：scripts/check-schema-baseline.py 对 activity-evidence.sql 解析报错（与本次改动无关，
-# 是脚本自身的生成器未跟上 SQL 变更），修好后再接入本门禁。
+python3 scripts/check-schema-baseline.py
 
 echo "==> 2/3 后端测试"
 mvn -o -B -DskipFrontend=true -DskipTests=false -Dmaven.test.skip=false \
