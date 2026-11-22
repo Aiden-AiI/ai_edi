@@ -7,8 +7,8 @@ root=$(git rev-parse --show-toplevel)
 cd "$root"
 staged=$(git diff --cached --name-only)
 
-if printf '%s\n' "$staged" | grep -Eq '^(apps/|package\.json|package-lock\.json|AGENTS\.md)$'; then
-  echo "不要把前端文件提交到仓库根目录（apps/、package.json、AGENTS.md）。" >&2
+if printf '%s\n' "$staged" | grep -Eq '^(apps/|package\.json|package-lock\.json)$'; then
+  echo "不要把前端文件提交到仓库根目录（apps/、package.json、package-lock.json）。" >&2
   echo "前端源码只在 frontend/ai-edi-frontend/。" >&2
   exit 1
 fi

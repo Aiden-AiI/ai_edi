@@ -50,10 +50,15 @@ node_modules/
 **/dist/
 *.tsbuildinfo
 
-# AI 编码工具的本地配置、技能和工作记录。
-AGENTS.md
+# AI 编码工具的本地配置与工作记录（共享的 AGENTS.md、.claude/rules/、.agents/skills/ 纳入版本管理）。
+CLAUDE.local.md
+/.claude/*
+!/.claude/rules/
+!/.claude/rules/**
 .agent/
-.agents/
+/.agents/*
+!/.agents/skills/
+!/.agents/skills/**
 .cursor/
 /docs/superpower/
 /docs/superpowers/
