@@ -100,6 +100,25 @@ public class As2Runtime {
         this.orderQueue = queue;
     }
 
+    private volatile com.yt.ai.ops.ExceptionHubService exceptionHub;
+
+    @Autowired(required = false)
+    void attachExceptionHub(com.yt.ai.ops.ExceptionHubService hub) {
+        this.exceptionHub = hub;
+    }
+
+    private void reportAs2Failure(String partner, String direction, String eventId, String status, String detail) {
+        var hub = this.exceptionHub;
+        if (hub == null) return;
+        try {
+            var meta = store.read("metadata/" + eventId + ".json", MessageMetadata.class);
+            String docType = (meta == null || meta.docTypes().isEmpty()) ? "AS2" : meta.docTypes().get(0);
+            String orderNumber = (meta == null || meta.orderNumbers().isEmpty()) ? "" : meta.orderNumbers().get(0);
+            String stage = "IN".equals(direction) ? "AS2_RX" : "AS2_TX";
+            hub.recordFailure(partner, docType, stage, eventId, orderNumber, status, detail);
+        } catch (Exception ignored) {}
+    }
+
     private final Object[] receiveLocks = IntStream.range(0, 256).mapToObj(i -> new Object()).toArray();
 
     private Semaphore receiveSlots = new Semaphore(8);
@@ -629,6 +648,9 @@ public class As2Runtime {
                 logFailure("event-index", code, value.id(), e);
                 aiEvidence.indexFailed();
             }
+        if (Set.of("SEND_FAILED", "UNCONFIRMED", "MDN_NEGATIVE", "RECEIVE_FAILED", "RECEIVE_REJECTED").contains(status)) {
+            reportAs2Failure(code, direction, value.id(), status, detail);
+        }
         return value;
     }
 

@@ -74,6 +74,10 @@ edi:
     circuit-failure-threshold: ${EDI_AI_CIRCUIT_FAILURE_THRESHOLD:3}
     circuit-cooldown-seconds: ${EDI_AI_CIRCUIT_COOLDOWN_SECONDS:60}
     cache-ttl-seconds: ${EDI_AI_CACHE_TTL_SECONDS:900}
+  ops:
+    cert-scan-cron: ${EDI_OPS_CERT_SCAN_CRON:0 0 8 * * ?}
+    default-dedup-window-seconds: ${EDI_OPS_ALERT_DEDUP_SECONDS:600}
+    cert-warn-days: ${EDI_OPS_CERT_WARN_DAYS:30}
 
 # Natural-language mapping draft generation (OpenAI-compatible chat/completions URL).
 # 注意：当前映射草稿会把报文体样本（sourceXml）发给模型，凭据不会外发。

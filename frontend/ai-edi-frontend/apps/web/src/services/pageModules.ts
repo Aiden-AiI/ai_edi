@@ -51,6 +51,16 @@ export const pageModules = {
       default: m.MonitoringPage,
     }))
   ),
+  exceptions: once(() =>
+    import("@/pages/Exceptions/ExceptionsPage").then((m) => ({
+      default: m.ExceptionsPage,
+    }))
+  ),
+  alerts: once(() =>
+    import("@/pages/Alerts/AlertsPage").then((m) => ({
+      default: m.AlertsPage,
+    }))
+  ),
   "ai-settings": once(() =>
     import("@/pages/AiSettings/AiSettingsPage").then((m) => ({
       default: m.AiSettingsPage,

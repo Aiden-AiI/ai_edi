@@ -48,6 +48,20 @@ public class Inventory846Service {
     private final ObjectMapper json;
     private final long maxBytes;
     private final Inventory846ReceivePersistence receivePersistence;
+    private volatile com.yt.ai.ops.ExceptionHubService exceptionHub;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void attachExceptionHub(com.yt.ai.ops.ExceptionHubService hub) {
+        this.exceptionHub = hub;
+    }
+
+    private void reportFailure(String partner, String stage, String refId, String statusOrCode, String detail) {
+        var hub = this.exceptionHub;
+        if (hub == null) return;
+        try {
+            hub.recordFailure(partner, "846", stage, refId, "", statusOrCode, detail);
+        } catch (Exception ignored) {}
+    }
 
     private final Semaphore uploads = new Semaphore(2);
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -328,6 +342,7 @@ public class Inventory846Service {
         } catch (Exception e) {
             log.error("846 conversion failed job={}", job.id(), e);
             repository.transition(job.id(), "PROCESSING", "ERROR", 0, safeError(e), null);
+            reportFailure(job.partner(), "INVENTORY_846", job.id(), "ERROR", safeError(e));
         }
     }
 
@@ -343,6 +358,7 @@ public class Inventory846Service {
         } catch (Exception e) {
             repository.transition(
                     job.id(), "QUEUED", "SEND_FAILED", job.items(), safeError(e), null);
+            reportFailure(job.partner(), "INVENTORY_846", job.id(), "SEND_FAILED", safeError(e));
             return;
         }
         String event = UUID.randomUUID().toString();
@@ -377,6 +393,9 @@ public class Inventory846Service {
                     job.items(),
                     result.detail(),
                     event);
+            if (!"MDN_VERIFIED".equals(result.status())) {
+                reportFailure(job.partner(), "INVENTORY_846", job.id(), result.status(), result.detail());
+            }
         } catch (Exception e) {
             log.error("846 delivery failed job={}", job.id(), e);
             repository.transition(
@@ -386,6 +405,7 @@ public class Inventory846Service {
                     job.items(),
                     safeError(e) + "；禁止自动重发",
                     event);
+            reportFailure(job.partner(), "INVENTORY_846", job.id(), "UNCONFIRMED", safeError(e));
         }
     }
 

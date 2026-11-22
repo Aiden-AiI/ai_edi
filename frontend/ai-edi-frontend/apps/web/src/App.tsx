@@ -14,6 +14,8 @@ const InventoryPage = lazy(pageModules["inventory"])
 const WorkflowPage = lazy(pageModules["flows"])
 const MessagesPage = lazy(pageModules["messages"])
 const MonitoringPage = lazy(pageModules["monitoring"])
+const ExceptionsPage = lazy(pageModules["exceptions"])
+const AlertsPage = lazy(pageModules["alerts"])
 const AiSettingsPage = lazy(pageModules["ai-settings"])
 const AiAnalysisPage = lazy(pageModules["ai-analysis"])
 const AiChatPage = lazy(pageModules["ai-chat"])
@@ -38,6 +40,14 @@ export function App() {
           <EdiSettingsPage tab={route.tab} />
         ) : path === "governance" ? (
           <GovernancePage />
+        ) : path === "exceptions" ? (
+          <ExceptionsPage
+            key={route.id + ":" + route.partner}
+            initialId={route.id}
+            initialPartner={route.partner}
+          />
+        ) : path === "alerts" ? (
+          <AlertsPage />
         ) : path === "ai-settings" ? (
           <AiSettingsPage tab={route.tab} />
         ) : path === "dashboard" ? (

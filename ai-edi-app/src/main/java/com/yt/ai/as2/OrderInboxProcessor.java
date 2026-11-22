@@ -92,6 +92,7 @@ final class OrderInboxProcessor {
                     source(inbox.id(), inbox.partner(), inbox.message(), "PROCESSING_ERROR", detail, null);
                     trace(inbox.id(), inbox.partner(), inbox.message(), revision, List.of(new Step("SYSTEM", "ERROR", detail)));
                     database.finishInbox(inbox.id(), owner, true, detail);
+                    reportFailure(inbox.partner(), "INBOX", inbox.id(), "PROCESSING_ERROR", detail);
                 }
                 return null;
             });
@@ -132,6 +133,7 @@ final class OrderInboxProcessor {
         } catch (IllegalArgumentException failure) {
             steps.add(new Step("X12", "ERROR", failure.getMessage()));
             if(portArchive!=null) portArchive.capture(portContext,"X12","OUTPUT","error","XML","ERROR",null,failure.getMessage());
+            reportFailure(code, "X12_PARSE", id, "INVALID", failure.getMessage());
             return prepared(id, code, messageId, workflow.revision(), steps, "INVALID", failure.getMessage(), null, List.of(), null);
         }
         var types = parsed.transactions().stream().map(tx -> tx.transactionSetCode()).distinct().toList();
@@ -141,6 +143,7 @@ final class OrderInboxProcessor {
         }
         if (types.size() > 1) {
             steps.add(new Step("ROUTE_850", "ERROR", "混合事务交换暂不支持，未推送任何订单"));
+            reportFailure(code, "X12_PARSE", id, "X12_MIXED_GROUP", "混合事务交换暂不支持");
             return prepared(id, code, messageId, workflow.revision(), steps, "INVALID", "混合事务交换暂不支持", parsed.xml(), List.of(), null);
         }
         steps.set(steps.size() - 1, new Step("X12", "SUCCESS", "交换头、控制号、段数校验完成，识别ST01=850并生成XML"));
@@ -163,6 +166,7 @@ final class OrderInboxProcessor {
         } catch (IllegalArgumentException failure) {
             steps.add(new Step("MAP", "ERROR", failure.getMessage()));
             if(portArchive!=null) portArchive.capture(portContext,"MAP","OUTPUT","error","JSON","ERROR",null,failure.getMessage());
+            reportFailure(code, "MAP", id, "INVALID", failure.getMessage());
             return prepared(id, code, messageId, workflow.revision(), steps, "INVALID", failure.getMessage(), parsed.xml(), List.of(), null);
         }
         List<PreparedJob> jobs = new ArrayList<>();
@@ -217,6 +221,20 @@ final class OrderInboxProcessor {
 
     private void trace(String id, String code, String message, int revision, List<Step> steps) throws Exception {
         database.run(new Run(id, code, message, revision, List.copyOf(steps), Instant.now().toString()));
+    }
+
+    private volatile com.yt.ai.ops.ExceptionHubService exceptionHub;
+
+    void attachExceptionHub(com.yt.ai.ops.ExceptionHubService hub) {
+        this.exceptionHub = hub;
+    }
+
+    private void reportFailure(String partner, String stage, String refId, String statusOrCode, String detail) {
+        var hub = this.exceptionHub;
+        if (hub == null) return;
+        try {
+            hub.recordFailure(partner, "850", stage, refId, "", statusOrCode, detail);
+        } catch (Exception ignored) {}
     }
 
     private void logFailure(String stage, String id, Exception e) {

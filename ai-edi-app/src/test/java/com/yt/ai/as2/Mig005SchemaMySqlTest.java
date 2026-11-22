@@ -55,7 +55,7 @@ class Mig005SchemaMySqlTest {
             }}
         // 守卫值跟随 schema 演进：governance/ai-usage 提交后已达 66 张。
         // 此断言是"漂移报警"，schema 变更时同步更新，防止未知表混入被装饰。
-        assertEquals(66,allowed.size());
+        assertEquals(71,allowed.size());
     }
     void assertEmptySchema() {
         for(var pair:Map.of("tables","table_schema","routines","routine_schema","triggers","trigger_schema","events","event_schema").entrySet())
@@ -96,7 +96,7 @@ class Mig005SchemaMySqlTest {
         new Order855Mapper(ds,enabled);new Order856Mapper(ds,enabled);
         new WorkflowMapper(ds,json,enabled);new WorkflowMappingMapper(ds,json,enabled);
         new WebhookMapper(ds,json,enabled);new WorkflowPortLogMapper(ds,enabled);
-        new GovernanceMapper(ds,enabled);new AiUsageMapper(ds,enabled);
+        new GovernanceMapper(ds,enabled);new AiUsageMapper(ds,enabled);new com.yt.ai.infrastructure.dao.AlertMapper(ds,enabled);new com.yt.ai.infrastructure.dao.ExceptionHubMapper(ds,enabled);
     }
     void nativeScript(String file) throws Exception {
         for(String table:tables())assertEquals(owner,jdbc.queryForObject("SELECT table_comment FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name=?",String.class,table));
@@ -177,7 +177,7 @@ class Mig005SchemaMySqlTest {
         dockerScripts();assertComplete();var docker=evidence("docker-scripts");cleanup();
         // Explicit controlled manual order, independently checked against all mounted SQL files.
         var manualFiles=List.of("ai_edi.sql","order850.sql","order850_concurrency.sql","order850_inflight_idempotency.sql","x12_ack.sql","order855.sql","order856.sql",
-                "workflow.sql","workflow-mapping.sql","workflow-webhook.sql","workflow-port-log.sql","activity-evidence.sql","inventory846.sql","governance.sql");
+                "workflow.sql","workflow-mapping.sql","workflow-webhook.sql","workflow-port-log.sql","activity-evidence.sql","inventory846.sql","governance.sql","ops-foundation.sql");
         assertEquals(new TreeSet<>(scripts()),new TreeSet<>(manualFiles));
         for(String name:manualFiles)nativeScript(name);
         assertComplete();assertEquals(docker,evidence("manual"));cleanup();

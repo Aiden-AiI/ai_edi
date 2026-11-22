@@ -12,7 +12,9 @@ public final class SchemaGuard {
             "edi_850_job", "edi_850_attempt", "edi_850_inbox",
             "edi_order855_job", "edi_order856_job", "edi_inventory846_job",
             "edi_workflow_webhook", "edi_workflow_design",
-            "edi_rbac_user_role", "edi_audit_log", "edi_ai_usage_daily");
+            "edi_rbac_user_role", "edi_audit_log", "edi_ai_usage_daily",
+            "edi_alert_channel", "edi_alert_rule", "edi_alert_delivery",
+            "edi_exception_case", "edi_replay_audit");
 
     public SchemaGuard(DataSource source, boolean enabled) {
         if (enabled)

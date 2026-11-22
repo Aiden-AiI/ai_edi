@@ -16,6 +16,8 @@ export const navigation = [
   ["inventory", "库存同步", "业务"],
   ["ai-chat", "AI 对话", "业务"],
   ["monitoring", "运行监控", "运维"],
+  ["exceptions", "异常中心", "运维"],
+  ["alerts", "告警与证书", "运维"],
   ["partners", "交易伙伴", "配置"],
   ["ai-settings", "AI 配置", "配置"],
   ["edi-settings", "EDI 设置", "配置"],
@@ -31,6 +33,8 @@ function NavIcon({ page }: { page: string }) {
     shipments:
       "M3 6h11v12H3z M14 10h4l3 4v4h-7 M6 18a2 2 0 1 0 4 0 M15 18a2 2 0 1 0 4 0",
     monitoring: "M3 12h4l3-7 4 14 3-7h4",
+    exceptions: "M12 3L2 20h20L12 3z M12 9v5 M12 17h.01",
+    alerts: "M6 8a6 6 0 1 1 12 0c0 5 2 7 2 7H4s2-2 2-7 M10 19a2 2 0 0 0 4 0",
     partners: "M8 7a4 4 0 1 0 8 0a4 4 0 1 0-8 0 M4 21v-3a8 6 0 0 1 16 0v3",
     flows: "M3 5h6v6H3z M15 13h6v6h-6z M9 8h9v5",
     "edi-settings": "M4 4h16v16H4z M8 8h8 M8 12h8 M8 16h5",
@@ -71,7 +75,9 @@ export function AppShell({
   const principal = usePrincipal()
   const aiHealth = useAiHealth()
   const visibleNavigation = navigation.filter(
-    ([route]) => route !== "governance" || hasPermission(principal, "SYSTEM_ADMIN")
+    ([route]) =>
+      (route !== "governance" && route !== "alerts") ||
+      hasPermission(principal, "SYSTEM_ADMIN")
   )
   const current = navigation.find((r) => r[0] === path)
   const currentName = current?.[1] ?? "模块未开放"

@@ -65,6 +65,17 @@ public class X12Runtime {
     @Autowired
     void attachExchanges(IAs2ExchangeRepository archive) { exchanges=archive; }
 
+    private volatile com.yt.ai.ops.ExceptionHubService exceptionHub;
+    @Autowired(required = false)
+    void attachExceptionHub(com.yt.ai.ops.ExceptionHubService hub) { this.exceptionHub = hub; }
+    private void reportFailure(String partner, String docType, String stage, String refId, String statusOrCode, String detail) {
+        var hub = this.exceptionHub;
+        if (hub == null) return;
+        try {
+            hub.recordFailure(partner, docType, stage, refId, "", statusOrCode, detail);
+        } catch (Exception ignored) {}
+    }
+
     @Autowired
     public X12Runtime(PartnerConfigurationService partners, IX12ProtocolRepository repository, ObjectMapper json, As2Runtime as2, ITranslationService translation, Order850Database initialized, X12ProtocolStore protocol, As2Settings settings, OrderWorkerSettings workers) {
         this(partners, repository, json, as2, translation, initialized, protocol, settings.getDataDir());
@@ -167,6 +178,9 @@ public class X12Runtime {
                         var expected=entry.getKey();var result=entry.getValue();
                         int updated = repository.acknowledge(expected.id(), result.status(),
                                 result.detail() + "; source=" + source, System.currentTimeMillis());
+                        if ("ACK_REJECTED".equals(result.status())) {
+                            reportFailure(code, "997", "GUIDE_VALIDATE", expected.event(), "ACK997_REJECTED_AK5_R", result.detail());
+                        }
                         if (updated == 0) {
                             // The matching snapshot may predate another receipt's commit. Re-read
                             // this exact expected row, retaining the first confirmation's evidence.
@@ -202,8 +216,10 @@ public class X12Runtime {
                 if (!database.acquireSlots(code, id, globalLimit, partnerLimit, 600000)) {
                     if (!replied)
                         repository.releaseToReady(id,System.currentTimeMillis());
-                    else
+                    else {
                         finish(id, "UNCONFIRMED", "Partial group replies sent; remaining groups require review");
+                        reportFailure(code, "997", "GUIDE_VALIDATE", id, "UNCONFIRMED", "Partial group replies sent; remaining groups require review");
+                    }
                     return;
                 }
                 sending = true;
@@ -215,6 +231,7 @@ public class X12Runtime {
                 }
                 if (!"MDN_VERIFIED".equals(result.status())) {
                     finish(id, "UNCONFIRMED", "997 send delivery uncertain; AS2 event=" + result.id());
+                    reportFailure(code, "997", "GUIDE_VALIDATE", id, "UNCONFIRMED", "997 send delivery uncertain; AS2 event=" + result.id());
                     return;
                 }
                 replied = true;
@@ -222,7 +239,10 @@ public class X12Runtime {
             finish(id, replied ? "ACK_SENT" : matched ? "ACK_MATCHED" : "ACK_SKIPPED", replied ? "997 sent with verified MDN; source=" + source : matched ? "Received 997 correlated to outbound group" : "997 is not acknowledged; automatic reply disabled or no matching outgoing group");
         } catch (Exception e) {
             log.warn("EDI_FAILURE stage=x12-ack partner={} task={} source={} sending={} evidence={}", code, id, source, sending, TechnicalFailure.capture(e));
-            finish(id, sending ? "UNCONFIRMED" : "ACK_ERROR", e instanceof IllegalArgumentException || e instanceof IllegalStateException ? Objects.toString(e.getMessage(), "X12 processing failed") : "X12 ACK processing failed; inspect configuration and storage");
+            String errStatus = sending ? "UNCONFIRMED" : "ACK_ERROR";
+            String errMsg = e instanceof IllegalArgumentException || e instanceof IllegalStateException ? Objects.toString(e.getMessage(), "X12 processing failed") : "X12 ACK processing failed; inspect configuration and storage";
+            finish(id, errStatus, errMsg);
+            reportFailure(code, "997", "GUIDE_VALIDATE", id, errStatus, errMsg);
         }
     }
 

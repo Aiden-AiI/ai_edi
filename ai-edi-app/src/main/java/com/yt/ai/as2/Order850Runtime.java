@@ -183,6 +183,19 @@ public class Order850Runtime extends Order850Models {
     void attachPortArchive(WorkflowPortArchive archive) {
         this.portArchive=archive; inboxProcessor.attachPortArchive(archive);
     }
+    private volatile com.yt.ai.ops.ExceptionHubService exceptionHub;
+    @Autowired(required = false)
+    void attachExceptionHub(com.yt.ai.ops.ExceptionHubService hub) {
+        this.exceptionHub = hub;
+        inboxProcessor.attachExceptionHub(hub);
+    }
+    private void reportFailure(String partner, String stage, String refId, String orderId, String statusOrCode, String detail) {
+        var hub = this.exceptionHub;
+        if (hub == null) return;
+        try {
+            hub.recordFailure(partner, "850", stage, refId, orderId, statusOrCode, detail);
+        } catch (Exception ignored) {}
+    }
     private final As2FileStore store;
 
     private final ObjectMapper json;
@@ -574,12 +587,22 @@ public class Order850Runtime extends Order850Models {
                 database.finishJobs(jobs, owner, "UNCONFIRMED", "未取得有效成功响应（" + ex.getClass().getSimpleName() + "），需核对内部系统；禁止自动重发");
                 database.finishAttempt(owner, "UNCONFIRMED", "响应不确定");
                 if(portArchive!=null) portArchive.capture(portContext,"REST","OUTPUT","response","HTTP","UNCONFIRMED",null,"未收到HTTP响应；未伪造响应内容");
+                for (Job j : jobs) {
+                    reportFailure(code, "REST_PUSH", j.id(), j.orderId(), "UNCONFIRMED", "未取得有效成功响应（" + ex.getClass().getSimpleName() + "）");
+                }
                 return jobs.stream().map(j -> database.job(j.id())).toList();
             }
             store.write("order850/responses/" + owner + ".json", new ResponseSnapshot(code, delivery.httpStatus(), redactHttp(delivery.responseBody(), node, token), delivery.truncated(), null, Instant.now().toString()));
             String status = OrderJobState.delivery(delivery.success(), delivery.uncertain()).name();
-            database.finishJobs(jobs, owner, status, redactHttp(delivery.detail(), node, token));
-            database.finishAttempt(owner, status, redactHttp(delivery.detail(), node, token));
+            String redactedDetail = redactHttp(delivery.detail(), node, token);
+            database.finishJobs(jobs, owner, status, redactedDetail);
+            database.finishAttempt(owner, status, redactedDetail);
+            if (!"SYNCED".equals(status)) {
+                String excDetail = "HTTP " + delivery.httpStatus() + " " + redactedDetail;
+                for (Job j : jobs) {
+                    reportFailure(code, "REST_PUSH", j.id(), j.orderId(), status, excDetail);
+                }
+            }
             if(portArchive!=null) portArchive.capture(portContext,"REST","OUTPUT","response","HTTP",status,redactHttp(delivery.responseBody(),node,token),"HTTP "+delivery.httpStatus()+(delivery.truncated()?"；响应已截断":"；凭据已脱敏"));
             return jobs.stream().map(j -> database.job(j.id())).toList();
         } finally {

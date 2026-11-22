@@ -5,7 +5,9 @@ import com.yt.ai.domain.as2.adapter.repository.IAs2ExchangeRepository;
 import com.yt.ai.domain.inventory846.adapter.repository.IInventory846Repository;
 import com.yt.ai.infrastructure.adapter.repository.As2ExchangeRepository;
 import com.yt.ai.infrastructure.dao.AiUsageMapper;
+import com.yt.ai.infrastructure.dao.AlertMapper;
 import com.yt.ai.infrastructure.dao.ArchiveMapper;
+import com.yt.ai.infrastructure.dao.ExceptionHubMapper;
 import com.yt.ai.infrastructure.dao.GovernanceMapper;
 import com.yt.ai.infrastructure.dao.Inventory846Mapper;
 import com.yt.ai.infrastructure.dao.Order850Mapper;
@@ -85,7 +87,15 @@ public class PersistenceConfiguration {
         return new AiUsageMapper(source, settings.isSchemaInitEnabled());
     }
     @Bean
-    @DependsOn({"order850Mapper","order855Mapper","order856Mapper","inventory846Mapper","webhookMapper","workflowMapper","workflowMappingMapper","workflowPortLogMapper","governanceMapper","aiUsageMapper"})
+    public AlertMapper alertMapper(DataSource source, OrderWorkerSettings settings) {
+        return new AlertMapper(source, settings.isSchemaInitEnabled());
+    }
+    @Bean
+    public ExceptionHubMapper exceptionHubMapper(DataSource source, OrderWorkerSettings settings) {
+        return new ExceptionHubMapper(source, settings.isSchemaInitEnabled());
+    }
+    @Bean
+    @DependsOn({"order850Mapper","order855Mapper","order856Mapper","inventory846Mapper","webhookMapper","workflowMapper","workflowMappingMapper","workflowPortLogMapper","governanceMapper","aiUsageMapper","alertMapper","exceptionHubMapper"})
     public SchemaGuard schemaGuard(DataSource source, OrderWorkerSettings settings) {
         return new SchemaGuard(source, settings.isSchemaGuardEnabled());
     }

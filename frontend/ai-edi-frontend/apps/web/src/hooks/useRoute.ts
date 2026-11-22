@@ -52,6 +52,7 @@ export function useRoute() {
   return {
     path,
     query: params.get("query") || "",
+    id: params.get("id") || "",
     workflow: params.get("workflow") || "850",
     view,
     purchaseOrder: params.get("purchaseOrder") || "",

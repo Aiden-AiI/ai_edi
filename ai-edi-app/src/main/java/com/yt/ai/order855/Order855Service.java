@@ -50,6 +50,16 @@ public class Order855Service {
     private WorkflowPortArchive portArchive;
     @Autowired
     void attachPortArchive(WorkflowPortArchive archive) { this.portArchive=archive; }
+    private volatile com.yt.ai.ops.ExceptionHubService exceptionHub;
+    @Autowired(required = false)
+    void attachExceptionHub(com.yt.ai.ops.ExceptionHubService hub) { this.exceptionHub = hub; }
+    private void reportFailure(Job job, String statusOrCode, String detail) {
+        var hub = this.exceptionHub;
+        if (hub == null || job == null) return;
+        try {
+            hub.recordFailure(job.partnerCode(), "855", "ORDER_855", job.id(), job.orderId(), statusOrCode, detail);
+        } catch (Exception ignored) {}
+    }
     private final IOrder855Repository repository;
     private final PartnerConfigurationService partners;
     private final ObjectMapper json;
@@ -256,11 +266,15 @@ public class Order855Service {
             if(portArchive!=null)portArchive.linkExecutions(job.partnerCode(),"855",event.id(),job.id());
             var result = OutboundSendPolicy.completed(event.status(), event.detail());
             repository.finish(job.id(), owner, result.state(), event.id(), result.detail());
+            if (!"MDN_VERIFIED".equals(event.status())) {
+                reportFailure(job, result.state(), result.detail());
+            }
         } catch (Exception e) {
             log.warn("EDI_FAILURE stage=order855-send partner={} job={} evidence={}", job.partnerCode(), job.id(), TechnicalFailure.capture(e));
             if (claimed) {
                 var result = OutboundSendPolicy.failed(transportStarted);
                 repository.finish(job.id(), owner, result.state(), null, result.detail());
+                reportFailure(job, result.state(), result.detail() + " (" + Objects.toString(e.getMessage(), e.getClass().getSimpleName()) + ")");
             }
         } finally { slots.releaseSlots(owner); }
     }
