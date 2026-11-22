@@ -53,7 +53,7 @@ for name,text in expected.items():
     target=docs/name
     if args.write:target.write_text(text)
     if not target.exists() or target.read_text()!=text:failures.append(name+' missing or differs from generated source')
-for name in ['order855.sql','order856.sql','workflow.sql','workflow-mapping.sql','workflow-port-log.sql','workflow-webhook.sql']:
+for name in ['order855.sql','order856.sql','workflow.sql','workflow-mapping.sql','workflow-port-log.sql','workflow-webhook.sql','governance.sql']:
     source = (resources / name).read_text()
     if name in {'order855.sql', 'order856.sql', 'workflow-port-log.sql'}:
         source = index_definition.sub(mysql_index_statement, source)

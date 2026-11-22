@@ -11,7 +11,8 @@ public final class SchemaGuard {
     public static final List<String> REQUIRED_TABLES = List.of(
             "edi_850_job", "edi_850_attempt", "edi_850_inbox",
             "edi_order855_job", "edi_order856_job", "edi_inventory846_job",
-            "edi_workflow_webhook", "edi_workflow_design");
+            "edi_workflow_webhook", "edi_workflow_design",
+            "edi_rbac_user_role", "edi_audit_log", "edi_ai_usage_daily");
 
     public SchemaGuard(DataSource source, boolean enabled) {
         if (enabled)

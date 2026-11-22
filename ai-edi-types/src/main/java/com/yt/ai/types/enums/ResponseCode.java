@@ -45,6 +45,7 @@ public enum ResponseCode {
     ADMIN_AUTH_REQUIRED("8002", "未登录或会话已过期"),
     ADMIN_AUTH_UNAVAILABLE("8003", "统一身份认证服务暂不可用"),
     ADMIN_AUTH_NOT_CONFIGURED("8004", "未启用统一身份登录"),
+    ADMIN_FORBIDDEN("8005", "无权执行此操作"),
     ;
 
     private String code;

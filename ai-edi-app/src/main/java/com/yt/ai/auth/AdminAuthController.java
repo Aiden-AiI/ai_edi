@@ -1,13 +1,17 @@
 package com.yt.ai.auth;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.yt.ai.api.response.Response;
+import com.yt.ai.governance.RbacService;
 import com.yt.ai.types.enums.ResponseCode;
 import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.time.Instant;
+import java.util.List;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseCookie;
@@ -35,6 +39,7 @@ public class AdminAuthController {
     private final OaIdentityProvider provider;
     private final AdminSessionStore sessions;
     private final AdminAuthSettings settings;
+    private volatile RbacService rbac;
 
     public AdminAuthController(OaIdentityProvider provider, AdminSessionStore sessions, AdminAuthSettings settings) {
         this.provider = provider;
@@ -42,9 +47,24 @@ public class AdminAuthController {
         this.settings = settings;
     }
 
+    @Autowired(required = false)
+    public void attachRbac(RbacService rbac) {
+        this.rbac = rbac;
+    }
+
     public record Login(String account, String password) {}
 
-    public record View(String account, String displayName, Instant expiresAt) {}
+    public record View(
+            String account,
+            String displayName,
+            Instant expiresAt,
+            @JsonInclude(JsonInclude.Include.NON_NULL) String role,
+            @JsonInclude(JsonInclude.Include.NON_NULL) List<String> partnerScopes,
+            @JsonInclude(JsonInclude.Include.NON_NULL) List<String> permissions) {
+        public View(String account, String displayName, Instant expiresAt) {
+            this(account, displayName, expiresAt, null, null, null);
+        }
+    }
 
     public record DingTalkCode(String authCode) {}
 
@@ -109,7 +129,7 @@ public class AdminAuthController {
         String token = sessions.create(identity.account(), identity.displayName());
         response.addHeader(HttpHeaders.SET_COOKIE, cookie(token, sessions.ttl().toSeconds()).toString());
         log.info("Admin session created account={} remote={}", identity.account(), clientOf(request));
-        return ResponseEntity.ok(ok(new View(identity.account(), identity.displayName(),
+        return ResponseEntity.ok(ok(viewOf(identity.account(), identity.displayName(),
                 Instant.now().plus(sessions.ttl()))));
     }
 
@@ -127,9 +147,23 @@ public class AdminAuthController {
             return ResponseEntity.ok(fail(ResponseCode.ADMIN_AUTH_NOT_CONFIGURED, "未启用统一身份登录"));
         return sessions.find(readToken(request))
                 .map(session -> ResponseEntity.ok(ok(
-                        new View(session.account(), session.displayName(), session.expiresAt()))))
+                        viewOf(session.account(), session.displayName(), session.expiresAt()))))
                 .orElseGet(() -> ResponseEntity.status(HttpStatus.UNAUTHORIZED)
                         .body(fail(ResponseCode.ADMIN_AUTH_REQUIRED, "未登录或会话已过期")));
+    }
+
+    private View viewOf(String account, String displayName, Instant expiresAt) {
+        if (rbac == null) {
+            return new View(account, displayName, expiresAt);
+        }
+        var principal = rbac.resolveOaPrincipal(account, displayName);
+        return new View(
+                account,
+                displayName,
+                expiresAt,
+                principal.role().name(),
+                principal.partnerScopes().stream().sorted().toList(),
+                rbac.permissions(principal.role()));
     }
 
     public static String readToken(HttpServletRequest request) {

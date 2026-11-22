@@ -30,7 +30,12 @@ const DSH_GATEWAY_URL = "http://127.0.0.1:18899"
 const WORKBUDDY_PROVIDER_ID = "dsh-workbuddy-ai"
 const WORKBUDDY_GATEWAY_URL = "http://127.0.0.1:18326"
 const WORKBUDDY_MODEL = "workbuddy-ai/deepseek-v4.1-flash"
+const OLLAMA_PROVIDER_ID = "ollama"
+const OLLAMA_GATEWAY_URL = "http://127.0.0.1:11434"
+const OLLAMA_MODEL = "qwen2.5:14b"
 const MAX_PROVIDER_MODELS = 64
+const isLoopbackHttp = (url: string) =>
+  /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/i.test(url.trim())
 const roles: [string, string, string][] = [
   ["DEFAULT", "默认模型", "对话和未单独指定的任务阶段使用此模型"],
   ["INTENT", "意图识别", "需要语义判断时调用，适合响应快、成本低的模型"],
@@ -301,13 +306,17 @@ function ProviderList({
               <span className="model-provider-summary">
                 <span
                   className={
-                    p.keyConfigured
+                    p.keyConfigured || isLoopbackHttp(p.baseUrl)
                       ? "model-status-dot is-ready"
                       : "model-status-dot is-missing"
                   }
                   aria-hidden="true"
                 />
-                {p.keyConfigured ? "已配置" : "需要 API Key"}
+                {p.keyConfigured
+                  ? "已配置"
+                  : isLoopbackHttp(p.baseUrl)
+                    ? "本地可免密"
+                    : "需要 API Key"}
                 <span aria-hidden="true">·</span>
                 {modelsOf(p).length} 个模型
               </span>
@@ -367,11 +376,13 @@ function ProviderList({
                       placeholder={
                         p.keyConfigured
                           ? "已配置，留空保留现有密钥"
-                          : p.id === WORKBUDDY_PROVIDER_ID
-                            ? "粘贴 DSH 渠道转发 API Key"
-                            : p.id === DSH_PROVIDER_ID
-                              ? "粘贴 DSH 本地转发 API Key"
-                              : "输入 API Key"
+                          : isLoopbackHttp(p.baseUrl)
+                            ? "本地回环地址（如 Ollama）可留空"
+                            : p.id === WORKBUDDY_PROVIDER_ID
+                              ? "粘贴 DSH 渠道转发 API Key"
+                              : p.id === DSH_PROVIDER_ID
+                                ? "粘贴 DSH 本地转发 API Key"
+                                : "输入 API Key"
                       }
                       onChange={(e) => edit(index, { apiKey: e.target.value })}
                     />
@@ -713,6 +724,30 @@ function ProviderList({
               >
                 <strong>DSH 免费模型</strong>
                 <span>本地模型转发</span>
+              </button>
+              <button
+                type="button"
+                aria-label="接入 Ollama 本地模型"
+                disabled={
+                  items.length >= 12 ||
+                  items.some((p) => p.id === OLLAMA_PROVIDER_ID)
+                }
+                onClick={() =>
+                  addProvider({
+                    id: OLLAMA_PROVIDER_ID,
+                    name: "Ollama 本地模型",
+                    baseUrl: OLLAMA_GATEWAY_URL,
+                    completionsPath: "/v1/chat/completions",
+                    modelsPath: "/v1/models",
+                    model: OLLAMA_MODEL,
+                    models: [defaultSpec(OLLAMA_MODEL)],
+                    apiKey: "",
+                    keyConfigured: false,
+                  })
+                }
+              >
+                <strong>Ollama 本地模型</strong>
+                <span>127.0.0.1:11434 · 免密</span>
               </button>
               <button
                 type="button"

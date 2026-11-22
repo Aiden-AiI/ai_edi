@@ -69,6 +69,11 @@ export const pageModules = {
       default: m.EdiSettingsPage,
     }))
   ),
+  governance: once(() =>
+    import("@/pages/Governance/GovernancePage").then((m) => ({
+      default: m.GovernancePage,
+    }))
+  ),
 }
 export function preloadPage(route: string) {
   const name =

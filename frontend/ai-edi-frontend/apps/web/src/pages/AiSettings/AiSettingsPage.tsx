@@ -3,6 +3,7 @@ import { McpConnectorPanel } from "../AI/McpConnectorPanel"
 import { currentTab, subNavigation } from "@/components/layout/navigation"
 import { LogConnectorPanel } from "../AI/LogConnectorPanel"
 import { IncidentInsights } from "../Monitoring/IncidentInsights"
+import { AiGatewayPanel } from "./AiGatewayPanel"
 import { ModelProvidersPanel } from "./ModelProvidersPanel"
 export function AiSettingsPage({ tab = "" }: { tab?: string }) {
   const section = currentTab("ai-settings", tab)
@@ -22,7 +23,8 @@ export function AiSettingsPage({ tab = "" }: { tab?: string }) {
         </p>
       </header>
       {section === "model" && (
-        <div className="model-workspace">
+        <div className="model-workspace space-y-5">
+          <AiGatewayPanel />
           <ModelProvidersPanel />
         </div>
       )}

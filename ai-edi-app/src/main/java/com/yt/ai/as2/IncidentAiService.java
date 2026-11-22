@@ -176,6 +176,13 @@ public class IncidentAiService {
         return "UNKNOWN";
     }
 
+    private volatile AiGatewayService gateway;
+
+    @Autowired(required = false)
+    void attachGateway(AiGatewayService gateway) {
+        this.gateway = gateway;
+    }
+
     void generate() throws Exception {
         try (var role = AgentTrace.scopedPhase("INCIDENT")) {
             generateForRole();
@@ -185,14 +192,19 @@ public class IncidentAiService {
     private void generateForRole() throws Exception {
         if (incidents.isEmpty())
             return;
+        if (gateway != null && !gateway.isCapabilityAvailable(AiCapabilityRegistry.CAP_INCIDENT_ANALYSIS)) {
+            return;
+        }
         var model = models.taskView();
-        if (!model.enabled() || !model.keyConfigured())
+        if (!model.enabled() || (!model.keyConfigured() && !AiModelService.isLoopbackHttpUrl(model.baseUrl())))
             throw new IllegalStateException("请在AI配置中启用模型并配置密钥");
         String host = configuredHost(model.baseUrl());
         retries.entrySet().removeIf(e -> System.currentTimeMillis() - e.getValue() > 300000);
         int calls = 0;
         for (var incident : incidents) {
             if (calls >= 3)
+                break;
+            if (gateway != null && !gateway.isCapabilityAvailable(AiCapabilityRegistry.CAP_INCIDENT_ANALYSIS))
                 break;
             String fingerprint = fingerprint(incident), key = fingerprint + ":" + model.revision() + ":" + model.model();
             if (state.playbooks().stream().anyMatch(p -> Objects.equals(p.fingerprint(), fingerprint) && p.revision() == model.revision() && p.model().equals(model.model())) || System.currentTimeMillis() - retries.getOrDefault(key, 0L) < 300000)
@@ -204,7 +216,21 @@ public class IncidentAiService {
                     "stage", incident.stage(), "status", safeStatus(incident.status()),
                     "category", incident.category(), "summary", incident.summary(),
                     "background", CATALOG.getOrDefault(incident.category(), CATALOG.get("UNKNOWN"))));
-            String answer = models.completeForHost(PromptCatalog.INCIDENT_SYSTEM.text(), prompt, host, 4096);
+            String answer;
+            if (gateway != null) {
+                var reply = gateway.invoke(new AiGatewayService.GatewayRequest(
+                        AiCapabilityRegistry.CAP_INCIDENT_ANALYSIS,
+                        "INCIDENT",
+                        PromptCatalog.INCIDENT_SYSTEM.text(),
+                        prompt,
+                        4096,
+                        0,
+                        key));
+                if (reply.isEmpty()) continue;
+                answer = reply.get().content();
+            } else {
+                answer = models.completeForHost(PromptCatalog.INCIDENT_SYSTEM.text(), prompt, host, 4096);
+            }
             save(new Playbook(fingerprint, incident.category(), model.model(), model.revision(), answer.substring(0, Math.min(answer.length(), 4000)), Instant.now().toString()));
         }
     }

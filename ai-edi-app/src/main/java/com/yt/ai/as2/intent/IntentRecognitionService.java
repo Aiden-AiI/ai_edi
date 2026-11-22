@@ -35,6 +35,13 @@ public class IntentRecognitionService {
     private final IntentSlotNormalizer normalizer;
     private final IntentRouteService router;
     private final IntentContinuationPolicy continuation;
+    private volatile AiGatewayService gateway;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void attachGateway(AiGatewayService gateway) {
+        this.gateway = gateway;
+    }
+
     public IntentRecognitionService(AiEvidenceRepository store, AiModelService model, ObjectMapper json) {
         this.store = store; this.model = model; this.json = json;
         normalizer = new IntentSlotNormalizer(json); router = new IntentRouteService(json);
@@ -104,6 +111,9 @@ public class IntentRecognitionService {
         if(pending) {
             var reference = continuation.refer(request, state, tools);
             if (reference != null) return reference;
+        }
+        if (gateway != null && !gateway.isCapabilityAvailable(AiCapabilityRegistry.CAP_AGENT_INTENT)) {
+            return conversation("FALLBACK", IntentType.UNKNOWN, "AI_UNAVAILABLE", 0);
         }
         long intentDeadline = Math.min(budget.deadline(), System.nanoTime() + settings().timeoutMs() * 1_000_000L);
         AgentTrace.phase("INTENT");

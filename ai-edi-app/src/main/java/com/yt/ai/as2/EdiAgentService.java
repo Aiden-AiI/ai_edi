@@ -442,6 +442,7 @@ public class EdiAgentService {
     }
 
     private void finish(Message pending, String status, String text, String plan, List<Map<String, String>> refs) {
+        if (live != null) live.clear(pending.id());
         leases.replace(pending, new Message(pending.id(), pending.conversationId(), "assistant", text, status, plan, refs, pending.timestamp()));
     }
 
@@ -576,8 +577,29 @@ public class EdiAgentService {
         }
     }
 
+    private volatile AiGatewayService aiGateway;
+
+    @Autowired(required = false)
+    void attachAiGateway(AiGatewayService aiGateway) {
+        this.aiGateway = aiGateway;
+    }
+
     private void runAgent(Conversation c, Message m, Message latestUser) throws Exception {
         var budget = new TaskBudget(runtime.config());
+        if (aiGateway != null && !aiGateway.isCapabilityAvailable(AiCapabilityRegistry.CAP_AGENT_CHAT)) {
+            var snapshot = aiGateway.health();
+            var fallback = new AgentRuntimeService.Outcome(
+                    "COMPLETED",
+                    "AI 对话助手当前处于" + snapshot.state().name() + "模式（"
+                            + (snapshot.reason() == null || snapshot.reason().isBlank() ? "规则模式" : snapshot.reason())
+                            + "）。\n\n所有核心业务能力不受影响，请直接前往：**运行概览**、**订单同步**、**报文记录**、**交易伙伴** 或 **工作流** 完成操作。",
+                    "",
+                    List.of(),
+                    null);
+            finishRuntime(m, fallback, null);
+            audit(m, "react-loop", "DEGRADED");
+            return;
+        }
         var conversationMessages=messages(c.id());
         var completed=conversationMessages.stream().filter(x->Set.of("COMPLETED","LIMIT_REACHED").contains(x.status())
                 && !x.id().equals(latestUser.id()) && Instant.parse(x.timestamp()).isBefore(Instant.parse(m.timestamp()))).toList();
@@ -629,7 +651,17 @@ public class EdiAgentService {
             } else {
                 outcome=runtime.run(latestUser.text(),context,tools,(name,args,deadline)->executeRuntimeTool(c,name,args,deadline,searches),e->publishExecution(m,e),()->cancelled(m.id()),budget,webSearch);
             }
+            if (aiGateway != null) {
+                if ("COMPLETED".equals(outcome.status())) {
+                    aiGateway.recordSuccess(AiCapabilityRegistry.CAP_AGENT_CHAT, "agent", 0L, 0L);
+                } else if ("ERROR".equals(outcome.status())) {
+                    aiGateway.recordFailure(AiCapabilityRegistry.CAP_AGENT_CHAT, new IllegalStateException(outcome.text()));
+                }
+            }
         } catch (Exception ex) {
+            if (aiGateway != null) {
+                aiGateway.recordFailure(AiCapabilityRegistry.CAP_AGENT_CHAT, ex);
+            }
             outcome = runtime.intentFailure(ex,budget);
         }
         var decision = contract == null ? null : contract.decision();
@@ -654,6 +686,7 @@ public class EdiAgentService {
     }
 
     private void finishRuntime(Message m,AgentRuntimeService.Outcome outcome,IntentDecision decision) {
+        if (live != null) live.clear(m.id());
         for(int attempt=0;attempt<3;attempt++) {
             var current=store.get("MESSAGE",m.id(),Message.class);
             if(current==null || !current.status().equals("RUNNING")) break;

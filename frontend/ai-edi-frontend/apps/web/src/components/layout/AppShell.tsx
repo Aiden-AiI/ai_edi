@@ -1,5 +1,6 @@
 import { preloadPage } from "@/services/pageModules"
 import { currentTab, subNavigation } from "./navigation"
+import { hasPermission, useAiHealth, usePrincipal } from "@/hooks/usePrincipal"
 import { useEffect, useRef, useState } from "react"
 import type { ReactNode } from "react"
 import { Button } from "@workspace/ui/components/button"
@@ -18,6 +19,7 @@ export const navigation = [
   ["partners", "交易伙伴", "配置"],
   ["ai-settings", "AI 配置", "配置"],
   ["edi-settings", "EDI 设置", "配置"],
+  ["governance", "权限与审计", "系统"],
 ]
 function NavIcon({ page }: { page: string }) {
   const paths: Record<string, string> = {
@@ -35,6 +37,7 @@ function NavIcon({ page }: { page: string }) {
     "ai-settings": "M8 8h8v8H8z M12 3v5 M12 16v5 M3 12h5 M16 12h5",
     "ai-analysis": "M4 20V4 M4 20h16 M8 16v-4 M12 16V8 M16 16V5",
     "ai-chat": "M4 4h16v12H9l-5 4z M8 8h8 M8 12h5",
+    governance: "M12 3l7 3v6c0 5-3.5 8-7 9-3.5-1-7-4-7-9V6z",
   }
   return (
     <span className="nav-icon-wrap" aria-hidden="true">
@@ -65,6 +68,11 @@ export function AppShell({
   const [menu, setMenu] = useState(false)
   const menuButtonRef = useRef<HTMLButtonElement>(null)
   const sidebarRef = useRef<HTMLElement>(null)
+  const principal = usePrincipal()
+  const aiHealth = useAiHealth()
+  const visibleNavigation = navigation.filter(
+    ([route]) => route !== "governance" || hasPermission(principal, "SYSTEM_ADMIN")
+  )
   const current = navigation.find((r) => r[0] === path)
   const currentName = current?.[1] ?? "模块未开放"
   const closeMenu = (restoreFocus = false) => {
@@ -168,9 +176,9 @@ export function AppShell({
             </span>
           </a>
           <nav aria-label="主导航">
-            {navigation.map(([route, name, group], i) => (
+            {visibleNavigation.map(([route, name, group], i) => (
               <div key={route}>
-                {(i === 0 || navigation[i - 1][2] !== group) && (
+                {(i === 0 || visibleNavigation[i - 1][2] !== group) && (
                   <p className="nav-group">{group}</p>
                 )}
                 <a
@@ -240,6 +248,32 @@ export function AppShell({
             <span className="mobile-navigation-context">EDI 工作空间</span>
           </div>
           <main id="main" tabIndex={-1}>
+            {aiHealth && aiHealth.state !== "AI_ON" ? (
+              <div
+                role="status"
+                className={
+                  "mb-4 flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs " +
+                  (aiHealth.state === "AI_OFF"
+                    ? "border-slate-300 bg-slate-50 text-slate-800"
+                    : "border-amber-300 bg-amber-50 text-amber-900")
+                }
+              >
+                <span>
+                  <strong>
+                    {aiHealth.state === "DEGRADED"
+                      ? "AI 服务已降级"
+                      : aiHealth.state === "HALF_OPEN"
+                        ? "AI 服务恢复探测中"
+                        : "AI 已关闭 / 规则模式"}
+                  </strong>
+                  {" · "}
+                  {aiHealth.reason}（EDI 收发、映射与确定性规则链路不受影响）
+                </span>
+                <a href="#/ai-settings" className="font-medium underline">
+                  查看 AI 配置与网关状态 →
+                </a>
+              </div>
+            ) : null}
             {children}
           </main>
         </div>

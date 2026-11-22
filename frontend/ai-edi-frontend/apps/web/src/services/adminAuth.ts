@@ -7,6 +7,9 @@ export type AdminSession = {
   account: string
   displayName: string
   expiresAt?: string
+  role?: string
+  partnerScopes?: string[]
+  permissions?: string[]
 }
 
 export type SessionState =

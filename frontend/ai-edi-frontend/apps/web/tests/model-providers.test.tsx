@@ -396,3 +396,37 @@ it("clears a phase binding when it follows the default model", async () => {
     },
   })
 })
+
+it("adds the Ollama local model provider cleanly without requiring an API key", async () => {
+  const user = userEvent.setup()
+  render(<ModelProvidersPanel />)
+  await screen.findByRole("combobox", { name: "意图识别已配置模型" })
+  await user.click(screen.getByRole("button", { name: "添加模型供应商" }))
+  await user.click(screen.getByRole("button", { name: "接入 Ollama 本地模型" }))
+  const ollama = await screen.findByRole("group", {
+    name: "Ollama 本地模型",
+  })
+  expect(
+    (within(ollama).getByLabelText("API 基础地址") as HTMLInputElement).value
+  ).toBe("http://127.0.0.1:11434")
+  expect(within(ollama).getByText(/本地可免密/)).toBeTruthy()
+  await user.click(screen.getByRole("button", { name: "保存供应商" }))
+  await waitFor(() => expect(puts("/ai/model/providers")).toHaveLength(1))
+  expect(puts("/ai/model/providers")[0].items[1]).toEqual({
+    id: "ollama",
+    name: "Ollama 本地模型",
+    baseUrl: "http://127.0.0.1:11434",
+    completionsPath: "/v1/chat/completions",
+    modelsPath: "/v1/models",
+    model: "qwen2.5:14b",
+    models: [
+      {
+        id: "qwen2.5:14b",
+        name: "qwen2.5:14b",
+        contextTokens: 32768,
+        maxOutputTokens: 0,
+      },
+    ],
+    apiKey: "",
+  })
+})

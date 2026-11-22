@@ -18,6 +18,7 @@ const AiSettingsPage = lazy(pageModules["ai-settings"])
 const AiAnalysisPage = lazy(pageModules["ai-analysis"])
 const AiChatPage = lazy(pageModules["ai-chat"])
 const EdiSettingsPage = lazy(pageModules["edi-settings"])
+const GovernancePage = lazy(pageModules["governance"])
 export function App() {
   const route = useRoute()
   const gate = useAdminGate()
@@ -35,6 +36,8 @@ export function App() {
           <AiChatPage key={route.partner} partner={route.partner} />
         ) : path === "edi-settings" ? (
           <EdiSettingsPage tab={route.tab} />
+        ) : path === "governance" ? (
+          <GovernancePage />
         ) : path === "ai-settings" ? (
           <AiSettingsPage tab={route.tab} />
         ) : path === "dashboard" ? (

@@ -49,15 +49,24 @@ public class MappingAiController {
                 && ("127.0.0.1".equals(host) || "[::1]".equals(host) || "::1".equals(host));
         if (!("https".equalsIgnoreCase(u.getScheme()) || loopbackHttp)
                 || host == null || u.getUserInfo() != null || u.getQuery() != null || u.getFragment() != null)
-            throw new IllegalArgumentException("AI服务地址须为不含账号、查询参数或片段的HTTPS地址；仅127.0.0.1和[::1]可使用HTTP");
+            throw new IllegalArgumentException("AI服务地址须为不含账号、查询参数或片段的HTTPS地址；仅本机回环地址可使用HTTP");
         return url;
+    }
+
+    private volatile AiGatewayService gateway;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void attachGateway(AiGatewayService gateway) {
+        this.gateway = gateway;
     }
 
     @GetMapping("/ai-status")
     public Response<Map<String, Object>> status(@PathVariable String code) throws Exception {
         orders.mapConfiguration(code);
         var c = models.view();
-        return new Response<>("0000", "成功", Map.of("configured", c.enabled() && c.keyConfigured(), "model", c.model()));
+        boolean configured = c.enabled() && (c.keyConfigured() || AiModelService.isLoopbackHttpUrl(c.baseUrl()));
+        boolean available = gateway == null ? configured : gateway.isCapabilityAvailable(AiCapabilityRegistry.CAP_MAPPING_DRAFT);
+        return new Response<>("0000", "成功", Map.of("configured", configured, "available", available, "model", c.model()));
     }
 
     public record Request(String instruction, OrderMappingEngine.Config draft) {
@@ -87,8 +96,18 @@ public class MappingAiController {
         String prompt = PromptCatalog.MAPPING_EDIT.render(Map.of(
                 "draft", json.writeValueAsString(request.draft()), "instruction", request.instruction()));
         String answer;
-        try (var role = AgentTrace.scopedPhase("MAPPING")) {
-            answer = models.complete(SYSTEM, prompt);
+        if (gateway != null) {
+            if (!gateway.isCapabilityAvailable(AiCapabilityRegistry.CAP_MAPPING_DRAFT)) {
+                throw new IllegalStateException("AI 映射生成当前不可用（已切换规则模式），请在可视化 MAP 编辑器手工修改映射规则");
+            }
+            answer = gateway.invoke(new AiGatewayService.GatewayRequest(
+                            AiCapabilityRegistry.CAP_MAPPING_DRAFT, "MAPPING", SYSTEM, prompt))
+                    .map(AiGatewayService.GatewayReply::content)
+                    .orElseThrow(() -> new IllegalStateException("AI 服务暂不可用，请使用可视化 MAP 编辑器手工配置或稍后重试"));
+        } else {
+            try (var role = AgentTrace.scopedPhase("MAPPING")) {
+                answer = models.complete(SYSTEM, prompt);
+            }
         }
         return new Response<>("0000", "草稿已生成", keepTemplates(readDraft(answer, request.draft().revision()), request.draft()));
     }
@@ -124,8 +143,18 @@ public class MappingAiController {
                 "sourceXml", sample.sourceXml(), "currentJson", Objects.toString(sample.currentJson(), ""),
                 "targetJson", targetJson, "prototype", prototype.toString(), "instruction", instruction));
         String answer;
-        try (var role = AgentTrace.scopedPhase("MAPPING")) {
-            answer = models.complete(SYSTEM, prompt);
+        if (gateway != null) {
+            if (!gateway.isCapabilityAvailable(AiCapabilityRegistry.CAP_MAPPING_DRAFT)) {
+                throw new IllegalStateException("AI 样本生成映射当前不可用（已切换规则模式），请使用可视化 MAP 编辑器手工配置");
+            }
+            answer = gateway.invoke(new AiGatewayService.GatewayRequest(
+                            AiCapabilityRegistry.CAP_MAPPING_DRAFT, "MAPPING", SYSTEM, prompt))
+                    .map(AiGatewayService.GatewayReply::content)
+                    .orElseThrow(() -> new IllegalStateException("AI 服务暂不可用，请使用可视化 MAP 编辑器手工配置或稍后重试"));
+        } else {
+            try (var role = AgentTrace.scopedPhase("MAPPING")) {
+                answer = models.complete(SYSTEM, prompt);
+            }
         }
         var generated = readDraft(answer, old.revision());
         // The user's template, rather than the model's rewritten schema, defines the output contract.

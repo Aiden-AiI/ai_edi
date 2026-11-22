@@ -55,7 +55,7 @@ body {
 .sidebar nav a[data-route="shipments"] { --nav-color: var(--semantic-orange); --nav-soft: #fff0e7; --nav-active: #ffe9dc; }
 .sidebar nav a[data-route="inventory"] { --nav-color: var(--semantic-indigo); --nav-soft: #ecebff; --nav-active: #e5e3ff; }
 .sidebar nav a[data-route="monitoring"] { --nav-color: var(--semantic-rose); --nav-soft: #ffecf1; --nav-active: #ffe4eb; }
-.sidebar nav a[data-route="edi-settings"] { --nav-color: #5269d8; --nav-soft: #eceffa; --nav-active: #e3e9fa; }
+.sidebar nav a[data-route="edi-settings"], .sidebar nav a[data-route="governance"] { --nav-color: #5269d8; --nav-soft: #eceffa; --nav-active: #e3e9fa; }
 .nav-icon-wrap { width: 28px; height: 28px; display: grid; place-items: center; flex: none; border: 1px solid color-mix(in srgb, var(--nav-color) 9%, transparent); border-radius: 7px; background: var(--nav-soft); color: var(--nav-color); transition: background-color .15s ease, color .15s ease, box-shadow .15s ease; }
 .sidebar nav a .nav-icon-wrap svg { width: 16px; height: 16px; color: currentColor; }
 .sidebar nav a[data-route]:hover { background: var(--nav-soft); color: #243b57; }

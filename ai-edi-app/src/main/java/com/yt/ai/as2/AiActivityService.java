@@ -65,6 +65,13 @@ public class AiActivityService {
         return get(id);
     }
 
+    private volatile AiGatewayService gateway;
+
+    @Autowired(required = false)
+    void attachGateway(AiGatewayService gateway) {
+        this.gateway = gateway;
+    }
+
     private void executeAnalysis(Analysis queued, AiEvidenceRepository.Activity facts) {
         String id = queued.id();
         var scope = queued.scope();
@@ -76,11 +83,40 @@ public class AiActivityService {
             var payload = collectLocalEvidence(facts);
             collectExternalEvidence(facts, scope, external);
             appendExternalModelEvidence(payload, external);
+            if (gateway != null) {
+                if (!gateway.isCapabilityAvailable(AiCapabilityRegistry.CAP_ACTIVITY_ANALYSIS)) {
+                    completeAnalysis(running, fallbackActivitySummary(facts), external);
+                    return;
+                }
+                String encoded = evidence.encode(payload);
+                String hash = As2FileStore.hash(encoded.getBytes(StandardCharsets.UTF_8));
+                var reply = gateway.invoke(new AiGatewayService.GatewayRequest(
+                        AiCapabilityRegistry.CAP_ACTIVITY_ANALYSIS,
+                        "ACTIVITY",
+                        PromptCatalog.ACTIVITY_SYSTEM.text(),
+                        encoded,
+                        4096,
+                        0,
+                        hash));
+                completeAnalysis(running, reply.map(AiGatewayService.GatewayReply::content).orElseGet(() -> fallbackActivitySummary(facts)), external);
+                return;
+            }
             String answer = requestAnalysis(payload);
             completeAnalysis(running, answer, external);
         } catch (Exception ex) {
             failAnalysis(running, ex, external);
         }
+    }
+
+    private static String fallbackActivitySummary(AiEvidenceRepository.Activity facts) {
+        return "### 规则聚合摘要（AI 暂不可用，已切换为确定性统计）\n\n"
+                + "- 窗口总事件：" + facts.total()
+                + "（入站 " + facts.incoming() + " · 出站 " + facts.outgoing() + "）\n"
+                + "- 传输重复次数：" + facts.duplicateReceipts()
+                + " · 重复分组数：" + facts.duplicates().size() + "\n"
+                + "- HTTP 异常订单：" + facts.httpErrors()
+                + " · 待核对订单：" + facts.unconfirmed() + "\n\n"
+                + "以上数据完全由数据库全量聚合生成；请在左侧直接核对重复组与证据列表。";
     }
 
     private Map<String, Object> collectLocalEvidence(AiEvidenceRepository.Activity facts) {

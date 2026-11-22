@@ -51,4 +51,12 @@ else
   echo "跳过前端检查：先执行 npm --prefix frontend/ai-edi-frontend ci" >&2
 fi
 
+echo "==> AI-off 核心链路回归门禁"
+mvn -o -B -pl ai-edi-infrastructure,ai-edi-app -am \
+  -DskipFrontend=true -DskipTests=false -Dmaven.test.skip=false \
+  -Dmaven.test.failure.ignore=false \
+  -Dsurefire.failIfNoSpecifiedTests=false \
+  -Dtest="AiOffRegressionTest,PersistenceLayerArchitectureTest" \
+  -Dedi.ai.enabled=false -Dedi.ai.base-url=http://127.0.0.1:1 test
+
 echo "门禁通过"

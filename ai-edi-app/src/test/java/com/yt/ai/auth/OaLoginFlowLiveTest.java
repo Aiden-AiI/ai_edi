@@ -34,7 +34,7 @@ import org.springframework.test.web.servlet.MockMvc;
         "spring.datasource.driver-class-name=org.h2.Driver",
         "spring.datasource.username=sa", "spring.datasource.password=",
         "spring.sql.init.mode=always",
-        "spring.sql.init.schema-locations=file:../docs/dev-ops/mysql/sql/ai_edi.sql",
+        "spring.sql.init.schema-locations=file:../docs/dev-ops/mysql/sql/ai_edi.sql,file:../docs/dev-ops/mysql/sql/governance.sql",
         "logging.config=classpath:logback-test.xml",
         // 打开 OA 登录，并清掉静态令牌，确保放行只能来自会话
         "edi.auth.enabled=true",

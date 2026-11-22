@@ -62,6 +62,18 @@ edi:
       global: ${EDI_ORDER850_GLOBAL_CONCURRENCY:8}
       per-partner: ${EDI_ORDER850_PARTNER_CONCURRENCY:2}
       queue-capacity: ${EDI_ORDER850_QUEUE_CAPACITY:64}
+  rbac:
+    default-role: ${EDI_RBAC_DEFAULT_ROLE:VIEWER}
+    bootstrap-admins: ${EDI_RBAC_BOOTSTRAP_ADMINS:}
+  ai:
+    enabled: ${EDI_AI_ENABLED:true}
+    base-url: ${EDI_AI_BASE_URL:}
+    timeout-ms: ${EDI_AI_TIMEOUT_MS:30000}
+    daily-token-budget: ${EDI_AI_DAILY_TOKEN_BUDGET:2000000}
+    circuit-window-size: ${EDI_AI_CIRCUIT_WINDOW_SIZE:5}
+    circuit-failure-threshold: ${EDI_AI_CIRCUIT_FAILURE_THRESHOLD:3}
+    circuit-cooldown-seconds: ${EDI_AI_CIRCUIT_COOLDOWN_SECONDS:60}
+    cache-ttl-seconds: ${EDI_AI_CACHE_TTL_SECONDS:900}
 
 # Natural-language mapping draft generation (OpenAI-compatible chat/completions URL).
 # 注意：当前映射草稿会把报文体样本（sourceXml）发给模型，凭据不会外发。

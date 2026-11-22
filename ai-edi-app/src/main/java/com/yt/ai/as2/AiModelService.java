@@ -98,14 +98,35 @@ public class AiModelService {
     private static final Duration DSH_CAPACITY_SNAPSHOT_MAX_AGE = Duration.ofMinutes(15);
 
     private volatile AgentModelPolicyService modelPolicy;
+    private volatile com.yt.ai.config.AiGovernanceSettings governance;
+
+    @Autowired(required = false)
+    void attachGovernance(com.yt.ai.config.AiGovernanceSettings governance) {
+        this.governance = governance;
+    }
+
     @Autowired(required=false)
     void attachModelPolicy(AgentModelPolicyService policy) { modelPolicy=policy; policy.attachProviderCatalog(this::providerExists); }
+
+    public static boolean isLoopbackHttpUrl(String url) {
+        if (url == null || url.isBlank()) return false;
+        try {
+            URI u = URI.create(url.strip());
+            String host = u.getHost();
+            return "http".equalsIgnoreCase(u.getScheme())
+                    && host != null
+                    && ("127.0.0.1".equals(host) || "localhost".equalsIgnoreCase(host) || "[::1]".equals(host) || "::1".equals(host));
+        } catch (IllegalArgumentException invalid) {
+            return false;
+        }
+    }
 
     /** Role view for preflight budgets. Public settings still show the configured base model. */
     public View taskView() throws Exception {
         var original=AgentTrace.modelConfig(this,this::effective);
         var c=modelPolicy==null ? original : resolve(original,AgentTrace.phase(),AgentTrace.modelPolicy(this,modelPolicy::settings));
-        return new View(c.revision(),c.enabled(),c.provider(),c.baseUrl(),c.completionsPath(),c.model(),c.contextTokens(),c.maxOutputTokens(),c.temperature(),c.topP(),c.timeoutMs(),!Objects.toString(c.apiKey(),"").isBlank(),"ROLE");
+        boolean enabled = c.enabled() && (governance == null || governance.isEnabled());
+        return new View(c.revision(),enabled,c.provider(),c.baseUrl(),c.completionsPath(),c.model(),c.contextTokens(),c.maxOutputTokens(),c.temperature(),c.topP(),c.timeoutMs(),!Objects.toString(c.apiKey(),"").isBlank(),"ROLE");
     }
 
     public List<AgentTelemetry.ModelCall> taskUsage(String taskId) { return modelPolicy==null?List.of():modelPolicy.usage(taskId); }
@@ -147,7 +168,13 @@ public class AiModelService {
 
     private Config effective() throws Exception {
         var c = saved();
-        return c == null ? environment : new Config(c.revision(), c.enabled(), c.provider(), c.baseUrl(), c.completionsPath(), c.model(), c.contextTokens(), c.maxOutputTokens(), c.temperature(), c.topP(), c.timeoutMs(), decrypt(c.apiKey()));
+        Config base = c == null ? environment : new Config(c.revision(), c.enabled(), c.provider(), c.baseUrl(), c.completionsPath(), c.model(), c.contextTokens(), c.maxOutputTokens(), c.temperature(), c.topP(), c.timeoutMs(), decrypt(c.apiKey()));
+        if (governance != null) {
+            boolean enabled = base.enabled() && governance.isEnabled();
+            String url = (governance.getBaseUrl() != null && !governance.getBaseUrl().isBlank()) ? governance.getBaseUrl().strip() : base.baseUrl();
+            base = new Config(base.revision(), enabled, base.provider(), url, base.completionsPath(), base.model(), base.contextTokens(), base.maxOutputTokens(), base.temperature(), base.topP(), base.timeoutMs(), base.apiKey());
+        }
+        return base;
     }
 
     public View view() throws Exception {
@@ -160,15 +187,16 @@ public class AiModelService {
         var old = effective();
         if (request.revision() != old.revision())
             throw new IllegalStateException("AI配置已变更，请刷新后保存");
-        boolean sameEndpoint = endpoint(old).equals(endpoint(request));
+        String target = endpoint(request);
+        boolean sameEndpoint = endpoint(old).equals(target);
         String secret = request.apiKey() == null || request.apiKey().isBlank() ? sameEndpoint ? old.apiKey() : "" : request.apiKey().strip();
-        if (request.enabled() && secret.isBlank())
+        if (request.enabled() && secret.isBlank() && !isLoopbackHttpUrl(target))
             throw new IllegalArgumentException("启用模型或更换接口地址时请填写API Key");
         if (secret.length() > 4096 || secret.contains("\r") || secret.contains("\n"))
             throw new IllegalArgumentException("API Key格式无效");
         if (!encryptionConfigured)
             throw new IllegalStateException("请先配置至少16位 EDI_AS2_KEYSTORE_PASSWORD");
-        store.write("ai/model.json", new Config(old.revision() + 1, request.enabled(), request.provider(), request.baseUrl().strip(), request.completionsPath().strip(), request.model().strip(), request.contextTokens(), request.maxOutputTokens(), request.temperature(), request.topP(), request.timeoutMs(), encrypt(secret)));
+        store.write("ai/model.json", new Config(old.revision() + 1, request.enabled(), request.provider(), request.baseUrl().strip(), request.completionsPath().strip(), request.model().strip(), request.contextTokens(), request.maxOutputTokens(), request.temperature(), request.topP(), request.timeoutMs(), secret.isBlank() ? "" : encrypt(secret)));
         return view();
     }
 
@@ -219,11 +247,11 @@ public class AiModelService {
             String secret = Objects.toString(p.apiKey(), "").strip();
             if (secret.isEmpty() && before != null && endpoint(before).equals(target))
                 secret = decrypt(before.apiKey());
-            if (secret.isEmpty())
+            if (secret.isEmpty() && !isLoopbackHttpUrl(target))
                 throw new IllegalArgumentException("新增供应商或更换接口地址时请填写「" + name + "」的 API Key");
             if (secret.length() > 4096 || secret.contains("\r") || secret.contains("\n"))
                 throw new IllegalArgumentException("API Key格式无效");
-            next.add(new Provider(p.id(), name, normalized.baseUrl(), normalized.completionsPath(), normalized.modelsPath(), model, encrypt(secret), normalized.models()));
+            next.add(new Provider(p.id(), name, normalized.baseUrl(), normalized.completionsPath(), normalized.modelsPath(), model, secret.isEmpty() ? "" : encrypt(secret), normalized.models()));
         }
         if (modelPolicy != null)
             for (var role : modelPolicy.settings().profiles().entrySet())
@@ -328,13 +356,17 @@ public class AiModelService {
         boolean sameEndpoint = saved != null && modelsEndpoint(saved).equals(target);
         String secret = Objects.toString(draft == null ? null : draft.apiKey(), "").strip();
         if (secret.isEmpty() && sameEndpoint) secret = decrypt(saved.apiKey());
-        if (secret.isEmpty()) throw new IllegalArgumentException("获取模型列表需要 API Key；新供应商请先填写密钥");
+        if (secret.isEmpty() && !isLoopbackHttpUrl(target)) throw new IllegalArgumentException("获取模型列表需要 API Key；新供应商请先填写密钥");
         if (secret.length() > 4096 || secret.contains("\r") || secret.contains("\n"))
             throw new IllegalArgumentException("API Key格式无效");
         if (!requests.tryAcquire()) throw new IllegalStateException("AI正在处理其他请求，请稍后重试");
         try {
-            var request = HttpRequest.newBuilder(URI.create(target)).timeout(Duration.ofSeconds(20))
-                    .header("Accept", "application/json").header("Authorization", "Bearer " + secret).GET().build();
+            var builder = HttpRequest.newBuilder(URI.create(target)).timeout(Duration.ofSeconds(20))
+                    .header("Accept", "application/json");
+            if (!secret.isBlank()) {
+                builder.header("Authorization", "Bearer " + secret);
+            }
+            var request = builder.GET().build();
             var future = client.sendAsync(request, info -> new OpenObserveLogService.LimitedBody(1024 * 1024, "模型列表响应超过1MiB"));
             HttpResponse<byte[]> response;
             try {
@@ -502,7 +534,11 @@ public class AiModelService {
     private String invoke(Config c, AgentModelPolicyService.Settings policySnapshot, String system, String prompt, Integer limit, int remainingMs, boolean ignoreDisabled) throws Exception {
         int timeout = Math.max(1, Math.min(c.timeoutMs(), remainingMs));
         validate(c);
-        if (!ignoreDisabled && !c.enabled() || c.apiKey() == null || c.apiKey().isBlank())
+        if (!ignoreDisabled && governance != null && !governance.isEnabled())
+            throw new IllegalStateException("AI 总开关已关闭（规则模式）");
+        String target = endpoint(c);
+        boolean keyMissing = c.apiKey() == null || c.apiKey().isBlank();
+        if ((!ignoreDisabled && !c.enabled()) || (keyMissing && !isLoopbackHttpUrl(target)))
             throw new IllegalStateException("请在AI配置中启用并配置模型");
         // Conservative UTF-8 byte budget; intentionally avoids silently dropping uploaded source or schema.
         int output = taskOutputLimit(c.maxOutputTokens(), limit);
@@ -520,7 +556,6 @@ public class AiModelService {
         String reportedModel=null;
         String callStatus="ERROR";
         var sink=AgentTrace.contentSink();
-        String target=endpoint(c);
         boolean streamed=sink!=null && !blockingOnly.contains(target+"|"+c.model());
         Long firstToken=null;
         log.info("AI_REQUEST_START requestId={} taskId={} host={} model={} inputBytes={} outputLimit={} timeoutMs={} stream={} activeRequests={}", requestId, MDC.get("aiTaskId"), URI.create(target).getHost(), c.model(), inputBytes, output, c.timeoutMs(), streamed, 2 - requests.availablePermits());
@@ -594,8 +629,12 @@ public class AiModelService {
     @jakarta.annotation.PreDestroy void stopStreams() { streamReaders.shutdownNow(); }
 
     private HttpRequest.Builder request(Config c, int timeout) {
-        return HttpRequest.newBuilder(URI.create(endpoint(c))).timeout(Duration.ofMillis(timeout))
-                .header("Content-Type", "application/json").header("Authorization", "Bearer " + c.apiKey());
+        var builder = HttpRequest.newBuilder(URI.create(endpoint(c))).timeout(Duration.ofMillis(timeout))
+                .header("Content-Type", "application/json");
+        if (c.apiKey() != null && !c.apiKey().isBlank()) {
+            builder.header("Authorization", "Bearer " + c.apiKey());
+        }
+        return builder;
     }
 
     private static List<Map<String, String>> messages(String system, String prompt) {

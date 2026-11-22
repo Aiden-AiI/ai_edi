@@ -4,6 +4,11 @@ import com.yt.ai.auth.AdminAuthController;
 import com.yt.ai.auth.AdminAuthSettings;
 import com.yt.ai.auth.AdminSessionStore;
 import com.yt.ai.config.As2Settings;
+import com.yt.ai.domain.governance.model.RbacModels;
+import com.yt.ai.domain.governance.model.RbacModels.AdminPrincipal;
+import com.yt.ai.domain.governance.service.AdminPrincipalContext;
+import com.yt.ai.governance.RbacService;
+import com.yt.ai.types.enums.RbacRole;
 import jakarta.servlet.*;
 import jakarta.servlet.http.*;
 import java.io.IOException;
@@ -34,6 +39,7 @@ public class AdminAccessFilter extends OncePerRequestFilter {
     private final String token;
     private final AdminSessionStore sessions;
     private final boolean oaConfigured;
+    private volatile RbacService rbac;
 
     @Autowired
     public AdminAccessFilter(As2Settings settings, AdminAuthSettings auth, AdminSessionStore sessions,
@@ -57,6 +63,11 @@ public class AdminAccessFilter extends OncePerRequestFilter {
         this.oaConfigured = false;
     }
 
+    @Autowired(required = false)
+    public void attachRbac(RbacService rbac) {
+        this.rbac = rbac;
+    }
+
     @Override
     protected boolean shouldNotFilter(HttpServletRequest r) {
         String uri = r.getRequestURI();
@@ -68,18 +79,64 @@ public class AdminAccessFilter extends OncePerRequestFilter {
 
     @Override
     protected void doFilterInternal(HttpServletRequest r, HttpServletResponse response, FilterChain chain) throws ServletException, IOException {
-        if (sameOrigin(r) && (sessionValid(r) || tokenValid(r) || localDevelopment(r))) {
-            chain.doFilter(r, response);
-            return;
+        if (sameOrigin(r)) {
+            AdminPrincipal principal = authenticate(r);
+            if (principal != null) {
+                AdminPrincipalContext.set(principal);
+                try {
+                    chain.doFilter(r, response);
+                } finally {
+                    AdminPrincipalContext.clear();
+                }
+                return;
+            }
         }
         response.setStatus(403);
         response.setContentType("application/json;charset=UTF-8");
         response.getWriter().write("{\"code\":\"8002\",\"info\":\"未登录或无权访问管理接口；请登录或提供访问令牌\",\"data\":null}");
     }
 
-    private boolean sessionValid(HttpServletRequest r) {
-        if (sessions == null) return false;
-        return sessions.find(AdminAuthController.readToken(r)).isPresent();
+    private AdminPrincipal authenticate(HttpServletRequest r) {
+        var session = sessionValid(r);
+        if (session != null) {
+            return rbac != null
+                    ? rbac.resolveOaPrincipal(session.account(), session.displayName())
+                    : new AdminPrincipal(
+                            RbacModels.DEFAULT_ORG_ID,
+                            session.account(),
+                            session.displayName(),
+                            RbacRole.VIEWER,
+                            Set.of("*"),
+                            "OA_SESSION");
+        }
+        if (tokenValid(r)) {
+            return rbac != null
+                    ? rbac.resolveTokenPrincipal()
+                    : new AdminPrincipal(
+                            RbacModels.DEFAULT_ORG_ID,
+                            RbacService.TOKEN_ACCOUNT,
+                            "API 访问令牌",
+                            RbacRole.ADMIN,
+                            Set.of("*"),
+                            "BEARER_TOKEN");
+        }
+        if (localDevelopment(r)) {
+            return rbac != null
+                    ? rbac.localDevPrincipal()
+                    : new AdminPrincipal(
+                            RbacModels.DEFAULT_ORG_ID,
+                            RbacService.LOCAL_DEV_ACCOUNT,
+                            "本地开发直连",
+                            RbacRole.ADMIN,
+                            Set.of("*"),
+                            "LOCAL_DEV");
+        }
+        return null;
+    }
+
+    private AdminSessionStore.Session sessionValid(HttpServletRequest r) {
+        if (sessions == null) return null;
+        return sessions.find(AdminAuthController.readToken(r)).orElse(null);
     }
 
     private boolean tokenValid(HttpServletRequest r) {

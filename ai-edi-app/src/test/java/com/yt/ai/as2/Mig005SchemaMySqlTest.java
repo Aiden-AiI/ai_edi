@@ -53,9 +53,9 @@ class Mig005SchemaMySqlTest {
             try(var paths=Files.list(dir)) {for(Path path:paths.filter(p->p.toString().endsWith(".sql")).toList()) {
                 var matches=CREATE.matcher(Files.readString(path));while(matches.find())allowed.add(matches.group(1));
             }}
-        // 守卫值跟随 schema 演进：agent 归档/事件/在途幂等等提交后已达 63 张。
+        // 守卫值跟随 schema 演进：governance/ai-usage 提交后已达 66 张。
         // 此断言是"漂移报警"，schema 变更时同步更新，防止未知表混入被装饰。
-        assertEquals(63,allowed.size());
+        assertEquals(66,allowed.size());
     }
     void assertEmptySchema() {
         for(var pair:Map.of("tables","table_schema","routines","routine_schema","triggers","trigger_schema","events","event_schema").entrySet())
@@ -96,6 +96,7 @@ class Mig005SchemaMySqlTest {
         new Order855Mapper(ds,enabled);new Order856Mapper(ds,enabled);
         new WorkflowMapper(ds,json,enabled);new WorkflowMappingMapper(ds,json,enabled);
         new WebhookMapper(ds,json,enabled);new WorkflowPortLogMapper(ds,enabled);
+        new GovernanceMapper(ds,enabled);new AiUsageMapper(ds,enabled);
     }
     void nativeScript(String file) throws Exception {
         for(String table:tables())assertEquals(owner,jdbc.queryForObject("SELECT table_comment FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name=?",String.class,table));
@@ -169,14 +170,14 @@ class Mig005SchemaMySqlTest {
         for(String table:allowed)jdbc.queryForList("SELECT * FROM `"+table+"` LIMIT 0");
     }
     @Test void applicationAloneCreatesAddonTablesButNotLegacyBase() {
-        // 守卫值跟随 schema 演进（agent 归档/事件等提交后 30→43）；核心基线表必须仍由 SQL 脚本建。
-        app(true);assertEquals(43,tables().size());assertTrue(tables().containsAll(MISSING));assertFalse(tables().contains("edi_partner"));
+        // 守卫值跟随 schema 演进（agent/governance/ai-usage 等提交后 43→46）；核心基线表必须仍由 SQL 脚本建。
+        app(true);assertEquals(46,tables().size());assertTrue(tables().containsAll(MISSING));assertFalse(tables().contains("edi_partner"));
     }
     @Test void manualAndApplicationDefinitionsProduceIdenticalSchema() throws Exception {
         dockerScripts();assertComplete();var docker=evidence("docker-scripts");cleanup();
         // Explicit controlled manual order, independently checked against all mounted SQL files.
         var manualFiles=List.of("ai_edi.sql","order850.sql","order850_concurrency.sql","order850_inflight_idempotency.sql","x12_ack.sql","order855.sql","order856.sql",
-                "workflow.sql","workflow-mapping.sql","workflow-webhook.sql","workflow-port-log.sql","activity-evidence.sql","inventory846.sql");
+                "workflow.sql","workflow-mapping.sql","workflow-webhook.sql","workflow-port-log.sql","activity-evidence.sql","inventory846.sql","governance.sql");
         assertEquals(new TreeSet<>(scripts()),new TreeSet<>(manualFiles));
         for(String name:manualFiles)nativeScript(name);
         assertComplete();assertEquals(docker,evidence("manual"));cleanup();
@@ -186,7 +187,7 @@ class Mig005SchemaMySqlTest {
     @Test void existingManualBaselineUpgradePreservesFrozenMessageAndIdentity() throws Exception {
         for(String name:scripts())if(!Set.of("activity-evidence.sql","inventory846.sql").contains(name))nativeScript(name);
         // 升级场景：本用例刻意跳过 activity-evidence/inventory846 两个脚本。
-        // activity-evidence 的 3 张表已并入 order850.sql，故只缺 inventory846 的 4 张：63-4=59。
+        // activity-evidence 的 3 张表已并入 order850.sql，故只缺 inventory846 的 4 张：66-4=62。
         assertEquals(allowed.size()-4,tables().size());seed();var before=seedRow();dockerScripts();assertComplete();assertEquals(before,seedRow());
         assertThrows(DuplicateKeyException.class,()->jdbc.update("INSERT INTO edi_message(message_no,partner_code,direction,as2_message_id,status) VALUES('MIG005-SECOND','MIG005','INBOUND','MIG005-MESSAGE-ID','PARSED')"));
     }
@@ -202,6 +203,6 @@ class Mig005SchemaMySqlTest {
     @Test void interruptedApplicationInitializerResumesItsCommittedDdl() {
         failTable="edi_as2_event_index";assertThrows(IllegalStateException.class,()->app(true));
         // 中断点以 /db/order850.sql 内的表顺序为准：edi_as2_event_index 为第 11 张，中断前已建 10 张。
-        assertEquals(10,tables().size());app(true);assertEquals(43,tables().size());assertTrue(tables().containsAll(MISSING));
+        assertEquals(10,tables().size());app(true);assertEquals(46,tables().size());assertTrue(tables().containsAll(MISSING));
     }
 }
