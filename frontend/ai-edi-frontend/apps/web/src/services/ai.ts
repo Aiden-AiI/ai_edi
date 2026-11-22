@@ -212,6 +212,18 @@ export type Conversation = {
   title: string
   timestamp: string
 }
+export type AgentActionCard = {
+  id: string
+  type: string
+  title: string
+  summary: string
+  actionLabel: string
+  targetHash: string
+  severity: string
+  partnerCode: string
+  docType: string
+  targetId: string
+}
 export type ChatMessage = {
   intent?: AgentIntent | null
   execution?: AgentExecution | null
@@ -223,6 +235,7 @@ export type ChatMessage = {
   status: string
   planId: string
   references: { label: string; url: string }[]
+  actionCards?: AgentActionCard[] | null
   timestamp: string
 }
 /** Instance-local answer preview; `from` is the offset of `text` within the current generation. */

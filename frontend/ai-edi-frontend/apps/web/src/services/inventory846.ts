@@ -18,6 +18,78 @@ export interface InventoryConfig {
   autoSend: boolean
   profile: InventoryProfile
 }
+export type GateMode = "WARN_ONLY" | "BLOCK"
+export type GateStatus =
+  | "PASSED"
+  | "WARNED"
+  | "BLOCKED"
+  | "APPROVED"
+  | "REJECTED"
+
+export interface GateViolation {
+  errorCode: string
+  metric: string
+  actualValue: string
+  baselineValue: string
+  thresholdPct: number
+  observedPct: number
+  message: string
+}
+
+export interface GateSummary {
+  status: GateStatus
+  mode: GateMode
+  skuCount: number
+  prevSkuCount: number | null
+  totalQty: number
+  prevTotalQty: number | null
+  zeroSkuRatio: number
+  violationCount: number
+  decidedBy: string
+  decisionNote: string
+}
+
+export interface GateRecord {
+  id: string
+  orgId: string
+  partnerCode: string
+  batchId: string
+  mode: GateMode
+  status: GateStatus
+  skuCount: number
+  prevSkuCount: number | null
+  totalQty: number
+  prevTotalQty: number | null
+  zeroSkuCount: number
+  zeroSkuRatio: number
+  violations: GateViolation[]
+  decidedBy: string
+  decisionNote: string
+  createdAt: number
+  decidedAt: number | null
+}
+
+export interface GatePolicyConfig {
+  orgId: string
+  partnerCode: string
+  mode: GateMode
+  skuDropPct: number
+  qtyChangePct: number
+  zeroRatioPct: number
+  updatedBy: string
+  updatedAt: number
+}
+
+export interface GateDetailResponse {
+  record: GateRecord
+  policy: GatePolicyConfig
+}
+
+export interface GateDecisionResponse {
+  job: InventoryJob
+  gate: GateRecord
+}
+
 export interface InventoryJob {
   id: string
   partner: string
@@ -32,6 +104,7 @@ export interface InventoryJob {
   createdAt: number
   updatedAt: number
   functionalAck: AckView | null
+  gate?: GateSummary | null
 }
 const base = (partner: string) =>
   "/inventory846/partners/" + encodeURIComponent(partner)
@@ -74,4 +147,31 @@ export const inventoryApi = {
     ),
   raw: (p: string, id: string, stage: string) =>
     api<RawMessage>(base(p) + "/jobs/" + id + "/files/" + stage),
+  gateDetail: (batchId: string) =>
+    api<GateDetailResponse>(
+      "/inventory846/batches/" + encodeURIComponent(batchId) + "/gate"
+    ),
+  approveGate: (batchId: string, reason: string) =>
+    api<GateDecisionResponse>(
+      "/inventory846/batches/" + encodeURIComponent(batchId) + "/gate/approve",
+      jsonRequest("POST", { reason })
+    ),
+  rejectGate: (batchId: string, reason: string) =>
+    api<GateDecisionResponse>(
+      "/inventory846/batches/" + encodeURIComponent(batchId) + "/gate/reject",
+      jsonRequest("POST", { reason })
+    ),
+  gatePolicy: (partner: string) =>
+    api<GatePolicyConfig>(base(partner) + "/gate-policy"),
+  saveGatePolicy: (
+    partner: string,
+    policy: Pick<
+      GatePolicyConfig,
+      "mode" | "skuDropPct" | "qtyChangePct" | "zeroRatioPct"
+    >
+  ) =>
+    api<GatePolicyConfig>(
+      base(partner) + "/gate-policy",
+      jsonRequest("PUT", policy)
+    ),
 }

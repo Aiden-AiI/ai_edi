@@ -16,6 +16,7 @@ import {
   type RbacRole,
   type UserRoleBinding,
 } from "@/services/governance"
+import { DataGovernanceSection } from "./DataGovernanceSection"
 
 const ROLE_OPTIONS: [RbacRole, string][] = [
   ["VIEWER", "VIEWER（只读查看）"],
@@ -448,6 +449,11 @@ export function GovernancePage() {
           sortable={false}
         />
       </section>
+
+      <DataGovernanceSection
+        canEdit={principal.data?.role === "ADMIN"}
+        onSaved={() => auditLogs.refresh()}
+      />
     </div>
   )
 }

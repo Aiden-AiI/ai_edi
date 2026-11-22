@@ -14,14 +14,17 @@ import com.yt.ai.as2.runtime.AgentConversationLease;
 import com.yt.ai.as2.runtime.AgentDispatchService;
 import com.yt.ai.as2.runtime.AgentTaskEventJournal;
 import org.springframework.scheduling.annotation.Scheduled;
+import com.yt.ai.domain.ai.model.AgentActionCard;
 import com.yt.ai.domain.ai.model.AgentTelemetry;
 import com.yt.ai.domain.ai.model.IntentDecision;
 import com.yt.ai.domain.ai.model.IntentType;
 import com.yt.ai.domain.ai.model.ConversationTaskState;
 import com.yt.ai.domain.ai.model.ToolOutcome;
+import com.yt.ai.domain.ai.service.AgentActionCardPolicy;
 import com.yt.ai.domain.order.adapter.repository.IOrder850Repository;
 import com.yt.ai.domain.partner.model.entity.PartnerEntity;
 import com.yt.ai.domain.partner.service.PartnerConfigurationService;
+import com.yt.ai.governance.DataGovernanceService;
 import com.yt.ai.types.enums.EdiEnum;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
@@ -51,23 +54,29 @@ public class EdiAgentService {
     public record Message(String id, String conversationId, String role, String text, String status, String planId, List<Map<String, String>> references, String timestamp, @JsonInclude(JsonInclude.Include.NON_NULL) AgentRuntimeService.Execution execution,
                           @JsonInclude(JsonInclude.Include.NON_NULL) IntentDecision intent,
                           @JsonInclude(JsonInclude.Include.NON_NULL) Boolean webSearch,
-                          @JsonInclude(JsonInclude.Include.NON_NULL) AgentModelPolicyService.Profile modelSelection) {
+                          @JsonInclude(JsonInclude.Include.NON_NULL) AgentModelPolicyService.Profile modelSelection,
+                          @JsonInclude(JsonInclude.Include.NON_NULL) List<AgentActionCard> actionCards) {
+        public Message(String id, String conversationId, String role, String text, String status, String planId,
+                       List<Map<String,String>> references, String timestamp, AgentRuntimeService.Execution execution,
+                       IntentDecision intent, Boolean webSearch, AgentModelPolicyService.Profile modelSelection) {
+            this(id, conversationId, role, text, status, planId, references, timestamp, execution, intent, webSearch, modelSelection, null);
+        }
         public Message(String id, String conversationId, String role, String text, String status, String planId,
                        List<Map<String,String>> references, String timestamp, AgentRuntimeService.Execution execution,
                        IntentDecision intent, Boolean webSearch) {
-            this(id, conversationId, role, text, status, planId, references, timestamp, execution, intent, webSearch, null);
+            this(id, conversationId, role, text, status, planId, references, timestamp, execution, intent, webSearch, null, null);
         }
         public Message(String id, String conversationId, String role, String text, String status, String planId,
                        List<Map<String,String>> references, String timestamp, AgentRuntimeService.Execution execution,
                        IntentDecision intent) {
-            this(id, conversationId, role, text, status, planId, references, timestamp, execution, intent, null);
+            this(id, conversationId, role, text, status, planId, references, timestamp, execution, intent, null, null, null);
         }
         public Message(String id, String conversationId, String role, String text, String status, String planId,
                        List<Map<String,String>> references, String timestamp, AgentRuntimeService.Execution execution) {
-            this(id, conversationId, role, text, status, planId, references, timestamp, execution, null);
+            this(id, conversationId, role, text, status, planId, references, timestamp, execution, null, null, null, null);
         }
         public Message(String id, String conversationId, String role, String text, String status, String planId, List<Map<String,String>> references, String timestamp) {
-            this(id, conversationId, role, text, status, planId, references, timestamp, null);
+            this(id, conversationId, role, text, status, planId, references, timestamp, null, null, null, null, null);
         }
     }
 
@@ -135,6 +144,10 @@ public class EdiAgentService {
     private volatile OrderLifecycleService lifecycle;
     @Autowired(required = false)
     void attachOrderLifecycle(OrderLifecycleService lifecycle) { this.lifecycle = lifecycle; }
+
+    private volatile DataGovernanceService dataGovernance;
+    @Autowired(required = false)
+    void attachDataGovernance(DataGovernanceService dataGovernance) { this.dataGovernance = dataGovernance; }
 
     private volatile com.yt.ai.as2.runtime.AgentLiveText live;
     @Autowired(required = false)
@@ -295,12 +308,33 @@ public class EdiAgentService {
         return send(id, text, webSearch, null, null);
     }
 
+    private String resolveModelBaseUrl(AgentModelPolicyService.Profile selected) {
+        try {
+            if (selected != null && selected.providerId() != null) {
+                var pv = model.providers();
+                if (pv != null && pv.items() != null) {
+                    for (var item : pv.items()) {
+                        if (selected.providerId().equals(item.id())) {
+                            return Objects.toString(item.baseUrl(), "");
+                        }
+                    }
+                }
+            }
+            var mainView = model.view();
+            return mainView == null ? "" : Objects.toString(mainView.baseUrl(), "");
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
     public synchronized Message send(String id, String text, boolean webSearch, String providerId, String modelId) {
         var c = conversation(id);
         if (text == null || text.isBlank() || text.length() > 4000)
             throw new IllegalArgumentException("消息长度须为1至4000字符");
         if (text.matches("(?s).*(-----BEGIN.*PRIVATE KEY|sk-[A-Za-z0-9]{12,}|Bearer [A-Za-z0-9._-]{12,}).*"))
             throw new IllegalArgumentException("请勿在对话中填写密钥，使用配置页凭据引用");
+        if (webSearch && dataGovernance != null && !dataGovernance.isWebSearchAllowed())
+            throw new IllegalStateException("数据治理策略已禁用外部网页搜索，请在系统治理 → 数据治理策略中授权后使用");
         if (webSearch && (external == null || external.agentTools().stream().noneMatch(t -> isWebSearchTool(t.name()))))
             throw new IllegalStateException("网页搜索尚未就绪。请先在 AI 配置 → MCP 工具中保存 Tavily 凭据、读取工具并启用搜索工具");
         AgentModelPolicyService.Profile selected = null;
@@ -308,6 +342,11 @@ public class EdiAgentService {
             try { selected = model.chatProfile(providerId, modelId); }
             catch (RuntimeException e) { throw e; }
             catch (Exception e) { throw new IllegalStateException("读取模型配置失败", e); }
+        }
+        if (selected != null && dataGovernance != null) {
+            String targetUrl = resolveModelBaseUrl(selected);
+            if (!targetUrl.isBlank() && !dataGovernance.isModelEndpointAllowed(targetUrl))
+                throw new IllegalStateException("当前数据治理策略要求仅使用本地模型端点，已拦截外发模型请求");
         }
         var user = new Message(UUID.randomUUID().toString(), id, "user", text, "COMPLETED", "", List.of(), Instant.now().toString(), null, null, webSearch ? true : null, selected);
         var pending = new Message(UUID.randomUUID().toString(), id, "assistant", "思考中…", "QUEUED", "", List.of(), Instant.now().toString());
@@ -443,7 +482,43 @@ public class EdiAgentService {
 
     private void finish(Message pending, String status, String text, String plan, List<Map<String, String>> refs) {
         if (live != null) live.clear(pending.id());
-        leases.replace(pending, new Message(pending.id(), pending.conversationId(), "assistant", text, status, plan, refs, pending.timestamp()));
+        var cards = deriveActionCards(pending.conversationId(), "", text, refs, null);
+        leases.replace(
+                pending,
+                new Message(
+                        pending.id(),
+                        pending.conversationId(),
+                        "assistant",
+                        text,
+                        status,
+                        plan,
+                        refs,
+                        pending.timestamp(),
+                        null,
+                        pending.intent(),
+                        pending.webSearch(),
+                        pending.modelSelection(),
+                        cards));
+    }
+
+    private List<AgentActionCard> deriveActionCards(
+            String conversationId,
+            String userText,
+            String replyText,
+            List<Map<String, String>> refs,
+            AgentRuntimeService.Execution execution) {
+        Conversation conv = store.get("CONVERSATION", conversationId, Conversation.class);
+        String partner = conv == null ? "" : Objects.toString(conv.partner(), "");
+        List<String> tools =
+                execution == null || execution.steps() == null
+                        ? List.of()
+                        : execution.steps().stream()
+                                .map(AgentRuntimeService.Step::tool)
+                                .filter(t -> t != null && !t.isBlank())
+                                .distinct()
+                                .toList();
+        var derived = AgentActionCardPolicy.deriveFromContext(partner, userText, replyText, refs, tools);
+        return derived.isEmpty() ? null : derived;
     }
 
     static JsonNode intent(ObjectMapper json, String reply) throws Exception {
@@ -592,11 +667,11 @@ public class EdiAgentService {
                     "COMPLETED",
                     "AI 对话助手当前处于" + snapshot.state().name() + "模式（"
                             + (snapshot.reason() == null || snapshot.reason().isBlank() ? "规则模式" : snapshot.reason())
-                            + "）。\n\n所有核心业务能力不受影响，请直接前往：**运行概览**、**订单同步**、**报文记录**、**交易伙伴** 或 **工作流** 完成操作。",
+                            + "）。\n\n所有核心业务能力不受影响，请直接前往：**运行概览**、**异常中心**、**订单同步**、**846库存** 或 **交易伙伴** 完成操作。",
                     "",
                     List.of(),
                     null);
-            finishRuntime(m, fallback, null);
+            finishRuntime(m, latestUser.text(), fallback, null, true);
             audit(m, "react-loop", "DEGRADED");
             return;
         }
@@ -665,7 +740,7 @@ public class EdiAgentService {
             outcome = runtime.intentFailure(ex,budget);
         }
         var decision = contract == null ? null : contract.decision();
-        finishRuntime(m,outcome,decision);
+        finishRuntime(m, latestUser.text(), outcome, decision, false);
         audit(m,"react-loop",outcome.status());
     }
 
@@ -686,11 +761,33 @@ public class EdiAgentService {
     }
 
     private void finishRuntime(Message m,AgentRuntimeService.Outcome outcome,IntentDecision decision) {
+        finishRuntime(m, "", outcome, decision, false);
+    }
+
+    private void finishRuntime(
+            Message m,
+            String userText,
+            AgentRuntimeService.Outcome outcome,
+            IntentDecision decision,
+            boolean degradedFallback) {
         if (live != null) live.clear(m.id());
         for(int attempt=0;attempt<3;attempt++) {
             var current=store.get("MESSAGE",m.id(),Message.class);
             if(current==null || !current.status().equals("RUNNING")) break;
-            var next=new Message(current.id(),current.conversationId(),current.role(),outcome.text(),outcome.status(),outcome.planId(),outcome.references(),current.timestamp(),outcome.execution(),decision);
+            List<AgentActionCard> cards;
+            if (degradedFallback) {
+                Conversation conv = store.get("CONVERSATION", current.conversationId(), Conversation.class);
+                var fallbackCards = AgentActionCardPolicy.degradedFallbackCards(conv == null ? "" : conv.partner());
+                cards = fallbackCards.isEmpty() ? null : fallbackCards;
+            } else {
+                cards = deriveActionCards(
+                        current.conversationId(),
+                        userText,
+                        outcome.text(),
+                        outcome.references(),
+                        outcome.execution());
+            }
+            var next=new Message(current.id(),current.conversationId(),current.role(),outcome.text(),outcome.status(),outcome.planId(),outcome.references(),current.timestamp(),outcome.execution(),decision,current.webSearch(),current.modelSelection(),cards);
             if(leases.replace(current,next)) break;
         }
     }
@@ -1109,7 +1206,7 @@ public class EdiAgentService {
             throw new IllegalStateException("草稿已被其他操作更新，请刷新");
         for (var message : messages(plan.conversationId())) {
             if (message.role().equals("assistant") && id.equals(message.planId()))
-                store.put("MESSAGE", message.id(), message.conversationId(), new Message(message.id(), message.conversationId(), message.role(), draftReply(next), message.status(), message.planId(), message.references(), message.timestamp(), message.execution(), message.intent(), message.webSearch(), message.modelSelection()));
+                store.put("MESSAGE", message.id(), message.conversationId(), new Message(message.id(), message.conversationId(), message.role(), draftReply(next), message.status(), message.planId(), message.references(), message.timestamp(), message.execution(), message.intent(), message.webSearch(), message.modelSelection(), message.actionCards()));
         }
         return next;
     }

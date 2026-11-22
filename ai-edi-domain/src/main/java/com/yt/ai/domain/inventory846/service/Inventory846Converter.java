@@ -130,7 +130,33 @@ public final class Inventory846Converter {
         return result;
     }
 
+    public record ConversionMetrics(long skuCount, long totalQty, long zeroSkuCount, double zeroSkuRatio) {}
+
+    private static final ThreadLocal<ConversionMetrics> LAST_METRICS = new ThreadLocal<>();
+
+    public static ConversionMetrics consumeLastMetrics() {
+        var metrics = LAST_METRICS.get();
+        LAST_METRICS.remove();
+        return metrics;
+    }
+
+    public static void clearLastMetrics() {
+        LAST_METRICS.remove();
+    }
+
     public static long mapToBusinessXml(
+            InputStream input,
+            OutputStream output,
+            Inventory846Profile profile,
+            String reference,
+            LocalDate date)
+            throws Exception {
+        var metrics = mapToBusinessXmlWithMetrics(input, output, profile, reference, date);
+        LAST_METRICS.set(metrics);
+        return metrics.skuCount();
+    }
+
+    public static ConversionMetrics mapToBusinessXmlWithMetrics(
             InputStream input,
             OutputStream output,
             Inventory846Profile profile,
@@ -152,6 +178,8 @@ public final class Inventory846Converter {
                 reference,
                 date.format(DateTimeFormatter.BASIC_ISO_DATE));
         long count = 0;
+        long zeroCount = 0;
+        BigDecimal totalQtySum = BigDecimal.ZERO;
         Map<String, String> values = null;
         boolean root = false;
         while (reader.hasNext()) {
@@ -186,6 +214,9 @@ public final class Inventory846Converter {
                 String quantity = number(values, profile.quantity());
                 String price = number(values, profile.price());
                 String retail = number(values, profile.retailPrice());
+                BigDecimal qtyValue = new BigDecimal(quantity);
+                totalQtySum = totalQtySum.add(qtyValue);
+                if (qtyValue.signum() == 0) zeroCount++;
                 segment(
                         writer,
                         "LIN",
@@ -225,7 +256,12 @@ public final class Inventory846Converter {
         writer.writeEndDocument();
         writer.flush();
         reader.close();
-        return count;
+        BigDecimal roundedTotal = totalQtySum.setScale(0, java.math.RoundingMode.HALF_UP);
+        long totalQty = roundedTotal.compareTo(BigDecimal.valueOf(Long.MAX_VALUE)) >= 0
+                ? Long.MAX_VALUE
+                : roundedTotal.longValue();
+        double zeroRatio = (zeroCount * 1.0) / count;
+        return new ConversionMetrics(count, totalQty, zeroCount, zeroRatio);
     }
 
     private static String required(Map<String, String> values, String column) {

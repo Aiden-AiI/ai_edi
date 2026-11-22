@@ -20,6 +20,8 @@ import { RawMessageDialog } from "@/components/edi/RawMessageDialog"
 const labels: Record<string, string> = {
   RECEIVED: "↓ 已接收",
   PROCESSING: "◷ 转换中",
+  BLOCKED: "⛔ 闸门拦截（待审批）",
+  REJECTED: "✕ 审批拒绝",
   READY: "待确认发送",
   QUEUED: "◷ 发送排队",
   SENDING: "↑ 发送中",
@@ -316,6 +318,14 @@ export function InventoryPage({ partner }: { partner: string }) {
                   </Button>
                 </div>
               )}
+              <InventoryGateReview
+                key={selected.id}
+                job={selected}
+                onUpdated={(updated) => {
+                  setSelected(updated)
+                  records.refresh()
+                }}
+              />
               {selected.eventId && (
                 <As2TracePanel
                   partner={selected.partner}
@@ -346,5 +356,298 @@ export function InventoryPage({ partner }: { partner: string }) {
         </Dialog>
       )}
     </section>
+  )
+}
+
+const GATE_STATUS_LABELS: Record<string, string> = {
+  PASSED: "✓ 闸门通过",
+  WARNED: "⚠ 预警放行（WARN_ONLY）",
+  BLOCKED: "⛔ 已拦截待人工审批",
+  APPROVED: "✓ 已人工审批放行",
+  REJECTED: "✕ 已审批拒绝发送",
+}
+
+function InventoryGateReview({
+  job,
+  onUpdated,
+}: {
+  job: InventoryJob
+  onUpdated: (next: InventoryJob) => void
+}) {
+  const detailRemote = useRemote(`gate-detail-${job.id}`, () =>
+    inventoryApi.gateDetail(job.id).catch(() => null)
+  )
+  const policyRemote = useRemote(`gate-policy-${job.partner}`, () =>
+    inventoryApi.gatePolicy(job.partner).catch(() => null)
+  )
+  const decideAction = useAction()
+  const policyAction = useAction()
+
+  const [reason, setReason] = useState("")
+  const [decisionNotice, setDecisionNotice] = useState("")
+  const [editingPolicy, setEditingPolicy] = useState(false)
+  const [policyDraft, setPolicyDraft] = useState<{
+    mode: "BLOCK" | "WARN_ONLY"
+    skuDropPct: number
+    qtyChangePct: number
+    zeroRatioPct: number
+  } | null>(null)
+
+  const record = detailRemote.data?.record || null
+  const policy = detailRemote.data?.policy || policyRemote.data || null
+
+  const decide = (approve: boolean) =>
+    void decideAction.run(async () => {
+      setDecisionNotice("")
+      const clean = reason.trim()
+      if (!clean) {
+        throw new Error("请填写人工核实与审批理由（至少 1 个字符）")
+      }
+      const res = approve
+        ? await inventoryApi.approveGate(job.id, clean)
+        : await inventoryApi.rejectGate(job.id, clean)
+      setReason("")
+      setDecisionNotice(
+        approve
+          ? "已审批放行并提交至 846 发送队列"
+          : "已审批拒绝，该 846 批次不会对外发送"
+      )
+      detailRemote.refresh()
+      onUpdated(res.job)
+    }, approve ? "已审批放行" : "已审批拒绝")
+
+  const openPolicyEditor = () => {
+    const base = policy || {
+      mode: "BLOCK" as const,
+      skuDropPct: 30,
+      qtyChangePct: 50,
+      zeroRatioPct: 80,
+    }
+    setPolicyDraft({
+      mode: base.mode,
+      skuDropPct: base.skuDropPct,
+      qtyChangePct: base.qtyChangePct,
+      zeroRatioPct: base.zeroRatioPct,
+    })
+    setEditingPolicy(true)
+  }
+
+  const savePolicy = () => {
+    if (!policyDraft) return
+    void policyAction.run(async () => {
+      await inventoryApi.saveGatePolicy(job.partner, policyDraft)
+      setEditingPolicy(false)
+      setDecisionNotice(`已保存伙伴 ${job.partner} 的 846 质量闸门阈值`)
+      policyRemote.refresh()
+      detailRemote.refresh()
+    }, "已保存质量闸门阈值")
+  }
+
+  return (
+    <div className="space-y-3 rounded-md border p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h3 className="text-sm font-semibold">846 发送前质量闸门</h3>
+          <p className="text-xs text-muted-foreground">
+            {record
+              ? `状态：${GATE_STATUS_LABELS[record.status] || record.status} · 策略模式：${record.mode}`
+              : "当前批次暂无闸门评估记录（可能仍在转换中或转换失败）"}
+          </p>
+        </div>
+        {policy && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() =>
+              editingPolicy ? setEditingPolicy(false) : openPolicyEditor()
+            }
+          >
+            {editingPolicy ? "收起阈值设置" : `调整 ${job.partner} 闸门阈值`}
+          </Button>
+        )}
+      </div>
+
+      <Feedback
+        error={decideAction.error || policyAction.error}
+        notice={decisionNotice}
+      />
+
+      {record && (
+        <>
+          <div className="grid gap-2 text-xs sm:grid-cols-3">
+            <div className="rounded bg-muted/40 p-2">
+              <div className="text-muted-foreground">本批 SKU / 上次成功基线</div>
+              <div className="mt-1 font-mono text-sm font-medium">
+                {record.skuCount} /{" "}
+                {record.prevSkuCount === null ? "无基线" : record.prevSkuCount}
+              </div>
+            </div>
+            <div className="rounded bg-muted/40 p-2">
+              <div className="text-muted-foreground">本批总库存 / 上次基线</div>
+              <div className="mt-1 font-mono text-sm font-medium">
+                {record.totalQty} /{" "}
+                {record.prevTotalQty === null ? "无基线" : record.prevTotalQty}
+              </div>
+            </div>
+            <div className="rounded bg-muted/40 p-2">
+              <div className="text-muted-foreground">零库存 SKU 占比</div>
+              <div className="mt-1 font-mono text-sm font-medium">
+                {(record.zeroSkuRatio * 100).toFixed(1)}%（
+                {record.zeroSkuCount} 个）
+              </div>
+            </div>
+          </div>
+
+          {record.violations.length > 0 && (
+            <div className="space-y-1.5 rounded border border-amber-500/40 bg-amber-500/5 p-2.5 text-xs">
+              <div className="font-medium">触发的质量阈值违例</div>
+              {record.violations.map((v, idx) => (
+                <div key={v.errorCode + idx} className="flex flex-col gap-0.5">
+                  <span>
+                    <strong className="font-mono">{v.errorCode}</strong> ·{" "}
+                    {v.message}
+                  </span>
+                  <span className="text-muted-foreground">
+                    当前值：{v.actualValue} · 基线：{v.baselineValue} · 观测幅度{" "}
+                    {v.observedPct}% ≥ 阈值 {v.thresholdPct}%
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {record.decidedBy && (
+            <p className="text-xs text-muted-foreground">
+              审批人：{record.decidedBy} · 说明：{record.decisionNote}
+            </p>
+          )}
+
+          {record.status === "BLOCKED" && (
+            <div className="space-y-2 border-t pt-2">
+              <label className="block text-xs font-medium">
+                人工核实与审批原因（放行或拒绝均必填，写入安全审计）
+              </label>
+              <input
+                type="text"
+                className="w-full rounded-md border bg-background px-3 py-1.5 text-sm"
+                placeholder="例如：已联系仓管核实为季节性清仓下架，确认发送完整 846"
+                value={reason}
+                disabled={decideAction.busy}
+                onChange={(e) => setReason(e.target.value)}
+              />
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  disabled={decideAction.busy}
+                  onClick={() => decide(true)}
+                >
+                  审批放行并入队发送
+                </Button>
+                <Button
+                  type="button"
+                  variant="destructive"
+                  disabled={decideAction.busy}
+                  onClick={() => decide(false)}
+                >
+                  拒绝本次发送
+                </Button>
+              </div>
+            </div>
+          )}
+        </>
+      )}
+
+      {editingPolicy && policyDraft && (
+        <div className="space-y-3 rounded border border-dashed p-3 text-xs">
+          <div className="font-medium">伙伴 {job.partner} 846 质量闸门策略</div>
+          <div className="grid gap-3 sm:grid-cols-4">
+            <label className="flex flex-col gap-1">
+              <span>动作模式</span>
+              <select
+                className="h-8 rounded border bg-background px-2"
+                value={policyDraft.mode}
+                onChange={(e) =>
+                  setPolicyDraft({
+                    ...policyDraft,
+                    mode: e.target.value as "BLOCK" | "WARN_ONLY",
+                  })
+                }
+              >
+                <option value="BLOCK">BLOCK（直接阻断待审批）</option>
+                <option value="WARN_ONLY">WARN_ONLY（告警但继续发送）</option>
+              </select>
+            </label>
+            <label className="flex flex-col gap-1">
+              <span>SKU 降幅阈值 (%)</span>
+              <input
+                type="number"
+                min={1}
+                max={100}
+                className="h-8 rounded border bg-background px-2"
+                value={policyDraft.skuDropPct}
+                onChange={(e) =>
+                  setPolicyDraft({
+                    ...policyDraft,
+                    skuDropPct: Number(e.target.value) || 30,
+                  })
+                }
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span>总库存变化阈值 (%)</span>
+              <input
+                type="number"
+                min={1}
+                max={10000}
+                className="h-8 rounded border bg-background px-2"
+                value={policyDraft.qtyChangePct}
+                onChange={(e) =>
+                  setPolicyDraft({
+                    ...policyDraft,
+                    qtyChangePct: Number(e.target.value) || 50,
+                  })
+                }
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span>零库存占比阈值 (%)</span>
+              <input
+                type="number"
+                min={1}
+                max={100}
+                className="h-8 rounded border bg-background px-2"
+                value={policyDraft.zeroRatioPct}
+                onChange={(e) =>
+                  setPolicyDraft({
+                    ...policyDraft,
+                    zeroRatioPct: Number(e.target.value) || 80,
+                  })
+                }
+              />
+            </label>
+          </div>
+          <div className="flex gap-2">
+            <Button
+              type="button"
+              size="sm"
+              disabled={policyAction.busy}
+              onClick={savePolicy}
+            >
+              保存阈值策略
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={policyAction.busy}
+              onClick={() => setEditingPolicy(false)}
+            >
+              取消
+            </Button>
+          </div>
+        </div>
+      )}
+    </div>
   )
 }

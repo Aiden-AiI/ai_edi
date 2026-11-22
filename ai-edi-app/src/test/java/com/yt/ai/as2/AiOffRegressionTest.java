@@ -122,5 +122,23 @@ class AiOffRegressionTest {
         // 5. Incident scan poll executes without blocking or failing
         assertDoesNotThrow(() -> incidentAiService.poll());
         assertFalse(gateway.isCapabilityAvailable(AiCapabilityRegistry.CAP_INCIDENT_ANALYSIS));
+
+        // 6. Data governance policy & redaction preview work deterministically without AI
+        mockMvc.perform(get("/api/admin/governance/data-policy"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value("0000"))
+                .andExpect(jsonPath("$.data.policy.aiOutboundMode").value("REDACTED_ONLY"));
+
+        mockMvc.perform(post("/api/admin/governance/data-policy/preview-redaction")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"sampleText\":\"mail bob@example.com phone 13800138000\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.maskedFieldCount").value(2));
+
+        // 7. 846 quality gate default policy is active (BLOCK) without AI
+        mockMvc.perform(get("/api/admin/inventory846/partners/AI_OFF_P1/gate-policy"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value("0000"))
+                .andExpect(jsonPath("$.data.mode").value("BLOCK"));
     }
 }

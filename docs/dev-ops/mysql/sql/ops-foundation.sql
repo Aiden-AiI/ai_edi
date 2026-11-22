@@ -76,3 +76,53 @@ CREATE TABLE IF NOT EXISTS edi_replay_audit (
  UNIQUE KEY uk_ops_replay_idem (org_id, idempotency_key),
  INDEX idx_ops_replay_exc (exception_id, created_at)
 );
+CREATE TABLE IF NOT EXISTS edi_inventory846_gate_config (
+ org_id VARCHAR(64) NOT NULL DEFAULT 'default',
+ partner_code VARCHAR(64) NOT NULL,
+ mode VARCHAR(16) NOT NULL DEFAULT 'BLOCK',
+ sku_drop_pct DOUBLE NOT NULL DEFAULT 30.0,
+ qty_change_pct DOUBLE NOT NULL DEFAULT 50.0,
+ zero_ratio_pct DOUBLE NOT NULL DEFAULT 80.0,
+ updated_by VARCHAR(128) NOT NULL DEFAULT 'system',
+ updated_at BIGINT NOT NULL,
+ PRIMARY KEY (org_id, partner_code)
+);
+CREATE TABLE IF NOT EXISTS edi_inventory846_gate_record (
+ id VARCHAR(64) PRIMARY KEY,
+ org_id VARCHAR(64) NOT NULL DEFAULT 'default',
+ partner_code VARCHAR(64) NOT NULL,
+ batch_id VARCHAR(128) NOT NULL,
+ mode VARCHAR(16) NOT NULL,
+ status VARCHAR(24) NOT NULL,
+ sku_count INT NOT NULL,
+ prev_sku_count INT,
+ total_qty BIGINT NOT NULL,
+ prev_total_qty BIGINT,
+ zero_sku_count INT NOT NULL DEFAULT 0,
+ zero_sku_ratio DOUBLE NOT NULL,
+ violations_json TEXT NOT NULL,
+ decided_by VARCHAR(128) NOT NULL DEFAULT '',
+ decision_note VARCHAR(512) NOT NULL DEFAULT '',
+ created_at BIGINT NOT NULL,
+ decided_at BIGINT,
+ UNIQUE KEY uk_gate846_batch (batch_id),
+ INDEX idx_gate846_partner (partner_code, created_at),
+ INDEX idx_gate846_status (org_id, status, created_at)
+);
+CREATE TABLE IF NOT EXISTS edi_data_governance_policy (
+ org_id VARCHAR(64) NOT NULL PRIMARY KEY,
+ revision INT NOT NULL DEFAULT 1,
+ hot_retention_days INT NOT NULL DEFAULT 90,
+ cold_archive_days INT NOT NULL DEFAULT 365,
+ audit_retention_days INT NOT NULL DEFAULT 730,
+ ai_outbound_mode VARCHAR(32) NOT NULL DEFAULT 'REDACTED_ONLY',
+ mask_email BOOLEAN NOT NULL DEFAULT TRUE,
+ mask_phone BOOLEAN NOT NULL DEFAULT TRUE,
+ mask_tax_id BOOLEAN NOT NULL DEFAULT TRUE,
+ mask_bank_account BOOLEAN NOT NULL DEFAULT TRUE,
+ allow_raw_payload_to_ai BOOLEAN NOT NULL DEFAULT FALSE,
+ allow_external_web_search BOOLEAN NOT NULL DEFAULT FALSE,
+ allowed_ai_fields_json TEXT NOT NULL,
+ updated_by VARCHAR(128) NOT NULL DEFAULT 'system',
+ updated_at BIGINT NOT NULL
+);

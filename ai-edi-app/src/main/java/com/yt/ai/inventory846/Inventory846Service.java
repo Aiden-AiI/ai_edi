@@ -49,10 +49,22 @@ public class Inventory846Service {
     private final long maxBytes;
     private final Inventory846ReceivePersistence receivePersistence;
     private volatile com.yt.ai.ops.ExceptionHubService exceptionHub;
+    private volatile Inventory846GateService gateService;
+    private volatile org.springframework.beans.factory.ObjectProvider<Inventory846GateService> gateServiceProvider;
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     void attachExceptionHub(com.yt.ai.ops.ExceptionHubService hub) {
         this.exceptionHub = hub;
+    }
+
+    void attachGateService(Inventory846GateService gateService) {
+        this.gateService = gateService;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void attachGateServiceProvider(
+            org.springframework.beans.factory.ObjectProvider<Inventory846GateService> provider) {
+        this.gateServiceProvider = provider;
     }
 
     private void reportFailure(String partner, String stage, String refId, String statusOrCode, String detail) {
@@ -219,6 +231,30 @@ public class Inventory846Service {
         return get(p, id);
     }
 
+    public Job releaseBlockedJob(String p, String id, String actor, String reason) {
+        requireEnabled(p);
+        var job = get(p, id);
+        if (!"BLOCKED".equals(job.status()))
+            throw new IllegalStateException("仅处于 BLOCKED 状态的846任务可执行审批放行");
+        verifyEnvelope(p, snapshot(job));
+        String detail = "人工审批放行（" + actor + "）：" + reason;
+        if (detail.length() > 900) detail = detail.substring(0, 900);
+        if (!repository.transition(id, "BLOCKED", "QUEUED", job.items(), detail, null))
+            throw new IllegalStateException("846任务状态已并发变化，请刷新");
+        return get(p, id);
+    }
+
+    public Job rejectBlockedJob(String p, String id, String actor, String reason) {
+        var job = get(p, id);
+        if (!"BLOCKED".equals(job.status()))
+            throw new IllegalStateException("仅处于 BLOCKED 状态的846任务可执行审批拒绝");
+        String detail = "人工审批拒绝发送（" + actor + "）：" + reason;
+        if (detail.length() > 900) detail = detail.substring(0, 900);
+        if (!repository.transition(id, "BLOCKED", "REJECTED", job.items(), detail, null))
+            throw new IllegalStateException("846任务状态已并发变化，请刷新");
+        return get(p, id);
+    }
+
     public Artifact artifact(String p, String id, String stage) {
         get(p, id);
         if (!Set.of("CSV", "XML", "MODEL", "X12").contains(stage))
@@ -332,17 +368,57 @@ public class Inventory846Service {
             }
             files.save(x12);
             archive.captureFile(context, "X12", "OUTPUT", "file", "X12", "GENERATED", x12);
+            var metrics = Inventory846Converter.consumeLastMetrics();
+            if (metrics == null) {
+                metrics = new Inventory846Converter.ConversionMetrics(count[0], count[0], 0L, 0.0);
+            }
+            var targetStatus = snapshot.autoSend() ? "QUEUED" : "READY";
+            var detail = "完整846已生成，共" + count[0] + "件商品；尚未发送";
+            var provider = this.gateServiceProvider;
+            var gate = gateService != null ? gateService : (provider == null ? null : provider.getIfAvailable());
+            if (gate != null) {
+                var evaluation = gate.evaluateBatch(job, metrics);
+                if (evaluation.status()
+                        == com.yt.ai.domain.inventory846.model.Inventory846GateModels.GateStatus
+                                .BLOCKED) {
+                    String blockedDetail =
+                            "846质量闸门已阻断发送："
+                                    + Inventory846GatePolicy.summarizeViolations(
+                                            evaluation.violations());
+                    if (blockedDetail.length() > 900) {
+                        blockedDetail = blockedDetail.substring(0, 900);
+                    }
+                    repository.transition(
+                            job.id(), "PROCESSING", "BLOCKED", count[0], blockedDetail, null);
+                    return;
+                }
+                if (evaluation.status()
+                        == com.yt.ai.domain.inventory846.model.Inventory846GateModels.GateStatus
+                                .WARNED) {
+                    detail =
+                            "质量闸门预警（WARN_ONLY，共"
+                                    + count[0]
+                                    + "件SKU）："
+                                    + Inventory846GatePolicy.summarizeViolations(
+                                            evaluation.violations());
+                    if (detail.length() > 900) {
+                        detail = detail.substring(0, 900);
+                    }
+                }
+            }
             repository.transition(
                     job.id(),
                     "PROCESSING",
-                    snapshot.autoSend() ? "QUEUED" : "READY",
+                    targetStatus,
                     count[0],
-                    "完整846已生成，共" + count[0] + "件商品；尚未发送",
+                    detail,
                     null);
         } catch (Exception e) {
             log.error("846 conversion failed job={}", job.id(), e);
             repository.transition(job.id(), "PROCESSING", "ERROR", 0, safeError(e), null);
             reportFailure(job.partner(), "INVENTORY_846", job.id(), "ERROR", safeError(e));
+        } finally {
+            Inventory846Converter.clearLastMetrics();
         }
     }
 

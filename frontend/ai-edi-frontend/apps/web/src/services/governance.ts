@@ -114,6 +114,76 @@ export const governanceApi = {
     qs.set("size", String(params.size ?? 20))
     return api<AuditLogPage>(`/governance/audit-logs?${qs.toString()}`)
   },
+  dataPolicy: () => api<DataGovernanceView>("/governance/data-policy"),
+  saveDataPolicy: (payload: UpdateDataGovernanceRequest) =>
+    api<DataGovernanceView>(
+      "/governance/data-policy",
+      jsonRequest("PUT", payload)
+    ),
+  previewRedaction: (
+    sampleText: string,
+    policy?: UpdateDataGovernanceRequest
+  ) =>
+    api<RedactionPreviewResult>(
+      "/governance/data-policy/preview-redaction",
+      jsonRequest("POST", { sampleText, policy })
+    ),
+}
+
+export type AiOutboundMode = "LOCAL_ONLY" | "REDACTED_ONLY" | "FULL_SANITIZED"
+
+export type DataGovernancePolicy = {
+  orgId: string
+  revision: number
+  hotRetentionDays: number
+  coldArchiveDays: number
+  auditRetentionDays: number
+  aiOutboundMode: AiOutboundMode
+  maskEmail: boolean
+  maskPhone: boolean
+  maskTaxId: boolean
+  maskBankAccount: boolean
+  allowRawPayloadToAi: boolean
+  allowExternalWebSearch: boolean
+  allowedAiFields: string[]
+  updatedBy: string
+  updatedAt: number
+}
+
+export type ArchiveRuntimeSummary = {
+  available: boolean
+  enabled: boolean
+  hotDays: number
+  previewDays: number
+  running: boolean
+  lastRun: number
+}
+
+export type DataGovernanceView = {
+  policy: DataGovernancePolicy
+  archive: ArchiveRuntimeSummary
+}
+
+export type UpdateDataGovernanceRequest = {
+  revision: number
+  hotRetentionDays: number
+  coldArchiveDays: number
+  auditRetentionDays: number
+  aiOutboundMode: AiOutboundMode
+  maskEmail: boolean
+  maskPhone: boolean
+  maskTaxId: boolean
+  maskBankAccount: boolean
+  allowRawPayloadToAi: boolean
+  allowExternalWebSearch: boolean
+  allowedAiFields: string[]
+}
+
+export type RedactionPreviewResult = {
+  aiOutboundMode: AiOutboundMode
+  maskedFieldCount: number
+  appliedRules: string[]
+  sanitizedText: string
 }
 
 export const aiHealthApi = {

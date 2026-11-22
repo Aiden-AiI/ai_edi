@@ -538,6 +538,64 @@ export function AiChatPage({ partner }: { partner: string }) {
                         )}
                       </div>
                     )}
+                    {m.actionCards && m.actionCards.length > 0 && (
+                      <div
+                        className="chat-action-cards"
+                        aria-label="可执行操作卡片"
+                      >
+                        {m.actionCards
+                          .filter((card) =>
+                            /^#\/[a-z0-9-]+(?:[?&][^#\s]*)?$/i.test(
+                              card.targetHash || ""
+                            )
+                          )
+                          .map((card) => (
+                            <div
+                              key={card.id}
+                              className={`chat-action-card is-${(card.severity || "INFO").toLowerCase()}`}
+                            >
+                              <div className="chat-action-card-head">
+                                <span className="chat-action-card-badge">
+                                  {card.severity === "CRITICAL"
+                                    ? "高优先级处置"
+                                    : card.severity === "WARN"
+                                      ? "建议核查"
+                                      : card.severity === "ACTION"
+                                        ? "推荐操作"
+                                        : "直达页面"}
+                                </span>
+                                {card.partnerCode && (
+                                  <span className="chat-action-card-meta">
+                                    {card.partnerCode}
+                                    {card.docType ? ` · ${card.docType}` : ""}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="chat-action-card-title">
+                                {card.title}
+                              </div>
+                              {card.summary && (
+                                <p className="chat-action-card-summary">
+                                  {card.summary}
+                                </p>
+                              )}
+                              <a
+                                className="chat-action-card-link"
+                                href={card.targetHash}
+                                onClick={(e) => {
+                                  e.preventDefault()
+                                  location.hash = card.targetHash.replace(
+                                    /^#/,
+                                    ""
+                                  )
+                                }}
+                              >
+                                {card.actionLabel || "立即前往 →"}
+                              </a>
+                            </div>
+                          ))}
+                      </div>
+                    )}
                     {m.planId && (
                       <PlanCard
                         id={m.planId}

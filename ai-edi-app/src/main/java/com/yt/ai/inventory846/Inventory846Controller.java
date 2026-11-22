@@ -1,13 +1,23 @@
 package com.yt.ai.inventory846;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.yt.ai.api.response.Response;
 import com.yt.ai.as2.FunctionalAckQueryService;
+import com.yt.ai.domain.governance.model.RbacModels.AdminPrincipal;
+import com.yt.ai.domain.governance.service.AdminPrincipalContext;
 import com.yt.ai.domain.inventory846.adapter.repository.IInventory846Repository.*;
+import com.yt.ai.domain.inventory846.model.Inventory846GateModels.*;
 import com.yt.ai.domain.inventory846.service.Inventory846Profile;
+import com.yt.ai.governance.RbacInterceptor;
+import com.yt.ai.governance.RbacService;
 import com.yt.ai.infrastructure.storage.Inventory846Files;
+import com.yt.ai.ops.OpsForbiddenException;
+import com.yt.ai.types.enums.PermissionCode;
+import com.yt.ai.types.security.RequirePermission;
 import com.yt.ai.webhook.WebhookNodeService;
 import jakarta.servlet.http.HttpServletRequest;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
@@ -17,6 +27,25 @@ public class Inventory846Controller {
     public record Update(int revision, boolean enabled, Inventory846Profile profile) {}
 
     public record Send(boolean confirmed) {}
+
+    public record GateDecisionRequest(String reason) {}
+
+    public record GatePolicyRequest(
+            GateMode mode, double skuDropPct, double qtyChangePct, double zeroRatioPct) {}
+
+    public record GateSummaryView(
+            String status,
+            String mode,
+            int skuCount,
+            Integer prevSkuCount,
+            long totalQty,
+            Long prevTotalQty,
+            double zeroSkuRatio,
+            int violationCount,
+            String decidedBy,
+            String decisionNote) {}
+
+    public record GateDecisionResponse(View job, GateRecord gate) {}
 
     public record View(
             String id,
@@ -31,7 +60,39 @@ public class Inventory846Controller {
             String eventId,
             long createdAt,
             long updatedAt,
-            FunctionalAckQueryService.View functionalAck) {}
+            FunctionalAckQueryService.View functionalAck,
+            @JsonInclude(JsonInclude.Include.NON_NULL) GateSummaryView gate) {
+        public View(
+                String id,
+                String partner,
+                String filename,
+                String requestKey,
+                String sha256,
+                long bytes,
+                String status,
+                long items,
+                String detail,
+                String eventId,
+                long createdAt,
+                long updatedAt,
+                FunctionalAckQueryService.View functionalAck) {
+            this(
+                    id,
+                    partner,
+                    filename,
+                    requestKey,
+                    sha256,
+                    bytes,
+                    status,
+                    items,
+                    detail,
+                    eventId,
+                    createdAt,
+                    updatedAt,
+                    functionalAck,
+                    null);
+        }
+    }
 
     public record PageView(List<View> items, long total, int page, int size) {}
 
@@ -48,6 +109,8 @@ public class Inventory846Controller {
     private final FunctionalAckQueryService acks;
     private final Inventory846Files files;
     private final InventoryFileDownloads downloads;
+    private volatile Inventory846GateService gateService;
+    private volatile RbacService rbac;
 
     public Inventory846Controller(
             Inventory846Service service,
@@ -60,6 +123,12 @@ public class Inventory846Controller {
         this.acks = acks;
         this.files = files;
         this.downloads = downloads;
+    }
+
+    @Autowired(required = false)
+    void attachGateHooks(Inventory846GateService gateService, RbacService rbac) {
+        this.gateService = gateService;
+        this.rbac = rbac;
     }
 
     @PostMapping(
@@ -150,9 +219,15 @@ public class Inventory846Controller {
             @RequestParam(defaultValue = "20") int size) {
         var jobs = service.page(partner, search, page, size);
         var ack = acks.events(eventIds(jobs.items()));
+        var gates =
+                gateService == null
+                        ? Map.<String, GateRecord>of()
+                        : gateService.mapByBatchIds(jobs.items().stream().map(Job::id).toList());
         return ok(
                 new PageView(
-                        jobs.items().stream().map(j -> view(j, ack)).toList(),
+                        jobs.items().stream()
+                                .map(j -> view(j, ack, gates.get(j.id())))
+                                .toList(),
                         jobs.total(),
                         page,
                         size));
@@ -162,6 +237,86 @@ public class Inventory846Controller {
     public Response<View> send(
             @PathVariable String partner, @PathVariable String id, @RequestBody Send input) {
         return ok(view(service.queue(partner, id, input.confirmed()), Map.of()));
+    }
+
+    @GetMapping({
+        "/api/admin/inventory846/batches/{id}/gate",
+        "/api/admin/inventory846/partners/{partner}/jobs/{id}/gate"
+    })
+    @RequirePermission(PermissionCode.VIEW)
+    public Response<Inventory846GateService.GateDetailView> gateDetail(@PathVariable String id) {
+        return ok(requireGateService().detail(currentPrincipal(), id));
+    }
+
+    @PostMapping({
+        "/api/admin/inventory846/batches/{id}/gate/approve",
+        "/api/admin/inventory846/partners/{partner}/jobs/{id}/gate/approve"
+    })
+    @RequirePermission(
+            value = PermissionCode.EXCEPTION_HANDLE,
+            auditAction = "GATE846_APPROVE",
+            resourceType = "INVENTORY_846_GATE")
+    public Response<GateDecisionResponse> approveGate(
+            @PathVariable String id,
+            @RequestBody(required = false) GateDecisionRequest body,
+            HttpServletRequest request) {
+        request.setAttribute(RbacInterceptor.ATTR_EXPLICIT_AUDITED, Boolean.TRUE);
+        var res =
+                requireGateService()
+                        .approve(currentPrincipal(), id, body == null ? "" : body.reason());
+        var ack = acks.events(eventIds(List.of(res.job())));
+        return ok(new GateDecisionResponse(view(res.job(), ack, res.gate()), res.gate()));
+    }
+
+    @PostMapping({
+        "/api/admin/inventory846/batches/{id}/gate/reject",
+        "/api/admin/inventory846/partners/{partner}/jobs/{id}/gate/reject"
+    })
+    @RequirePermission(
+            value = PermissionCode.EXCEPTION_HANDLE,
+            auditAction = "GATE846_REJECT",
+            resourceType = "INVENTORY_846_GATE")
+    public Response<GateDecisionResponse> rejectGate(
+            @PathVariable String id,
+            @RequestBody(required = false) GateDecisionRequest body,
+            HttpServletRequest request) {
+        request.setAttribute(RbacInterceptor.ATTR_EXPLICIT_AUDITED, Boolean.TRUE);
+        var res =
+                requireGateService()
+                        .reject(currentPrincipal(), id, body == null ? "" : body.reason());
+        var ack = acks.events(eventIds(List.of(res.job())));
+        return ok(new GateDecisionResponse(view(res.job(), ack, res.gate()), res.gate()));
+    }
+
+    @GetMapping("/api/admin/inventory846/partners/{partner}/gate-policy")
+    @RequirePermission(value = PermissionCode.VIEW, partnerParam = "partner")
+    public Response<GatePolicyConfig> getGatePolicy(@PathVariable String partner) {
+        return ok(requireGateService().getPolicy(currentPrincipal(), partner));
+    }
+
+    @PutMapping("/api/admin/inventory846/partners/{partner}/gate-policy")
+    @RequirePermission(
+            value = PermissionCode.PARTNER_CONFIG,
+            partnerParam = "partner",
+            auditAction = "GATE846_POLICY_UPDATE",
+            resourceType = "INVENTORY_846_GATE")
+    public Response<GatePolicyConfig> saveGatePolicy(
+            @PathVariable String partner,
+            @RequestBody GatePolicyRequest body,
+            HttpServletRequest request) {
+        if (body == null) {
+            throw new IllegalArgumentException("846 质量闸门策略不能为空");
+        }
+        request.setAttribute(RbacInterceptor.ATTR_EXPLICIT_AUDITED, Boolean.TRUE);
+        return ok(
+                requireGateService()
+                        .savePolicy(
+                                currentPrincipal(),
+                                partner,
+                                body.mode(),
+                                body.skuDropPct(),
+                                body.qtyChangePct(),
+                                body.zeroRatioPct()));
     }
 
     @GetMapping("/api/admin/inventory846/partners/{partner}/jobs/{id}/files/{stage}")
@@ -179,11 +334,42 @@ public class Inventory846Controller {
                         downloads.issue(a)));
     }
 
+    private Inventory846GateService requireGateService() {
+        if (gateService == null) {
+            throw new IllegalStateException("846 质量闸门服务未启用");
+        }
+        return gateService;
+    }
+
+    private AdminPrincipal currentPrincipal() {
+        return AdminPrincipalContext.current()
+                .orElseGet(() -> rbac != null ? rbac.localDevPrincipal() : null);
+    }
+
     private static List<String> eventIds(List<Job> jobs) {
         return jobs.stream().map(Job::eventId).filter(Objects::nonNull).distinct().toList();
     }
 
     private static View view(Job j, Map<String, FunctionalAckQueryService.View> acks) {
+        return view(j, acks, null);
+    }
+
+    private static View view(
+            Job j, Map<String, FunctionalAckQueryService.View> acks, GateRecord gate) {
+        GateSummaryView gateView =
+                gate == null
+                        ? null
+                        : new GateSummaryView(
+                                gate.status().name(),
+                                gate.mode().name(),
+                                gate.skuCount(),
+                                gate.prevSkuCount(),
+                                gate.totalQty(),
+                                gate.prevTotalQty(),
+                                gate.zeroSkuRatio(),
+                                gate.violations().size(),
+                                gate.decidedBy(),
+                                gate.decisionNote());
         return new View(
                 j.id(),
                 j.partner(),
@@ -197,16 +383,27 @@ public class Inventory846Controller {
                 j.eventId(),
                 j.createdAt(),
                 j.updatedAt(),
-                j.eventId() == null ? null : acks.get(j.eventId()));
+                j.eventId() == null ? null : acks.get(j.eventId()),
+                gateView);
     }
 
     private static <T> Response<T> ok(T value) {
         return new Response<>("0000", "成功", value);
     }
 
+    @ExceptionHandler(OpsForbiddenException.class)
+    ResponseEntity<Response<Void>> forbidden(OpsForbiddenException e) {
+        return ResponseEntity.status(403).body(new Response<>("8005", e.getMessage(), null));
+    }
+
     @ExceptionHandler(IllegalArgumentException.class)
     ResponseEntity<Response<Void>> invalid(IllegalArgumentException e) {
         return ResponseEntity.badRequest().body(new Response<>("400", e.getMessage(), null));
+    }
+
+    @ExceptionHandler(IllegalStateException.class)
+    ResponseEntity<Response<Void>> conflict(IllegalStateException e) {
+        return ResponseEntity.status(409).body(new Response<>("409", e.getMessage(), null));
     }
 
     @ExceptionHandler(NoSuchElementException.class)
