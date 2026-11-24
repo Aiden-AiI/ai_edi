@@ -16,7 +16,7 @@ public final class SchemaGuard {
             "edi_alert_channel", "edi_alert_rule", "edi_alert_delivery",
             "edi_exception_case", "edi_replay_audit",
             "edi_inventory846_gate_config", "edi_inventory846_gate_record",
-            "edi_data_governance_policy");
+            "edi_data_governance_policy", "edi_partner_guide");
 
     public SchemaGuard(DataSource source, boolean enabled) {
         if (enabled)

@@ -1,5 +1,6 @@
 import type { ArchiveTier } from "@/services/archive"
 import { As2TracePanel } from "@/components/edi/As2TracePanel"
+import { ReadableX12View } from "./ReadableX12View"
 import {
   useFunctionalAcks,
   FunctionalAckLabel,
@@ -563,6 +564,11 @@ export function MessagesPage({ partner = "" }: { partner?: string }) {
               <As2TracePanel
                 key={event.id}
                 partner={event.partnerCode}
+                eventId={event.id}
+              />
+              <ReadableX12View
+                key={`readable-${event.id}`}
+                partnerCode={event.partnerCode}
                 eventId={event.id}
               />
               <JsonViewer value={event} />

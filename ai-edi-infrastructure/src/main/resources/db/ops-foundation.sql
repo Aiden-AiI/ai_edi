@@ -126,3 +126,19 @@ CREATE TABLE IF NOT EXISTS edi_data_governance_policy (
  updated_by VARCHAR(128) NOT NULL DEFAULT 'system',
  updated_at BIGINT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS edi_partner_guide (
+ org_id VARCHAR(64) NOT NULL,
+ partner_code VARCHAR(64) NOT NULL,
+ doc_type VARCHAR(16) NOT NULL,
+ direction VARCHAR(16) NOT NULL DEFAULT 'INBOUND',
+ version INT NOT NULL DEFAULT 1,
+ locked BOOLEAN NOT NULL DEFAULT FALSE,
+ on_violation VARCHAR(16) NOT NULL DEFAULT 'REJECT',
+ required_segments_json TEXT NOT NULL,
+ element_rules_json TEXT NOT NULL,
+ updated_by VARCHAR(128) NOT NULL DEFAULT 'system',
+ updated_at BIGINT NOT NULL,
+ PRIMARY KEY (org_id, partner_code, doc_type, direction),
+ KEY idx_partner_guide_partner (partner_code, doc_type)
+);

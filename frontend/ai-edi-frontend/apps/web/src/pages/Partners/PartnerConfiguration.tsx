@@ -17,6 +17,7 @@ import { useRemote } from "@/hooks/useRemote"
 import { workflowsApi } from "@/services/workflows"
 import { As2Panel } from "./As2Panel"
 import { X12Panel } from "./X12Panel"
+import { PartnerGuideTab } from "./PartnerGuideTab"
 const labels: Record<string, string> = {
   AS2: "AS2 通信联调",
   X12: "X12 端口配置",
@@ -42,7 +43,10 @@ export function PartnerConfigurationTabs({
         .flatMap((entry) => entry.nodes)
     ),
   ].filter((node) => labels[node])
-  const activeTab = tab === "profile" || nodes.includes(tab) ? tab : "profile"
+  const activeTab =
+    tab === "profile" || tab === "guide" || nodes.includes(tab)
+      ? tab
+      : "profile"
   return (
     <Tabs value={activeTab} onValueChange={(value) => setTab(String(value))}>
       <TabsList className="mb-5 flex h-auto max-w-full flex-wrap gap-1">
@@ -52,6 +56,7 @@ export function PartnerConfigurationTabs({
             {labels[node]}
           </TabsTrigger>
         ))}
+        <TabsTrigger value="guide">实施指南</TabsTrigger>
       </TabsList>
       <Feedback
         error={flow.error}
@@ -68,6 +73,9 @@ export function PartnerConfigurationTabs({
           <X12Panel code={code} onSaved={onSaved} />
         </TabsContent>
       )}
+      <TabsContent value="guide">
+        {activeTab === "guide" && <PartnerGuideTab code={code} />}
+      </TabsContent>
       <p className="mt-4 text-xs text-muted-foreground">
         AS2、X12配置供当前伙伴的工作流共用。MAP映射、Webhook及REST配置请进入对应工作流节点。
       </p>

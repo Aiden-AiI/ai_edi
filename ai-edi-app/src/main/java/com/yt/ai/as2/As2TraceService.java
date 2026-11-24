@@ -27,6 +27,13 @@ public class As2TraceService {
     private Inventory846Files files;
     private InventoryFileDownloads downloads;
     @Autowired void attachInventory(IInventory846Repository inventory,Inventory846Files files,InventoryFileDownloads downloads){this.inventory=inventory;this.files=files;this.downloads=downloads;}
+    private com.yt.ai.domain.translation.service.ITranslationService translation;
+    private PartnerGuideService partnerGuides;
+    @Autowired(required = false)
+    void attachReadableTools(com.yt.ai.domain.translation.service.ITranslationService translation, PartnerGuideService partnerGuides) {
+        this.translation = translation;
+        this.partnerGuides = partnerGuides;
+    }
     private IInventory846Repository.Artifact inventoryFile(String code,String event){var job=inventory==null?null:inventory.forEvent(code,event);return job==null?null:inventory.artifact(code,job.id(),"X12");}
     private final As2Runtime as2;
     private final IAs2ExchangeRepository archive;
@@ -178,5 +185,47 @@ public class As2TraceService {
         headers.forEach((key,value)-> {if(Set.of("content-type","content-transfer-encoding","mime-version","message-id","as2-from","as2-to","as2-version","date").contains(key.toLowerCase(Locale.ROOT)))safe.put(key,value);});
         return new Raw(new String(bytes,entry.type().equals("MDN")?StandardCharsets.ISO_8859_1:StandardCharsets.UTF_8),Base64.getEncoder().encodeToString(bytes),As2FileStore.hash(bytes),bytes.length,safe,
                 entry.type().equals("MDN")?"保存的HTTP响应正文，包含原始MIME边界和签名；下载保留原始字节":"保存的X12明文；入站为验签解密后的原文，出站为发送输入快照，是否已发送以通信状态为准");
+    }
+
+    public com.yt.ai.domain.translation.model.valobj.X12ReadableDocument readable(
+            String code, String eventId, int maxSegments) throws Exception {
+        if (translation == null) {
+            throw new IllegalStateException("X12 翻译引擎未配置");
+        }
+        int limit = maxSegments <= 0 ? 2000 : Math.min(maxSegments, 5000);
+        var ev = as2.event(code, eventId);
+        String dir = "IN".equals(ev.direction()) ? "INBOUND" : "OUTBOUND";
+        var file = inventoryFile(code, ev.id());
+        try {
+            if (file != null && files != null) {
+                var guide = partnerGuides == null
+                        ? null
+                        : partnerGuides.findActiveGuide(code, "846", dir).orElse(null);
+                try (var stream = files.open(file)) {
+                    return translation.renderReadable(stream, guide, limit);
+                }
+            }
+            byte[] bytes = payload(code, ev);
+            if (bytes == null || bytes.length == 0) {
+                throw new NoSuchElementException("该通信记录未保存可解析的 X12 原文");
+            }
+            String head = new String(bytes, 0, Math.min(bytes.length, 32), StandardCharsets.UTF_8).trim();
+            if (!head.startsWith("ISA")) {
+                throw new IllegalArgumentException("该记录正文非 X12 交换报文（例如原始 HTTP/MDN 文本）");
+            }
+            var meta = As2Runtime.classify(bytes);
+            String docType = meta.docTypes().stream()
+                    .filter(dt -> !"997".equals(dt))
+                    .findFirst()
+                    .orElse(meta.docTypes().isEmpty() ? "" : meta.docTypes().get(0));
+            var guide = (partnerGuides == null || docType.isEmpty())
+                    ? null
+                    : partnerGuides.findActiveGuide(code, docType, dir).orElse(null);
+            try (var stream = new java.io.ByteArrayInputStream(bytes)) {
+                return translation.renderReadable(stream, guide, limit);
+            }
+        } catch (com.yt.ai.types.exception.AppException ex) {
+            throw new IllegalArgumentException(ex.getInfo(), ex);
+        }
     }
 }

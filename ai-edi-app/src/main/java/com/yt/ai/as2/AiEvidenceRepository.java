@@ -57,6 +57,10 @@ public class AiEvidenceRepository {
 
     public void requestIndexRebuild() { eventIndex.requestRebuild(); }
 
+    public boolean eventIndexComplete() { return eventIndex.complete(); }
+
+    public String eventIndexError() { return eventIndex.error(); }
+
     @Scheduled(initialDelay = 1000, fixedDelay = 60000)
     public void repair() {
         eventIndex.repair();

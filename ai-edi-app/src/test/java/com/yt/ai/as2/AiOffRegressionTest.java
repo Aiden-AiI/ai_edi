@@ -140,5 +140,37 @@ class AiOffRegressionTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value("0000"))
                 .andExpect(jsonPath("$.data.mode").value("BLOCK"));
+
+        // 8. Partner implementation guide, dry-run readable X12, and AS2 DB index status work deterministically without AI
+        mockMvc.perform(get("/api/admin/partners/AI_OFF_P1/guides/850"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value("0000"))
+                .andExpect(jsonPath("$.data.docType").value("850"))
+                .andExpect(jsonPath("$.data.onViolation").value("REJECT"));
+
+        String sample850 = """
+                ISA*00*          *00*          *ZZ*PARTNER        *ZZ*SELF           *261122*0900*U*00401*000000001*0*T*>~
+                GS*PO*PARTNER*SELF*20261122*0900*1*X*004010~
+                ST*850*0001~
+                BEG*00*SA*PO-2026-001**20261122~
+                N1*ST*Northwind*92*0007~
+                PO1*1*24*EA*19.50**VP*SKU-1~
+                CTT*1~
+                SE*6*0001~
+                GE*1*1~
+                IEA*1*000000001~
+                """;
+        mockMvc.perform(post("/api/admin/partners/AI_OFF_P1/guides/850/dry-run")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(java.util.Map.of("x12Text", sample850))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value("0000"))
+                .andExpect(jsonPath("$.data.docType").value("850"))
+                .andExpect(jsonPath("$.data.segments", hasSize(10)));
+
+        mockMvc.perform(get("/api/admin/as2/index/status"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value("0000"))
+                .andExpect(jsonPath("$.data.querySource").value("DB_INDEX_ONLY"));
     }
 }

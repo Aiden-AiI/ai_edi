@@ -65,6 +65,10 @@ public class X12Runtime {
     @Autowired
     void attachExchanges(IAs2ExchangeRepository archive) { exchanges=archive; }
 
+    private volatile PartnerGuideService partnerGuides;
+    @Autowired(required = false)
+    void attachPartnerGuides(PartnerGuideService partnerGuides) { this.partnerGuides = partnerGuides; }
+
     private volatile com.yt.ai.ops.ExceptionHubService exceptionHub;
     @Autowired(required = false)
     void attachExceptionHub(com.yt.ai.ops.ExceptionHubService hub) { this.exceptionHub = hub; }
@@ -152,7 +156,8 @@ public class X12Runtime {
             if (errors != null && !errors.isEmpty())
                 throw new IllegalArgumentException("X12 validation failed; ACK not sent");
             var inbound = envelope.interchange();
-            boolean replied = false, matched = false;
+            boolean replied = false, matched = false, guideRejected = false;
+            String guideRejectedSummary = "";
             for (var g : inbound.groups()) {
                 for (var t : g.transactions()) if ("997".equals(t.transactionSetCode())) {
                     var ak1=t.firstSegment("AK1");
@@ -204,10 +209,35 @@ public class X12Runtime {
                         throw new IllegalArgumentException("Mixed ACK and business group not supported");
                     continue;
                 }
+                List<X12ValidationError> ackErrors = List.of();
+                String groupDocType = g.transactions().isEmpty() ? "" : g.transactions().get(0).transactionSetCode();
+                var guideService = this.partnerGuides;
+                if (guideService != null && !groupDocType.isEmpty()) {
+                    var guideOpt = guideService.findActiveGuide(code, groupDocType, "INBOUND");
+                    if (guideOpt.isPresent()) {
+                        var guideSpec = guideOpt.get();
+                        var guideErrors = translation.validate(new ByteArrayInputStream(saved.payload()), guideSpec);
+                        if (guideErrors != null && !guideErrors.isEmpty()) {
+                            String guideCode = guideErrors.stream().anyMatch(e -> "X12_GUIDE_MISSING_SEG".equals(e.code()))
+                                    ? "X12_GUIDE_MISSING_SEG"
+                                    : "X12_GUIDE_CODE_INVALID";
+                            String detail = guideErrors.stream()
+                                    .limit(5)
+                                    .map(X12ValidationError::message)
+                                    .collect(java.util.stream.Collectors.joining("; "));
+                            reportFailure(code, groupDocType, "GUIDE_VALIDATE", id, guideCode, detail);
+                            if (guideSpec.onViolation() == PartnerGuideSpec.ViolationAction.REJECT) {
+                                guideRejected = true;
+                                guideRejectedSummary = detail;
+                                ackErrors = guideErrors;
+                            }
+                        }
+                    }
+                }
                 if (!auto || !configuration(code).autoReply997())
                     continue;
                 var single = new X12Interchange(inbound.delimiters(), inbound.senderQualifier(), inbound.senderId(), inbound.receiverQualifier(), inbound.receiverId(), inbound.date(), inbound.time(), inbound.version(), inbound.controlNumber(), false, inbound.usageIndicator(), List.of(g));
-                var ack = translation.wrapOutbound(p, EdiEnum.DocType.FUNCTIONAL_ACK_997, FunctionalAck997Builder.build(single, List.of()));
+                var ack = translation.wrapOutbound(p, EdiEnum.DocType.FUNCTIONAL_ACK_997, FunctionalAck997Builder.build(single, ackErrors));
                 var bytes = new ByteArrayOutputStream();
                 translation.writeTo(ack, bytes);
                 store.write("x12-ack/" + id + "-" + As2FileStore.hash(g.controlNumber().getBytes(StandardCharsets.UTF_8)) + ".json", Base64.getEncoder().encodeToString(bytes.toByteArray()));
@@ -235,6 +265,10 @@ public class X12Runtime {
                     return;
                 }
                 replied = true;
+            }
+            if (guideRejected) {
+                finish(id, "GUIDE_REJECTED", (replied ? "违反伙伴实施指南，已回传 AK5=R 997；" : "违反伙伴实施指南，已拦截标记；") + guideRejectedSummary);
+                return;
             }
             finish(id, replied ? "ACK_SENT" : matched ? "ACK_MATCHED" : "ACK_SKIPPED", replied ? "997 sent with verified MDN; source=" + source : matched ? "Received 997 correlated to outbound group" : "997 is not acknowledged; automatic reply disabled or no matching outgoing group");
         } catch (Exception e) {

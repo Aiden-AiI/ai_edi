@@ -42,8 +42,27 @@ public class As2Controller {
         this.runtime = runtime;
     }
 
+    private AiEvidenceRepository aiEvidence;
+
+    @Autowired(required = false)
+    void attachEvidence(AiEvidenceRepository aiEvidence) {
+        this.aiEvidence = aiEvidence;
+    }
+
+    public record EventIndexStatusView(boolean available, boolean complete, String error, String querySource) {
+    }
+
     private <T> Response<T> ok(T data) {
         return new Response<>("0000", "成功", data);
+    }
+
+    @GetMapping("/api/admin/as2/index/status")
+    public Response<EventIndexStatusView> indexStatus() {
+        AiEvidenceRepository evidence = this.aiEvidence;
+        if (evidence == null) {
+            return ok(new EventIndexStatusView(false, false, "事件索引未挂载", "DB_INDEX_ONLY"));
+        }
+        return ok(new EventIndexStatusView(true, evidence.eventIndexComplete(), Objects.toString(evidence.eventIndexError(), ""), "DB_INDEX_ONLY"));
     }
 
     @GetMapping("/api/admin/as2/self")

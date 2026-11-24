@@ -31,6 +31,21 @@ public interface ITranslationService {
     X12Interchange wrapOutbound(PartnerEntity partner, EdiEnum.DocType docType,
                                 List<X12Segment> businessSegments);
 
+    /** 基于伙伴实施指南的流式校验（包含基础语法错误与指南约束）。 */
+    default List<X12ValidationError> validate(
+            InputStream x12,
+            com.yt.ai.domain.translation.model.valobj.PartnerGuideSpec guide) {
+        return validate(x12);
+    }
+
+    /** 流式生成带中文段/元素释义与指南违规定位的可读化 X12 文档（按 maxSegments 截断）。 */
+    default com.yt.ai.domain.translation.model.valobj.X12ReadableDocument renderReadable(
+            InputStream x12,
+            com.yt.ai.domain.translation.model.valobj.PartnerGuideSpec guide,
+            int maxSegments) {
+        throw new UnsupportedOperationException("Readable X12 renderer is not configured");
+    }
+
     record ParseResult(X12Interchange interchange, List<X12ValidationError> errors) {
         public boolean hasErrors() {
             return errors != null && !errors.isEmpty();

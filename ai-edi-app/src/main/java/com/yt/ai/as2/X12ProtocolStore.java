@@ -44,12 +44,25 @@ public class X12ProtocolStore {
         return configuration;
     }
 
+    private volatile PartnerGuideService partnerGuides;
+
+    @Autowired(required = false)
+    void attachPartnerGuides(PartnerGuideService partnerGuides) {
+        this.partnerGuides = partnerGuides;
+    }
+
     void inbound(String code, String source, byte[] payload) {
         var configuration = configuration(code);
-        if (!configuration.autoReply997() && !As2Runtime.classify(payload).docTypes().contains("997")) {
+        var docTypes = As2Runtime.classify(payload).docTypes();
+        boolean hasInboundGuide =
+                partnerGuides != null
+                        && docTypes.stream()
+                                .filter(dt -> !"997".equals(dt))
+                                .anyMatch(dt -> partnerGuides.findActiveGuide(code, dt, "INBOUND").isPresent());
+        if (!configuration.autoReply997() && !docTypes.contains("997") && !hasInboundGuide) {
             return;
         }
-        repository.registerInbound(source,code,configuration.autoReply997(),System.currentTimeMillis());
+        repository.registerInbound(source, code, configuration.autoReply997(), System.currentTimeMillis());
     }
 
     public void outgoingEnvelope(String code,String event,X12Interchange interchange) {

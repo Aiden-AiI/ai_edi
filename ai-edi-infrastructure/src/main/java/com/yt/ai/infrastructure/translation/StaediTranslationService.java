@@ -69,21 +69,46 @@ public class StaediTranslationService implements ITranslationService {
     @Override
     public List<X12ValidationError> validate(InputStream x12) { return read(x12,false).errors(); }
 
+    @Override
+    public List<X12ValidationError> validate(
+            InputStream x12,
+            com.yt.ai.domain.translation.model.valobj.PartnerGuideSpec guide) {
+        if (guide == null) {
+            return validate(x12);
+        }
+        return readStream(x12, false, guide, 0).errors();
+    }
+
+    @Override
+    public com.yt.ai.domain.translation.model.valobj.X12ReadableDocument renderReadable(
+            InputStream x12,
+            com.yt.ai.domain.translation.model.valobj.PartnerGuideSpec guide,
+            int maxSegments) {
+        int limit = maxSegments <= 0 ? 2000 : Math.min(maxSegments, 5000);
+        return readStream(x12, false, guide, limit).readableDocument(guide);
+    }
+
     private ParseResult read(InputStream x12,boolean retainModel) {
+        return readStream(x12, retainModel, null, 0).parseResult(retainModel);
+    }
+
+    private ParseState readStream(
+            InputStream x12,
+            boolean retainModel,
+            com.yt.ai.domain.translation.model.valobj.PartnerGuideSpec guide,
+            int readableLimit) {
         if (x12 == null) {
             throw new AppException(ResponseCode.ILLEGAL_PARAMETER.getCode(), "X12 输入流为空");
         }
         EDIInputFactory factory = EDIInputFactory.newFactory();
         EDIStreamReader reader = factory.createEDIStreamReader(x12);
-        ParseState state = new ParseState(retainModel);
+        ParseState state = new ParseState(retainModel, guide, readableLimit);
         try {
             while (reader.hasNext()) {
                 EDIStreamEvent event = reader.next();
                 switch (event) {
                     case START_INTERCHANGE -> onStartInterchange(reader, state);
-                    case START_SEGMENT -> {
-                        state.beginSegment(reader.getText());
-                    }
+                    case START_SEGMENT -> state.beginSegment(reader.getText());
                     case START_COMPOSITE -> state.beginComposite();
                     case ELEMENT_DATA -> state.addElementData(reader.getText());
                     case END_COMPOSITE -> state.endComposite();
@@ -98,7 +123,7 @@ public class StaediTranslationService implements ITranslationService {
             if (state.senderId == null) {
                 throw new AppException(ResponseCode.X12_PARSE_ERROR.getCode(), "未解析到 ISA 交换头");
             }
-            return new ParseResult(retainModel?state.toInterchange():null, List.copyOf(state.errors));
+            return state;
         } catch (AppException ex) {
             throw ex;
         } catch (EDIStreamException | IllegalStateException ex) {
@@ -456,7 +481,28 @@ public class StaediTranslationService implements ITranslationService {
 
     private static final class ParseState {
         private final boolean retainModel;
-        private ParseState(boolean retainModel) { this.retainModel=retainModel; }
+        private final boolean captureElements;
+        private final int readableLimit;
+        private final com.yt.ai.domain.translation.service.PartnerGuideEvaluator.Session guideSession;
+        private final boolean limitErrors;
+
+        private ParseState(boolean retainModel) {
+            this(retainModel, null, 0);
+        }
+
+        private ParseState(
+                boolean retainModel,
+                com.yt.ai.domain.translation.model.valobj.PartnerGuideSpec guide,
+                int readableLimit) {
+            this.retainModel = retainModel;
+            this.readableLimit = Math.max(0, readableLimit);
+            this.captureElements = retainModel || guide != null || this.readableLimit > 0;
+            this.guideSession = guide == null
+                    ? null
+                    : com.yt.ai.domain.translation.service.PartnerGuideEvaluator.newSession(guide);
+            this.limitErrors = !retainModel;
+        }
+
         private X12Delimiters delimiters = X12Delimiters.DEFAULT;
         private char componentSeparator = '>';
         private String senderQualifier = "";
@@ -471,17 +517,26 @@ public class StaediTranslationService implements ITranslationService {
         private String usageIndicator = DEFAULT_USAGE;
         private final List<X12FunctionalGroup> groups = new ArrayList<>();
         private final List<X12ValidationError> errors = new ArrayList<>();
+        private final List<com.yt.ai.domain.translation.model.valobj.X12ReadableDocument.ReadableSegment> readableSegments =
+                new ArrayList<>();
+        private final List<X12ValidationError> currentSegmentErrors = new ArrayList<>();
 
         private GroupDraft currentGroup;
         private TxDraft currentTx;
         private String currentTag;
+        private String currentDocType = "";
+        private String currentTxControl = "";
+        private String firstBusinessDocType = "";
+        private String firstAnyDocType = "";
         private final List<String> currentElements = new ArrayList<>();
         private List<String> compositeParts;
         private int segmentCount;
+        private boolean readableTruncated;
 
         private void beginSegment(String tag) {
             currentTag = tag;
             currentElements.clear();
+            currentSegmentErrors.clear();
             compositeParts = null;
             segmentCount++;
         }
@@ -491,7 +546,7 @@ public class StaediTranslationService implements ITranslationService {
         }
 
         private void addElementData(String text) {
-            if(!retainModel&&!"ISA".equals(currentTag)) return;
+            if (!captureElements && !"ISA".equals(currentTag)) return;
             if (compositeParts != null) {
                 compositeParts.add(text == null ? "" : text);
             } else {
@@ -500,6 +555,7 @@ public class StaediTranslationService implements ITranslationService {
         }
 
         private void endComposite() {
+            if (!captureElements && !"ISA".equals(currentTag)) return;
             if (compositeParts == null) {
                 currentElements.add("");
             } else {
@@ -509,11 +565,50 @@ public class StaediTranslationService implements ITranslationService {
         }
 
         private void endSegment() {
-            if(!retainModel&&!"ISA".equals(currentTag)) return;
+            if (!captureElements && !"ISA".equals(currentTag)) return;
             List<String> elements = List.copyOf(currentElements);
             X12Segment segment = new X12Segment(currentTag, elements);
+            if ("ISA".equals(currentTag)) {
+                applyIsa(segment);
+            }
+            if ("ST".equals(currentTag)) {
+                if (guideSession != null && !currentDocType.isEmpty()) {
+                    recordGuideErrors(guideSession.onEndTransaction(segmentCount));
+                }
+                String txDoc = segment.getElement(1).trim();
+                String txCtrl = segment.getElement(2).trim();
+                currentDocType = txDoc;
+                currentTxControl = txCtrl;
+                if (firstAnyDocType.isEmpty() && !txDoc.isEmpty()) {
+                    firstAnyDocType = txDoc;
+                }
+                if (firstBusinessDocType.isEmpty() && !txDoc.isEmpty() && !"997".equals(txDoc)) {
+                    firstBusinessDocType = txDoc;
+                }
+                if (guideSession != null) {
+                    guideSession.onStartTransaction(txDoc, txCtrl, segmentCount);
+                }
+            } else if ("SE".equals(currentTag)) {
+                if (guideSession != null) {
+                    recordGuideErrors(guideSession.onEndTransaction(segmentCount));
+                }
+            } else if (guideSession != null) {
+                recordGuideErrors(guideSession.onSegment(segmentCount, currentTag, elements));
+            }
+
+            if (readableLimit > 0) {
+                appendReadableSegment(elements);
+            }
+            if ("SE".equals(currentTag)) {
+                currentDocType = "";
+                currentTxControl = "";
+            }
+
+            if (!retainModel) {
+                return;
+            }
             switch (currentTag) {
-                case "ISA" -> applyIsa(segment);
+                case "ISA" -> { }
                 case "GS" -> {
                     flushTransaction();
                     flushGroup();
@@ -538,6 +633,87 @@ public class StaediTranslationService implements ITranslationService {
                     }
                 }
             }
+        }
+
+        private void recordGuideErrors(List<X12ValidationError> guideErrors) {
+            if (guideErrors == null || guideErrors.isEmpty()) {
+                return;
+            }
+            for (X12ValidationError err : guideErrors) {
+                if (!limitErrors || errors.size() < 500) {
+                    errors.add(err);
+                }
+                if (readableLimit > 0 && currentSegmentErrors.size() < 64) {
+                    currentSegmentErrors.add(err);
+                }
+            }
+        }
+
+        private void appendReadableSegment(List<String> elements) {
+            if (readableSegments.size() >= readableLimit) {
+                readableTruncated = true;
+                return;
+            }
+            int maxErrPos = 0;
+            for (X12ValidationError err : currentSegmentErrors) {
+                maxErrPos = Math.max(maxErrPos, parseElementPos(err.location()));
+            }
+            int totalElements = Math.max(elements.size(), maxErrPos);
+            var readableElements =
+                    new ArrayList<com.yt.ai.domain.translation.model.valobj.X12ReadableDocument.ReadableElement>(
+                            totalElements);
+            for (int pos = 1; pos <= totalElements; pos++) {
+                String rawVal = pos <= elements.size() ? nullToEmpty(elements.get(pos - 1)) : "";
+                String elemCode = com.yt.ai.domain.translation.service.X12DictionaryCatalog.elementCode(currentTag, pos);
+                String elemName = com.yt.ai.domain.translation.service.X12DictionaryCatalog.elementName(currentTag, pos);
+                String meaning = com.yt.ai.domain.translation.service.X12DictionaryCatalog.valueMeaning(currentTag, pos, rawVal);
+                String errMsg = "";
+                for (X12ValidationError err : currentSegmentErrors) {
+                    if (matchesElement(err, pos, elemCode)) {
+                        errMsg = err.message();
+                        break;
+                    }
+                }
+                readableElements.add(
+                        new com.yt.ai.domain.translation.model.valobj.X12ReadableDocument.ReadableElement(
+                                pos, elemCode, elemName, rawVal, meaning, !errMsg.isEmpty(), errMsg));
+            }
+            readableSegments.add(
+                    new com.yt.ai.domain.translation.model.valobj.X12ReadableDocument.ReadableSegment(
+                            segmentCount,
+                            currentDocType,
+                            currentTxControl,
+                            currentTag,
+                            com.yt.ai.domain.translation.service.X12DictionaryCatalog.segmentName(currentTag),
+                            readableElements,
+                            List.copyOf(currentSegmentErrors)));
+        }
+
+        private static int parseElementPos(String location) {
+            if (location == null || location.isBlank()) {
+                return 0;
+            }
+            String trimmed = location.trim();
+            if (trimmed.matches("[0-9]{1,2}")) {
+                return Integer.parseInt(trimmed);
+            }
+            var m = Pattern.compile("([0-9]{2})(?:-[0-9]{2})?$").matcher(trimmed);
+            if (m.find()) {
+                return Integer.parseInt(m.group(1));
+            }
+            return 0;
+        }
+
+        private static boolean matchesElement(X12ValidationError err, int pos, String elemCode) {
+            if (err == null || err.location() == null || err.location().isBlank()) {
+                return false;
+            }
+            String loc = err.location().trim();
+            if (String.valueOf(pos).equals(loc) || elemCode.equalsIgnoreCase(loc)) {
+                return true;
+            }
+            return loc.toUpperCase(java.util.Locale.ROOT)
+                    .startsWith(elemCode.toUpperCase(java.util.Locale.ROOT) + "-");
         }
 
         private void applyIsa(X12Segment isa) {
@@ -573,7 +749,13 @@ public class StaediTranslationService implements ITranslationService {
             if (message == null || message.isBlank()) {
                 message = code;
             }
-            errors.add(new X12ValidationError(position, tag == null ? "" : tag, elementRef(reader), code, message));
+            var err = new X12ValidationError(position, tag == null ? "" : tag, elementRef(reader), code, message);
+            if (!limitErrors || errors.size() < 500) {
+                errors.add(err);
+            }
+            if (readableLimit > 0 && currentSegmentErrors.size() < 64) {
+                currentSegmentErrors.add(err);
+            }
         }
 
         private static String elementRef(EDIStreamReader reader) {
@@ -616,8 +798,51 @@ public class StaediTranslationService implements ITranslationService {
         }
 
         private void flushOpen() {
+            if (guideSession != null && !currentDocType.isEmpty()) {
+                recordGuideErrors(guideSession.onEndTransaction(segmentCount));
+                currentDocType = "";
+                currentTxControl = "";
+            }
             flushTransaction();
             flushGroup();
+        }
+
+        private ParseResult parseResult(boolean retain) {
+            return new ParseResult(retain ? toInterchange() : null, List.copyOf(errors));
+        }
+
+        private List<X12ValidationError> errors() {
+            return List.copyOf(errors);
+        }
+
+        private com.yt.ai.domain.translation.model.valobj.X12ReadableDocument readableDocument(
+                com.yt.ai.domain.translation.model.valobj.PartnerGuideSpec guide) {
+            String detectedDoc = !firstBusinessDocType.isEmpty() ? firstBusinessDocType : firstAnyDocType;
+            boolean applied = guide != null;
+            String summary = guide == null
+                    ? "未配置伙伴实施指南（仅执行 X12 基础语法解析与字典渲染）"
+                    : "已应用实施指南 "
+                            + guide.partnerCode()
+                            + "/"
+                            + guide.docType()
+                            + " ("
+                            + guide.direction()
+                            + ") v"
+                            + guide.version()
+                            + " · 违规动作: "
+                            + guide.onViolation();
+            return new com.yt.ai.domain.translation.model.valobj.X12ReadableDocument(
+                    detectedDoc,
+                    controlNumber,
+                    senderId,
+                    receiverId,
+                    segmentCount,
+                    readableSegments.size(),
+                    readableTruncated,
+                    applied,
+                    summary,
+                    readableSegments,
+                    errors);
         }
 
         private X12Interchange toInterchange() {

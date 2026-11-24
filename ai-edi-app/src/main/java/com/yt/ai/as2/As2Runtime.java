@@ -661,6 +661,13 @@ public class As2Runtime {
         if (value == null || !code.equals(value.partnerCode())) throw new NoSuchElementException("通信记录不存在");
         return value;
     }
+
+    public Event eventById(String id) throws Exception {
+        if (id == null || !id.matches("[a-zA-Z0-9-]{1,64}")) throw new IllegalArgumentException("通信ID无效");
+        var value = store.read("events/" + id + ".json", Event.class);
+        if (value == null) throw new NoSuchElementException("通信记录不存在");
+        return value;
+    }
     public synchronized List<Event> events(String code) throws Exception {
         if (aiEvidence != null)
             return eventsPage(code, null, null, null, null, 1, 100).items().stream().map(EventView::event).toList();
