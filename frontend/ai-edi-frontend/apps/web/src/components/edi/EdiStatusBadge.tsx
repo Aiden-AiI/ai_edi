@@ -1,8 +1,17 @@
 import { Badge } from "@workspace/ui/components/badge"
 import type { Tone } from "@/types/edi"
+
 const states: Record<string, [string, Tone]> = {
   FAILED: ["失败", "danger"],
   REJECTED: ["拒收", "danger"],
+  BLOCKED: ["闸门拦截", "danger"],
+  GUIDE_REJECTED: ["指南拒收", "danger"],
+  ACK_REJECTED: ["997 拒收", "danger"],
+  ACK_ACCEPTED_WITH_ERRORS: ["997 带错接受", "warn"],
+  OPEN: ["待处理", "danger"],
+  IN_PROGRESS: ["处理中", "warn"],
+  RESOLVED: ["已解决", "ok"],
+  IGNORED: ["已忽略", "neutral"],
   HELD: ["检查未通过", "warn"],
   PARSING: ["解析中", "info"],
   SENDING: ["发送中", "info"],
@@ -45,9 +54,11 @@ const states: Record<string, [string, Tone]> = {
   ENABLED: ["已启用", "ok"],
   DISABLED: ["已停用", "neutral"],
 }
+
 export function ediStatusLabel(status: string) {
   return states[status]?.[0] || status
 }
+
 export function EdiStatusBadge({
   status,
   text,
@@ -61,21 +72,12 @@ export function EdiStatusBadge({
   const t = tone || color
   return (
     <Badge variant="outline" className={`status status-${t}`}>
-      <span aria-hidden="true">
-        {t === "ok"
-          ? "✓"
-          : t === "danger"
-            ? "×"
-            : t === "warn"
-              ? "!"
-              : t === "info"
-                ? "◌"
-                : "·"}
-      </span>
+      <span className="status-dot" aria-hidden="true" />
       {text || label}
     </Badge>
   )
 }
+
 export function TransactionTypeBadge({ code }: { code: string }) {
   return (
     <Badge
@@ -100,6 +102,9 @@ export function TransactionTypeBadge({ code }: { code: string }) {
     </Badge>
   )
 }
+
 export function DistributorBadge({ code }: { code: string }) {
-  return <span className="font-mono text-xs text-muted-foreground">{code}</span>
+  return (
+    <span className="font-mono text-xs text-muted-foreground">{code}</span>
+  )
 }

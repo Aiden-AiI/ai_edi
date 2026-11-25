@@ -5,23 +5,21 @@ import { LogConnectorPanel } from "../AI/LogConnectorPanel"
 import { IncidentInsights } from "../Monitoring/IncidentInsights"
 import { AiGatewayPanel } from "./AiGatewayPanel"
 import { ModelProvidersPanel } from "./ModelProvidersPanel"
+import { PageHeader } from "@/components/layout/PageHeader"
 export function AiSettingsPage({ tab = "" }: { tab?: string }) {
   const section = currentTab("ai-settings", tab)
   const label = subNavigation["ai-settings"]!.find(([id]) => id === section)![1]
   return (
     <div className="ai-settings-workspace space-y-5">
-      <header
-        className={section === "model" ? "model-page-heading" : undefined}
-      >
-        <h1 className="text-xl font-semibold">
-          {section === "model" ? "模型" : "AI 配置"}
-        </h1>
-        <p className="mt-1 text-sm text-muted-foreground">
-          {section === "model"
-            ? "配置模型供应商、可用模型以及各类 AI 任务使用的模型。"
-            : label}
-        </p>
-      </header>
+      <PageHeader
+        eyebrow={`AI CONFIGURATION · ${label}`}
+        title={section === "model" ? "模型" : "AI 配置"}
+        description={
+          section === "model"
+            ? "配置 AI 治理网关、模型供应商、可用模型以及各类 AI 任务使用的模型。"
+            : label
+        }
+      />
       {section === "model" && (
         <div className="model-workspace space-y-5">
           <AiGatewayPanel />

@@ -19,6 +19,7 @@ import { DataTable } from "@/components/common/DataTable"
 import { PartnerForm } from "./PartnerForm"
 import { PartnerConfigurationTabs } from "./PartnerConfiguration"
 import { As2Panel } from "./As2Panel"
+import { PageHeader } from "@/components/layout/PageHeader"
 const initial: Partner = {
   partnerCode: "",
   partnerName: "",
@@ -147,10 +148,15 @@ export function PartnersPage({ partner }: { partner: string }) {
   ]
   return (
     <div className="partner-workspace space-y-4">
+      <PageHeader
+        eyebrow="PARTNER NETWORK · AS2 & X12"
+        title="交易伙伴"
+        description="统一管理交易伙伴档案、AS2 加密签名证书、X12 信封参数及伙伴级实施指南规则。"
+      />
       <Feedback error={list.error} notice={notice} />
       <section className="surface">
         <div className="section-head">
-          <h2>交易伙伴</h2>
+          <h2>伙伴目录（{filtered.length}）</h2>
         </div>
         <div className="filter-bar partner-filter-bar">
           <Field label="查找伙伴">

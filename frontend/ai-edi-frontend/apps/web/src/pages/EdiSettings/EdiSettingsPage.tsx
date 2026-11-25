@@ -1,4 +1,5 @@
 import { currentTab, subNavigation } from "@/components/layout/navigation"
+import { PageHeader } from "@/components/layout/PageHeader"
 import { ArchiveSettings } from "./ArchiveSettings"
 import { useState, type ReactNode } from "react"
 import { Button } from "@workspace/ui/components/button"
@@ -118,14 +119,16 @@ export function EdiSettingsPage({ tab = "" }: { tab?: string }) {
   const section = currentTab("edi-settings", tab)
   const remote = useRemote("edi-settings", ediSettingsApi.get)
   const [dismissedError, setDismissedError] = useState("")
+  const sectionLabel =
+    subNavigation["edi-settings"]!.find(([id]) => id === section)?.[1] ||
+    "目录与并发"
   return (
-    <div className="space-y-5 p-4 md:p-6">
-      <header>
-        <h1 className="text-xl font-semibold">EDI 设置</h1>
-        <p className="mt-1 text-sm text-muted-foreground">
-          {subNavigation["edi-settings"]!.find(([id]) => id === section)![1]}
-        </p>
-      </header>
+    <div className="space-y-4">
+      <PageHeader
+        eyebrow={`EDI RUNTIME · ${section.toUpperCase()}`}
+        title="EDI 设置"
+        description={sectionLabel}
+      />
       {remote.error && remote.error !== dismissedError && (
         <SettingsDialog
           title="加载失败"

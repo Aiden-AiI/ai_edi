@@ -14,6 +14,7 @@ import { partnersApi } from "@/services/edi"
 import { workbenchApi, type AiScope, type LogResult } from "@/services/ai"
 import { LogEvidence } from "./LogConnectorPanel"
 import { AnalysisReport } from "./AnalysisReport"
+import { PageHeader } from "@/components/layout/PageHeader"
 export function AiAnalysisPage({ partner }: { partner: string }) {
   const [range, setRange] = useState(24),
     [order, setOrder] = useState(""),
@@ -61,31 +62,35 @@ export function AiAnalysisPage({ partner }: { partner: string }) {
   const data = remote.data
   return (
     <div className="ai-analysis-workspace">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-lg font-semibold">AI 分析</h2>
-        <div className="flex gap-2">
-          <Button
-            variant="outline"
-            onClick={() => {
-              setClock(Date.now())
-              remote.refresh()
-            }}
-          >
-            刷新
-          </Button>
-          <Button
-            disabled={action.busy || !data}
-            onClick={() =>
-              void action.run(async () => {
-                const run = await workbenchApi.analyze(data?.scope || scope)
-                setAnalysisId(run.id)
-              }, "分析任务已创建")
-            }
-          >
-            分析当前范围
-          </Button>
-        </div>
-      </div>
+      <PageHeader
+        eyebrow="AI INTELLIGENCE · ACTIVITY EVIDENCE"
+        title="AI 分析"
+        description="按伙伴与时间窗聚合真实收发证据，支持 AI 总结及无模型时的确定性规则聚合摘要。"
+        actions={
+          <div className="flex gap-2">
+            <Button
+              variant="outline"
+              onClick={() => {
+                setClock(Date.now())
+                remote.refresh()
+              }}
+            >
+              刷新
+            </Button>
+            <Button
+              disabled={action.busy || !data}
+              onClick={() =>
+                void action.run(async () => {
+                  const run = await workbenchApi.analyze(data?.scope || scope)
+                  setAnalysisId(run.id)
+                }, "分析任务已创建")
+              }
+            >
+              分析当前范围
+            </Button>
+          </div>
+        }
+      />
       <div className="order-filters">
         <Choice
           label="交易伙伴"

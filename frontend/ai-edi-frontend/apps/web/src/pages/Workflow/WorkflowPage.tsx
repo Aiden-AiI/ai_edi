@@ -8,6 +8,7 @@ import { workflowsApi, workflowDesignApi } from "@/services/workflows"
 import type { WorkflowDefinition } from "@/services/workflows"
 import { WorkflowEditor } from "./WorkflowEditor"
 import { GenericWorkflowDesigner } from "./GenericWorkflowDesigner"
+import { PageHeader } from "@/components/layout/PageHeader"
 
 function Workspace({
   partner,
@@ -71,7 +72,13 @@ export function WorkflowPage({
     (entry) => entry.code === initialWorkflow
   )
   return (
-    <section className="surface space-y-4">
+    <div className="space-y-4">
+      <PageHeader
+        eyebrow="ORCHESTRATION · VISUAL WORKFLOWS"
+        title="工作流"
+        description="按交易伙伴可视化编排 850 / 855 / 856 / 846 协议端口与字段映射节点，并安全发布配置。"
+      />
+      <section className="surface space-y-4">
       <div className="toolbar">
         <Choice
           label="绑定交易伙伴"
@@ -170,6 +177,7 @@ export function WorkflowPage({
           onDirtyChange={setDirty}
         />
       )}
-    </section>
+      </section>
+    </div>
   )
 }

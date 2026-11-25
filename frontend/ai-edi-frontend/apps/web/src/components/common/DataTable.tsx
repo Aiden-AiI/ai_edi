@@ -190,7 +190,23 @@ export function DataTable<T>({
                     colSpan={table.getVisibleLeafColumns().length}
                     className="empty"
                   >
-                    暂无符合条件的记录
+                    <div className="cp-empty-state">
+                      <svg
+                        width="22"
+                        height="22"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.5"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <rect x="3" y="4" width="18" height="16" rx="2" />
+                        <path d="M3 10h18M9 15h6" />
+                      </svg>
+                      <strong>暂无符合条件的记录</strong>
+                    </div>
                   </TableCell>
                 </TableRow>
               )}

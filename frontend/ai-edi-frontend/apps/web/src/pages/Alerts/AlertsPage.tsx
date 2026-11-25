@@ -9,6 +9,7 @@ import {
   formatTime,
 } from "@/components/common/Controls"
 import { DataTable } from "@/components/common/DataTable"
+import { PageHeader } from "@/components/layout/PageHeader"
 import { useAction, useRemote } from "@/hooks/useRemote"
 import {
   opsApi,
@@ -314,37 +315,35 @@ export function AlertsPage() {
     scanAction.error
 
   return (
-    <div className="space-y-6">
-      <div className="workspace-heading flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <span className="eyebrow">OPS ALERTS · DINGTALK & CERT EXPIRY</span>
-          <h1>告警与证书</h1>
-          <p className="workspace-description">
-            配置钉钉群机器人加密通道与 10 分钟防轰炸合并规则，监控本方及全部交易伙伴 AS2 证书 30/7/1 天到期态势。
-          </p>
-        </div>
-        <div className="heading-actions flex items-center gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => {
-              certs.refresh()
-              channels.refresh()
-              rules.refresh()
-              deliveries.refresh()
-            }}
-          >
-            刷新
-          </Button>
-          <Button
-            type="button"
-            disabled={scanAction.busy}
-            onClick={runCertScan}
-          >
-            {scanAction.busy ? "扫描中..." : "立即扫描并触发预警"}
-          </Button>
-        </div>
-      </div>
+    <div className="space-y-5">
+      <PageHeader
+        eyebrow="OPS ALERTS · DINGTALK & CERT EXPIRY"
+        title="告警与证书"
+        description="配置钉钉群机器人加密通道与 10 分钟防轰炸合并规则，监控本方及全部交易伙伴 AS2 证书 30/7/1 天到期态势。"
+        actions={
+          <>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                certs.refresh()
+                channels.refresh()
+                rules.refresh()
+                deliveries.refresh()
+              }}
+            >
+              刷新
+            </Button>
+            <Button
+              type="button"
+              disabled={scanAction.busy}
+              onClick={runCertScan}
+            >
+              {scanAction.busy ? "扫描中..." : "立即扫描并触发预警"}
+            </Button>
+          </>
+        }
+      />
 
       <Feedback error={activeError} notice={notice} />
 

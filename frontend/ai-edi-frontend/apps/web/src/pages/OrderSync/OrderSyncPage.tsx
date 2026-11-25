@@ -39,6 +39,7 @@ import {
   DistributorBadge,
 } from "@/components/edi/EdiStatusBadge"
 import { ProcessingTimeline } from "@/components/edi/ProcessingTimeline"
+import { PageHeader } from "@/components/layout/PageHeader"
 import { useRemote, useAction } from "@/hooks/useRemote"
 import { goPartner } from "@/hooks/useRoute"
 import { partnersApi, ordersApi, as2Api } from "@/services/edi"
@@ -356,7 +357,13 @@ export function OrderSyncPage({
     },
   ]
   return (
-    <section className="surface order-sync-page" aria-label="订单同步">
+    <div className="space-y-4">
+      <PageHeader
+        eyebrow="X12 850 · PURCHASE ORDERS"
+        title="订单同步"
+        description="查看入站 850 采购订单转换与内部接口推送队列、报文执行轨迹与单据级手工核对。"
+      />
+      <section className="surface order-sync-page" aria-label="订单同步">
       <Feedback
         error={
           action.error ||
@@ -603,7 +610,8 @@ export function OrderSyncPage({
           </div>
         </DialogContent>
       </Dialog>
-    </section>
+      </section>
+    </div>
   )
 }
 function ChoosePartner() {

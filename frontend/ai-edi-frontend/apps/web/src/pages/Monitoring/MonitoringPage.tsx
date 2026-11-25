@@ -1,10 +1,16 @@
 import { IncidentInsights } from "./IncidentInsights"
-import { lazy, memo, Suspense, useMemo, useState } from "react"
+import { lazy, memo, Suspense, useEffect, useMemo, useState } from "react"
 import type { ColumnDef } from "@tanstack/react-table"
 import { Button } from "@workspace/ui/components/button"
 import { useRemote } from "@/hooks/useRemote"
+import { useAiHealth } from "@/hooks/usePrincipal"
 import { monitoringApi } from "@/services/monitoring"
 import { ordersApi } from "@/services/edi"
+import {
+  opsApi,
+  type CertificateScanResult,
+} from "@/services/ops"
+import { PageHeader } from "@/components/layout/PageHeader"
 import { Feedback, Loading, formatTime } from "@/components/common/Controls"
 import { DataTable } from "@/components/common/DataTable"
 import { EdiStatusBadge } from "@/components/edi/EdiStatusBadge"
@@ -48,6 +54,7 @@ export function MonitoringPage({ dashboard = false }: { dashboard?: boolean }) {
     ordersApi.jobs(new URLSearchParams({ page: "1", size: "10" }))
   )
   const [updated, setUpdated] = useState("")
+  const [refreshTick, setRefreshTick] = useState(0)
   const m: RuntimeMetrics = metrics.error ? {} : (metrics.data ?? {})
   const entries = jobStates.map(([status, label]) => ({
     label,
@@ -56,6 +63,7 @@ export function MonitoringPage({ dashboard = false }: { dashboard?: boolean }) {
   const refresh = () => {
     metrics.refresh()
     jobs.refresh()
+    setRefreshTick((t) => t + 1)
     setUpdated(new Date().toLocaleTimeString())
   }
   const columns: ColumnDef<OrderJob>[] = useMemo(() => [
@@ -103,20 +111,17 @@ export function MonitoringPage({ dashboard = false }: { dashboard?: boolean }) {
         error={metrics.error || jobs.error}
         updated={updated}
         refresh={refresh}
+        refreshTick={refreshTick}
         columns={columns}
       />
     )
   return (
     <div className="monitoring-workspace space-y-5">
-      <section className="surface">
-        <div className="section-head">
-          <div>
-            <h2>{dashboard ? "运营快照" : "运行指标与队列"}</h2>
-            <p className="muted">
-              当前数据库总量与进程快照 · 手动刷新
-              {updated && " · 最近请求 " + updated}
-            </p>
-          </div>
+      <PageHeader
+        eyebrow="RUNTIME TELEMETRY"
+        title="运行指标与队列"
+        description={`当前数据库总量与进程快照 · 手动刷新${updated ? " · 最近请求 " + updated : ""}`}
+        actions={
           <Button
             variant="outline"
             onClick={refresh}
@@ -124,9 +129,9 @@ export function MonitoringPage({ dashboard = false }: { dashboard?: boolean }) {
           >
             刷新数据
           </Button>
-        </div>
-        <Feedback error={metrics.error || jobs.error} />
-      </section>
+        }
+      />
+      <Feedback error={metrics.error || jobs.error} />
       {metrics.loading || jobs.loading ? (
         <Loading />
       ) : (
@@ -264,6 +269,7 @@ const OperationsOverview = memo(function OperationsOverview({
   error,
   updated,
   refresh,
+  refreshTick,
   columns,
 }: {
   metrics: RuntimeMetrics
@@ -274,8 +280,42 @@ const OperationsOverview = memo(function OperationsOverview({
   error?: string
   updated: string
   refresh: () => void
+  refreshTick: number
   columns: ColumnDef<OrderJob>[]
 }) {
+  const aiHealth = useAiHealth()
+  const [openExceptions, setOpenExceptions] = useState<number | null>(null)
+  const [certReport, setCertReport] = useState<CertificateScanResult | null>(
+    null
+  )
+
+  useEffect(() => {
+    let alive = true
+    opsApi
+      .exceptions({ status: "OPEN", page: 1, size: 1 })
+      .then((res) => {
+        if (alive && res && typeof res.total === "number") {
+          setOpenExceptions(res.total)
+        }
+      })
+      .catch(() => {
+        // 局部测试或无权限时静默跳过
+      })
+    opsApi
+      .certificateExpiry()
+      .then((res) => {
+        if (alive && res && typeof res.totalCertificates === "number") {
+          setCertReport(res)
+        }
+      })
+      .catch(() => {
+        // 非 SYSTEM_ADMIN 或未开启时静默跳过
+      })
+    return () => {
+      alive = false
+    }
+  }, [refreshTick])
+
   const attention = counts
     ? (counts.ERROR ?? 0) + (counts.UNCONFIRMED ?? 0)
     : undefined
@@ -304,26 +344,58 @@ const OperationsOverview = memo(function OperationsOverview({
     label,
     count: counts?.[status] ?? 0,
   }))
+
+  const certUrgent = certReport
+    ? certReport.expiredCount + certReport.within1dCount + certReport.within7dCount
+    : 0
+  const certWarning30d = certReport ? certReport.within30dCount : 0
+  const aiStateLabel = !aiHealth
+    ? "检测中"
+    : aiHealth.state === "AI_ON"
+      ? "AI 在线"
+      : aiHealth.state === "AI_OFF"
+        ? "规则模式"
+        : aiHealth.state === "HALF_OPEN"
+          ? "恢复探测"
+          : "已降级"
+  const aiTone = !aiHealth
+    ? "neutral"
+    : aiHealth.state === "AI_ON"
+      ? "ok"
+      : aiHealth.state === "AI_OFF"
+        ? "neutral"
+        : "warn"
+
   return (
     <div className="operations-overview">
-      <header className="workspace-heading">
-        <div>
-          <span className="eyebrow">EDI OPERATIONS</span>
-          <h1>运行概览</h1>
-          <p className="workspace-description">集中查看订单同步、通信处理与异常分析，快速定位需要关注的业务任务。</p>
-        </div>
-        <div className="heading-actions">
-          <span className="muted">
-            {updated ? "最近请求 " + updated : "当前快照"}
-          </span>
-          <Button className="refresh-button" disabled={loading} onClick={refresh}>
-            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
-              <path d="M16 6V2m0 4h-4M4 14v4m0-4h4M15.5 6A6.5 6.5 0 0 0 4 5m.5 9A6.5 6.5 0 0 0 16 15" />
-            </svg>
-            {loading ? "正在刷新" : "刷新数据"}
-          </Button>
-        </div>
-      </header>
+      <PageHeader
+        eyebrow="EDI CONTROL PLANE"
+        title="运行概览"
+        description="集中监控订单同步、AS2 通信、异常中心、证书到期防线与 AI 治理状态。"
+        actions={
+          <>
+            <span className="muted text-xs">
+              {updated ? "最近请求 " + updated : "当前快照"}
+            </span>
+            <Button
+              className="refresh-button"
+              disabled={loading}
+              onClick={refresh}
+            >
+              <svg
+                viewBox="0 0 20 20"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                aria-hidden="true"
+              >
+                <path d="M16 6V2m0 4h-4M4 14v4m0-4h4M15.5 6A6.5 6.5 0 0 0 4 5m.5 9A6.5 6.5 0 0 0 16 15" />
+              </svg>
+              {loading ? "正在刷新" : "刷新数据"}
+            </Button>
+          </>
+        }
+      />
       <Feedback error={error} />
       <div className="overview-grid">
         <div className="overview-primary">
@@ -349,6 +421,130 @@ const OperationsOverview = memo(function OperationsOverview({
               </section>
             ))}
           </div>
+
+          <section
+            className="ops-guardrails-strip"
+            aria-label="运维防线与治理态势"
+          >
+            <a
+              href="#/exceptions"
+              className={
+                "guardrail-card" +
+                (openExceptions && openExceptions > 0 ? " tone-danger" : "")
+              }
+            >
+              <div className="guardrail-head">
+                <span className="guardrail-title">统一异常中心</span>
+                <EdiStatusBadge
+                  status={
+                    openExceptions === null
+                      ? "PENDING"
+                      : openExceptions > 0
+                        ? "OPEN"
+                        : "OK"
+                  }
+                  text={
+                    openExceptions === null
+                      ? "待载入"
+                      : openExceptions > 0
+                        ? "需处置"
+                        : "零堆积"
+                  }
+                />
+              </div>
+              <div className="guardrail-metric-row">
+                <span className="guardrail-value">
+                  {openExceptions === null
+                    ? "—"
+                    : `${openExceptions.toLocaleString("zh-CN")} 笔`}
+                </span>
+              </div>
+              <div className="guardrail-foot">
+                <span>确定性处置手册 · 安全幂等重放</span>
+                <span className="guardrail-link-hint">处理 →</span>
+              </div>
+            </a>
+
+            <a
+              href="#/alerts"
+              className={
+                "guardrail-card" +
+                (certReport && certReport.expiredCount > 0
+                  ? " tone-danger"
+                  : certUrgent > 0
+                    ? " tone-warn"
+                    : "")
+              }
+            >
+              <div className="guardrail-head">
+                <span className="guardrail-title">AS2 证书防线</span>
+                <EdiStatusBadge
+                  tone={
+                    !certReport
+                      ? "neutral"
+                      : certReport.expiredCount > 0
+                        ? "danger"
+                        : certUrgent > 0 || certWarning30d > 0
+                          ? "warn"
+                          : "ok"
+                  }
+                  text={
+                    !certReport
+                      ? "管理员可见"
+                      : certReport.expiredCount > 0
+                        ? `${certReport.expiredCount} 张过期`
+                        : certUrgent > 0
+                          ? `${certUrgent} 张临期`
+                          : certWarning30d > 0
+                            ? `${certWarning30d} 张近30天`
+                            : "全部有效"
+                  }
+                />
+              </div>
+              <div className="guardrail-metric-row">
+                <span className="guardrail-value">
+                  {certReport
+                    ? `${certReport.totalCertificates} 张证书`
+                    : "—"}
+                </span>
+              </div>
+              <div className="guardrail-foot">
+                <span>
+                  {certReport
+                    ? `30天内预警 ${certWarning30d} 张`
+                    : "每日自动巡检 + 钉钉防轰炸"}
+                </span>
+                <span className="guardrail-link-hint">巡检 →</span>
+              </div>
+            </a>
+
+            <a
+              href="#/ai-settings"
+              className={
+                "guardrail-card" + (aiTone === "warn" ? " tone-warn" : "")
+              }
+            >
+              <div className="guardrail-head">
+                <span className="guardrail-title">AI 治理网关</span>
+                <EdiStatusBadge tone={aiTone} text={aiStateLabel} />
+              </div>
+              <div className="guardrail-metric-row">
+                <span className="guardrail-value">
+                  {aiHealth
+                    ? `${aiHealth.dailyTokensUsed.toLocaleString("zh-CN")} tok`
+                    : "—"}
+                </span>
+              </div>
+              <div className="guardrail-foot">
+                <span>
+                  {aiHealth
+                    ? `日配额 ${aiHealth.dailyTokenBudget.toLocaleString("zh-CN")}`
+                    : "AI 可选增强 · 断网不阻断 EDI"}
+                </span>
+                <span className="guardrail-link-hint">网关 →</span>
+              </div>
+            </a>
+          </section>
           <div className="overview-charts">
             <section className="surface">
               <div className="panel-heading">

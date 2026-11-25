@@ -1,4 +1,5 @@
 import { Choice, Feedback } from "@/components/common/Controls"
+import { PageHeader } from "@/components/layout/PageHeader"
 import { useRemote } from "@/hooks/useRemote"
 import { partnersApi } from "@/services/edi"
 import { Order856Panel } from "@/pages/Partners/Order856Panel"
@@ -6,13 +7,14 @@ import { Order856Panel } from "@/pages/Partners/Order856Panel"
 export function ShipmentsPage({ partner }: { partner: string }) {
   const partners = useRemote("shipment-partners", partnersApi.list)
   return (
-    <section className="surface" aria-label="发货记录">
-      <div className="section-head">
-        <div>
-          <h2>发货记录</h2>
-        </div>
-      </div>
-      <Feedback error={partners.error} />
+    <div className="space-y-4">
+      <PageHeader
+        eyebrow="X12 856 · ADVANCE SHIP NOTICE"
+        title="发货记录"
+        description="查看 856 预先发货通知（ASN）生成批次、箱唛包裹结构及伙伴 MDN / 997 签收状态。"
+      />
+      <section className="surface" aria-label="发货记录">
+        <Feedback error={partners.error} />
       <Order856Panel
         key={partner}
         code={partner}
@@ -40,6 +42,7 @@ export function ShipmentsPage({ partner }: { partner: string }) {
           />
         }
       />
-    </section>
+      </section>
+    </div>
   )
 }

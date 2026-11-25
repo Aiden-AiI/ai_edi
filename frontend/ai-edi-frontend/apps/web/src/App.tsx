@@ -1,9 +1,11 @@
 import { SaveFeedbackToast } from "@/components/common/SaveFeedbackToast"
+import { ThemeProvider } from "@/components/theme-provider"
 import { Suspense, lazy } from "react"
 import { useRoute } from "@/hooks/useRoute"
 import { useAdminGate } from "@/hooks/useAdminGate"
 import { Loading } from "@/components/common/Controls"
 import { LoginPage } from "@/pages/Login/LoginPage"
+import { logout } from "@/services/adminAuth"
 import { pageModules } from "@/services/pageModules"
 import { AppShell } from "@/components/layout/AppShell"
 const PartnersPage = lazy(pageModules["partners"])
@@ -26,10 +28,32 @@ export function App() {
   const gate = useAdminGate()
   const path = route.path === "orders" ? "order-sync" : route.path
   if (gate.state.status === "checking")
-    return <div className="route-loading"><Loading /></div>
-  if (gate.state.status === "login") return <LoginPage onSuccess={gate.signedIn} />
+    return (
+      <ThemeProvider defaultTheme="light" storageKey="edi-ui-theme">
+        <div className="route-loading">
+          <Loading />
+        </div>
+      </ThemeProvider>
+    )
+  if (gate.state.status === "login")
+    return (
+      <ThemeProvider defaultTheme="light" storageKey="edi-ui-theme">
+        <LoginPage onSuccess={gate.signedIn} />
+      </ThemeProvider>
+    )
+  const session = gate.state.session
+  const handleLogout = async () => {
+    await logout()
+    gate.requireLogin()
+  }
   return (
-    <AppShell path={path} tab={route.tab}>
+    <ThemeProvider defaultTheme="light" storageKey="edi-ui-theme">
+      <AppShell
+        path={path}
+        tab={route.tab}
+        session={session}
+        onLogout={session ? handleLogout : undefined}
+      >
       <SaveFeedbackToast />
       <Suspense fallback={<div className="route-loading"><Loading /></div>}>
         {path === "ai-analysis" ? (
@@ -100,5 +124,6 @@ export function App() {
         )}
       </Suspense>
     </AppShell>
+    </ThemeProvider>
   )
 }

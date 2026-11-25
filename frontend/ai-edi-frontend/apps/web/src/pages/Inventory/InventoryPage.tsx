@@ -17,6 +17,7 @@ import { inventoryApi, type InventoryJob } from "@/services/inventory846"
 import { FunctionalAckLabel } from "@/components/edi/FunctionalAck"
 import { As2TracePanel } from "@/components/edi/As2TracePanel"
 import { RawMessageDialog } from "@/components/edi/RawMessageDialog"
+import { PageHeader } from "@/components/layout/PageHeader"
 const labels: Record<string, string> = {
   RECEIVED: "↓ 已接收",
   PROCESSING: "◷ 转换中",
@@ -124,12 +125,13 @@ export function InventoryPage({ partner }: { partner: string }) {
     },
   ]
   return (
-    <section className="surface space-y-4" aria-label="库存同步">
-      <div className="section-head">
-        <div>
-          <h2>库存同步</h2>
-        </div>
-      </div>
+    <div className="space-y-4">
+      <PageHeader
+        eyebrow="X12 846 · INVENTORY & QUALITY GATE"
+        title="库存同步"
+        description="流式转换 CSV 至 X12 846 报文，执行大盘质量闸门拦截、基线差异核对与人工审批放行。"
+      />
+      <section className="surface space-y-4" aria-label="库存同步">
       <Feedback
         error={partners.error || records.error || action.error}
         notice={action.notice}
@@ -355,7 +357,8 @@ export function InventoryPage({ partner }: { partner: string }) {
           </DialogContent>
         </Dialog>
       )}
-    </section>
+      </section>
+    </div>
   )
 }
 

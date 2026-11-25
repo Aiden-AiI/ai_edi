@@ -9,6 +9,7 @@ import {
   formatTime,
 } from "@/components/common/Controls"
 import { DataTable } from "@/components/common/DataTable"
+import { PageHeader } from "@/components/layout/PageHeader"
 import { useAction, useRemote } from "@/hooks/useRemote"
 import { useRoute } from "@/hooks/useRoute"
 import {
@@ -367,7 +368,7 @@ export function ExceptionsPage({
         const sev = String(getValue() || "ERROR")
         return (
           <span
-            className={`inline-block rounded border px-1.5 py-0.5 text-[11px] font-semibold ${
+            className={`inline-block whitespace-nowrap rounded border px-1.5 py-0.5 text-[11px] font-semibold ${
               SEVERITY_STYLES[sev] || SEVERITY_STYLES.ERROR
             }`}
           >
@@ -383,7 +384,7 @@ export function ExceptionsPage({
         const st = String(getValue() || "OPEN")
         return (
           <span
-            className={`inline-block rounded border px-1.5 py-0.5 text-[11px] font-medium ${
+            className={`inline-block whitespace-nowrap rounded border px-1.5 py-0.5 text-[11px] font-medium ${
               STATUS_STYLES[st] || STATUS_STYLES.OPEN
             }`}
           >
@@ -455,18 +456,12 @@ export function ExceptionsPage({
   const activeError = list.error || detail.error
 
   return (
-    <div className="space-y-6">
-      <div className="workspace-heading flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <span className="eyebrow">
-            UNIFIED EXCEPTION HUB · DETERMINISTIC PLAYBOOKS
-          </span>
-          <h1>统一异常中心</h1>
-          <p className="workspace-description">
-            自动聚拢 AS2 / X12 / 997 / MAP / 850 / 846 / 855 / 856 异常，提供不依赖 AI 的确定性错误码排查手册与幂等安全重放。
-          </p>
-        </div>
-        <div className="heading-actions flex items-center gap-2">
+    <div className="space-y-5">
+      <PageHeader
+        eyebrow="UNIFIED EXCEPTION HUB · DETERMINISTIC PLAYBOOKS"
+        title="统一异常中心"
+        description="自动聚拢 AS2 / X12 / 997 / MAP / 850 / 846 / 855 / 856 异常，提供不依赖 AI 的确定性错误码排查手册与幂等安全重放。"
+        actions={
           <Button
             type="button"
             variant="outline"
@@ -477,8 +472,8 @@ export function ExceptionsPage({
           >
             刷新
           </Button>
-        </div>
-      </div>
+        }
+      />
 
       <Feedback error={activeError} notice={notice} />
 

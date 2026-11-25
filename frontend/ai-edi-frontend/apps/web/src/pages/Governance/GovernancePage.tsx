@@ -9,6 +9,7 @@ import {
   formatTime,
 } from "@/components/common/Controls"
 import { DataTable } from "@/components/common/DataTable"
+import { PageHeader } from "@/components/layout/PageHeader"
 import { useAction, useRemote } from "@/hooks/useRemote"
 import {
   governanceApi,
@@ -271,16 +272,12 @@ export function GovernancePage() {
     principal.error || roles.error || auditLogs.error || roleAction.error
 
   return (
-    <div className="space-y-6">
-      <div className="workspace-heading flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <span className="eyebrow">SYSTEM GOVERNANCE · RBAC & AUDIT</span>
-          <h1>权限与审计</h1>
-          <p className="workspace-description">
-            管理管理台用户角色与交易伙伴访问范围，并追溯所有写操作与越权拦截审计记录。
-          </p>
-        </div>
-        <div className="heading-actions flex items-center gap-2">
+    <div className="space-y-5">
+      <PageHeader
+        eyebrow="SYSTEM GOVERNANCE · RBAC & AUDIT"
+        title="权限与审计"
+        description="管理管理台用户角色与交易伙伴访问范围，并追溯所有写操作与越权拦截审计记录。"
+        actions={
           <Button
             type="button"
             variant="outline"
@@ -292,8 +289,8 @@ export function GovernancePage() {
           >
             刷新
           </Button>
-        </div>
-      </div>
+        }
+      />
 
       <Feedback error={activeError} notice={notice} />
 

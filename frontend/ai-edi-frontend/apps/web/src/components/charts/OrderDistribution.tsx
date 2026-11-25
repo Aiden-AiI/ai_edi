@@ -3,15 +3,16 @@ import { init, use as register } from "echarts/core"
 import { BarChart } from "echarts/charts"
 import { GridComponent, TooltipComponent } from "echarts/components"
 import { CanvasRenderer } from "echarts/renderers"
+import { useTheme } from "@/components/theme-provider"
 register([BarChart, GridComponent, TooltipComponent, CanvasRenderer])
 
 const statusColors: Record<string, string> = {
   待推送: "#3b82f6",
-  暂停: "#8b5cf6",
-  推送中: "#06b6d4",
+  暂停: "#64748b",
+  推送中: "#0891b2",
   已同步: "#10b981",
-  失败: "#f43f5e",
-  待核对: "#f59e0b",
+  失败: "#e11d48",
+  待核对: "#d97706",
 }
 
 export const OrderDistribution = memo(function OrderDistribution({
@@ -21,35 +22,11 @@ export const OrderDistribution = memo(function OrderDistribution({
 }) {
   const containerRef = useRef<HTMLDivElement>(null)
   const chartRef = useRef<ReturnType<typeof init> | undefined>(undefined)
-  const entriesRef = useRef(entries)
-  entriesRef.current = entries
+  const { resolvedTheme } = useTheme()
 
   useEffect(() => {
     const chart = init(containerRef.current!)
     chartRef.current = chart
-    chart.setOption({
-      animation: false,
-      tooltip: {
-        trigger: "axis",
-        axisPointer: { type: "shadow" },
-        valueFormatter: (value: unknown) => `${Number(value).toLocaleString("zh-CN")} 笔`,
-      },
-      grid: { left: 64, right: 20, top: 12, bottom: 28, containLabel: false },
-      xAxis: {
-        type: "value",
-        minInterval: 1,
-        axisLabel: { color: "#69788d" },
-        splitLine: { lineStyle: { color: "#edf1f6" } },
-      },
-      yAxis: {
-        type: "category",
-        data: entriesRef.current.map((entry) => entry.label),
-        axisTick: { show: false },
-        axisLine: { show: false },
-        axisLabel: { color: "#43536a", fontSize: 12 },
-      },
-      series: [{ type: "bar", barMaxWidth: 14 }],
-    })
     let frame = 0
     const observer = new ResizeObserver(() => {
       // 合并一次布局周期内的连续 resize，避免拖拽窗口时反复重绘 Canvas。
@@ -66,21 +43,47 @@ export const OrderDistribution = memo(function OrderDistribution({
   }, [])
 
   useEffect(() => {
+    const dark = resolvedTheme === "dark"
     chartRef.current?.setOption({
-      yAxis: { data: entries.map((entry) => entry.label) },
+      animation: false,
+      tooltip: {
+        trigger: "axis",
+        axisPointer: { type: "shadow" },
+        backgroundColor: dark ? "#151e2c" : "#ffffff",
+        borderColor: dark ? "#2d3e57" : "#e1e7f0",
+        textStyle: { color: dark ? "#eaf0f8" : "#0f172a", fontSize: 12 },
+        valueFormatter: (value: unknown) =>
+          `${Number(value).toLocaleString("zh-CN")} 笔`,
+      },
+      grid: { left: 64, right: 20, top: 12, bottom: 28, containLabel: false },
+      xAxis: {
+        type: "value",
+        minInterval: 1,
+        axisLabel: { color: dark ? "#8294ae" : "#64748b" },
+        splitLine: { lineStyle: { color: dark ? "#1e2a3c" : "#edf1f6" } },
+      },
+      yAxis: {
+        type: "category",
+        data: entries.map((entry) => entry.label),
+        axisTick: { show: false },
+        axisLine: { show: false },
+        axisLabel: { color: dark ? "#bcc8db" : "#334155", fontSize: 12 },
+      },
       series: [
         {
+          type: "bar",
+          barMaxWidth: 14,
           data: entries.map((entry) => ({
             value: entry.count,
             itemStyle: {
-              color: statusColors[entry.label] ?? "#7395c9",
-              borderRadius: [0, 2, 2, 0],
+              color: statusColors[entry.label] ?? "#3b82f6",
+              borderRadius: [0, 3, 3, 0],
             },
           })),
         },
       ],
     })
-  }, [entries])
+  }, [entries, resolvedTheme])
 
   return (
     <div className="distribution-chart">
@@ -105,7 +108,9 @@ export const OrderDistribution = memo(function OrderDistribution({
   )
 }, (previous, next) =>
   previous.entries.length === next.entries.length &&
-  previous.entries.every((entry, index) =>
-    entry.label === next.entries[index].label && entry.count === next.entries[index].count
+  previous.entries.every(
+    (entry, index) =>
+      entry.label === next.entries[index]!.label &&
+      entry.count === next.entries[index]!.count
   )
 )

@@ -1,11 +1,17 @@
 import { preloadPage } from "@/services/pageModules"
 import { currentTab, subNavigation } from "./navigation"
 import { hasPermission, useAiHealth, usePrincipal } from "@/hooks/usePrincipal"
+import { useTheme } from "@/components/theme-provider"
+import type { AdminSession } from "@/services/adminAuth"
 import { useEffect, useRef, useState } from "react"
 import type { ReactNode } from "react"
 import { Button } from "@workspace/ui/components/button"
 import { TooltipProvider } from "@workspace/ui/components/tooltip"
-export const navigation = [
+import { CommandPalette } from "./CommandPalette"
+
+const SIDEBAR_STORAGE_KEY = "edi_sidebar_collapsed"
+
+export const navigation: [string, string, string][] = [
   ["dashboard", "运行概览", "运营"],
   ["messages", "报文记录", "运营"],
   ["flows", "工作流", "运营"],
@@ -23,6 +29,7 @@ export const navigation = [
   ["edi-settings", "EDI 设置", "配置"],
   ["governance", "权限与审计", "系统"],
 ]
+
 function NavIcon({ page }: { page: string }) {
   const paths: Record<string, string> = {
     dashboard: "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
@@ -60,20 +67,43 @@ function NavIcon({ page }: { page: string }) {
     </span>
   )
 }
+
+function readCollapsedPreference(): boolean {
+  try {
+    return window.localStorage.getItem(SIDEBAR_STORAGE_KEY) === "1"
+  } catch {
+    return false
+  }
+}
+
+function operatorInitials(label: string): string {
+  const clean = label.trim()
+  if (!clean) return "ED"
+  return clean.slice(0, 2).toUpperCase()
+}
+
 export function AppShell({
   path,
   tab = "",
+  session,
+  onLogout,
   children,
 }: {
   path: string
   tab?: string
+  session?: AdminSession
+  onLogout?: () => void
   children: ReactNode
 }) {
   const [menu, setMenu] = useState(false)
+  const [collapsed, setCollapsed] = useState(readCollapsedPreference)
+  const [paletteOpen, setPaletteOpen] = useState(false)
   const menuButtonRef = useRef<HTMLButtonElement>(null)
   const sidebarRef = useRef<HTMLElement>(null)
   const principal = usePrincipal()
   const aiHealth = useAiHealth()
+  const { resolvedTheme, toggleTheme } = useTheme()
+
   const visibleNavigation = navigation.filter(
     ([route]) =>
       (route !== "governance" && route !== "alerts") ||
@@ -81,18 +111,67 @@ export function AppShell({
   )
   const current = navigation.find((r) => r[0] === path)
   const currentName = current?.[1] ?? "模块未开放"
+  const currentGroup = current?.[2] ?? "控制面"
+  const activeSubId = currentTab(path, tab)
+  const activeSubLabel = subNavigation[path]?.find(
+    ([id]) => id === activeSubId
+  )?.[1]
+
+  const operatorName =
+    principal?.displayName ||
+    principal?.account ||
+    session?.displayName ||
+    session?.account ||
+    "EDI 运维台"
+  const operatorRole = principal?.role || session?.role || ""
+  const operatorScope = principal
+    ? principal.partnerScopes?.includes("*")
+      ? "全部交易伙伴"
+      : `${principal.partnerScopes?.length ?? 0} 个受限伙伴`
+    : "业务协同 · 确定性内核"
+
   const closeMenu = (restoreFocus = false) => {
     setMenu(false)
     if (restoreFocus) menuButtonRef.current?.focus()
   }
+
   const navigateFromMenu = () => {
     setMenu(false)
     // 路由切换后把读屏与键盘焦点交给新页面，避免留在即将隐藏的抽屉中。
-    requestAnimationFrame(() => document.getElementById("main")?.focus({ preventScroll: true }))
+    requestAnimationFrame(() =>
+      document.getElementById("main")?.focus({ preventScroll: true })
+    )
   }
+
+  const toggleCollapsed = () => {
+    setCollapsed((prev) => {
+      const next = !prev
+      try {
+        window.localStorage.setItem(SIDEBAR_STORAGE_KEY, next ? "1" : "0")
+      } catch {
+        // 忽略受限存储环境
+      }
+      return next
+    })
+  }
+
   useEffect(() => {
     document.title = currentName + " · 智能 EDI 协同平台"
   }, [currentName])
+
+  // 全局 Cmd/Ctrl + K 快捷命令监听
+  useEffect(() => {
+    const handleGlobalKey = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault()
+        setMenu(false)
+        setPaletteOpen((prev) => !prev)
+      }
+    }
+    window.addEventListener("keydown", handleGlobalKey)
+    return () => window.removeEventListener("keydown", handleGlobalKey)
+  }, [])
+
   useEffect(() => {
     if (!menu) return
     const previousOverflow = document.body.style.overflow
@@ -126,6 +205,17 @@ export function AppShell({
       window.removeEventListener("keydown", handleMenuKeyboard)
     }
   }, [menu])
+
+  const aiPillState = !aiHealth
+    ? null
+    : aiHealth.state === "AI_ON"
+      ? { cls: "state-on", label: "AI 在线" }
+      : aiHealth.state === "AI_OFF"
+        ? { cls: "state-off", label: "规则模式" }
+        : aiHealth.state === "HALF_OPEN"
+          ? { cls: "state-warn", label: "AI 探测中" }
+          : { cls: "state-warn", label: "AI 已降级" }
+
   return (
     <TooltipProvider>
       <a
@@ -138,7 +228,9 @@ export function AppShell({
       >
         跳到页面内容
       </a>
-      <div className="admin-shell">
+      <div
+        className={"admin-shell" + (collapsed ? " sidebar-collapsed" : "")}
+      >
         {menu && (
           <button
             className="nav-backdrop"
@@ -169,27 +261,68 @@ export function AppShell({
               <path d="M5 5l14 14M19 5L5 19" />
             </svg>
           </button>
-          <a className="brand" href="#/dashboard" aria-label="智能 EDI 协同平台，返回运行概览">
-            <span className="brand-mark" aria-hidden="true">
-              <svg viewBox="0 0 36 36" width="30" height="30" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M9 10h10v8H9zM17 18h10v8H17z" />
-                <path d="M14 14h8M14 18v4M6 14h3M19 22h8M22 26v4" />
+
+          <div className="sidebar-header">
+            <a
+              className="brand"
+              href="#/dashboard"
+              aria-label="智能 EDI 协同平台，返回运行概览"
+            >
+              <span className="brand-mark" aria-hidden="true">
+                <svg
+                  viewBox="0 0 36 36"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.75"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="M9 10h10v8H9zM17 18h10v8H17z" />
+                  <path d="M14 14h8M14 18v4M6 14h3M19 22h8M22 26v4" />
+                </svg>
+              </span>
+              <span className="brand-copy">
+                <strong>AI EDI</strong>
+                <small>Control Plane</small>
+              </span>
+            </a>
+            <button
+              type="button"
+              className="sidebar-collapse-btn"
+              aria-label={collapsed ? "展开侧边栏" : "收起侧边栏"}
+              title={collapsed ? "展开侧边栏" : "收起侧边栏"}
+              onClick={toggleCollapsed}
+            >
+              <svg
+                viewBox="0 0 20 20"
+                width="15"
+                height="15"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                {collapsed ? (
+                  <path d="M7 5l5 5-5 5M14 4v12" />
+                ) : (
+                  <path d="M13 5l-5 5 5 5M6 4v12" />
+                )}
               </svg>
-            </span>
-            <span className="brand-copy">
-              <strong>AI EDI</strong>
-              <small>智能业务协同平台</small>
-            </span>
-          </a>
+            </button>
+          </div>
+
           <nav aria-label="主导航">
             {visibleNavigation.map(([route, name, group], i) => (
               <div key={route}>
-                {(i === 0 || visibleNavigation[i - 1][2] !== group) && (
+                {(i === 0 || visibleNavigation[i - 1]![2] !== group) && (
                   <p className="nav-group">{group}</p>
                 )}
                 <a
                   href={"#/" + route}
                   data-route={route}
+                  title={collapsed ? name : undefined}
                   className={path === route ? "active" : ""}
                   aria-current={path === route ? "page" : undefined}
                   onPointerEnter={() => preloadPage(route)}
@@ -198,12 +331,16 @@ export function AppShell({
                   onClick={navigateFromMenu}
                 >
                   <NavIcon page={route} />
-                  {name}
+                  <span className="nav-item-label">{name}</span>
                 </a>
                 {path === route && subNavigation[route] && (
-                  <div className="nav-sub" role="group" aria-label={name + "子菜单"}>
+                  <div
+                    className="nav-sub"
+                    role="group"
+                    aria-label={name + "子菜单"}
+                  >
                     {subNavigation[route].map(([id, label]) => {
-                      const active = currentTab(route, tab) === id
+                      const active = activeSubId === id
                       return (
                         <a
                           key={id}
@@ -221,47 +358,176 @@ export function AppShell({
               </div>
             ))}
           </nav>
+
           <footer className="workspace-footer">
-            <span className="workspace-indicator" aria-hidden="true" />
-            <span><strong>EDI 工作空间</strong><small>业务协同 · 数据交换</small></span>
+            <span className="operator-avatar" aria-hidden="true">
+              {operatorInitials(operatorName)}
+            </span>
+            <span className="operator-meta">
+              <span className="operator-name-row">
+                <strong title={operatorName}>{operatorName}</strong>
+                {operatorRole && (
+                  <span className="operator-role-pill">{operatorRole}</span>
+                )}
+              </span>
+              <small title={operatorScope}>{operatorScope}</small>
+            </span>
+            {onLogout && session && (
+              <button
+                type="button"
+                className="operator-logout"
+                aria-label="退出登录"
+                title="退出登录"
+                onClick={onLogout}
+              >
+                <svg
+                  viewBox="0 0 20 20"
+                  width="15"
+                  height="15"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.65"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M8 4H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3M13 14l4-4-4-4M17 10H8" />
+                </svg>
+              </button>
+            )}
           </footer>
         </aside>
+
         <div className="workspace min-w-0">
-          <div className="mobile-navigation-bar">
-            <Button
-              ref={menuButtonRef}
-              variant="outline"
-              className="menu-button"
-              aria-label="切换导航"
-              aria-expanded={menu}
-              aria-controls="main-navigation"
-              onClick={() => setMenu(true)}
-            >
-              <svg
-                viewBox="0 0 24 24"
-                width="20"
-                height="20"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.8"
-                strokeLinecap="round"
-                aria-hidden="true"
+          <header className="workspace-topbar" aria-label="工作台顶栏">
+            <div className="topbar-left">
+              <Button
+                ref={menuButtonRef}
+                variant="outline"
+                className="menu-button topbar-menu-btn"
+                aria-label="切换导航"
+                aria-expanded={menu}
+                aria-controls="main-navigation"
+                onClick={() => setMenu(true)}
               >
-                <path d="M4 6h16M4 12h16M4 18h16" />
-              </svg>
-            </Button>
-            <span className="mobile-navigation-title">{currentName}</span>
-            <span className="mobile-navigation-context">EDI 工作空间</span>
-          </div>
+                <svg
+                  viewBox="0 0 24 24"
+                  width="18"
+                  height="18"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  strokeLinecap="round"
+                  aria-hidden="true"
+                >
+                  <path d="M4 6h16M4 12h16M4 18h16" />
+                </svg>
+              </Button>
+              <div className="topbar-breadcrumb">
+                <span className="topbar-group">{currentGroup}</span>
+                <span className="topbar-sep" aria-hidden="true">
+                  /
+                </span>
+                <span className="topbar-current">{currentName}</span>
+                {activeSubLabel && (
+                  <>
+                    <span className="topbar-sep" aria-hidden="true">
+                      /
+                    </span>
+                    <span className="topbar-group">{activeSubLabel}</span>
+                  </>
+                )}
+              </div>
+            </div>
+
+            <div className="topbar-right">
+              <button
+                type="button"
+                className="topbar-cmd-trigger"
+                aria-label="打开快捷命令"
+                onClick={() => setPaletteOpen(true)}
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  width="14"
+                  height="14"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <circle cx="11" cy="11" r="7" />
+                  <path d="m20 20-3.5-3.5" />
+                </svg>
+                <span className="topbar-cmd-label">快速跳转…</span>
+                <kbd>⌘K</kbd>
+              </button>
+
+              {aiPillState && (
+                <a
+                  href="#/ai-settings"
+                  className={"topbar-ai-pill " + aiPillState.cls}
+                  title={`AI 治理网关：${aiHealth?.reason || aiPillState.label}`}
+                >
+                  <span className="topbar-ai-dot" aria-hidden="true" />
+                  <span>{aiPillState.label}</span>
+                </a>
+              )}
+
+              <button
+                type="button"
+                className="topbar-icon-btn"
+                aria-label={
+                  resolvedTheme === "dark" ? "切换浅色模式" : "切换深色模式"
+                }
+                title={
+                  resolvedTheme === "dark" ? "切换浅色模式" : "切换深色模式"
+                }
+                onClick={toggleTheme}
+              >
+                {resolvedTheme === "dark" ? (
+                  <svg
+                    viewBox="0 0 24 24"
+                    width="16"
+                    height="16"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.75"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <circle cx="12" cy="12" r="4" />
+                    <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+                  </svg>
+                ) : (
+                  <svg
+                    viewBox="0 0 24 24"
+                    width="16"
+                    height="16"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.75"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+                  </svg>
+                )}
+              </button>
+            </div>
+          </header>
+
           <main id="main" tabIndex={-1}>
             {aiHealth && aiHealth.state !== "AI_ON" ? (
               <div
                 role="status"
                 className={
-                  "mb-4 flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs " +
-                  (aiHealth.state === "AI_OFF"
-                    ? "border-slate-300 bg-slate-50 text-slate-800"
-                    : "border-amber-300 bg-amber-50 text-amber-900")
+                  "ai-health-banner" +
+                  (aiHealth.state === "AI_OFF" ? " is-off" : "")
                 }
               >
                 <span>
@@ -275,15 +541,21 @@ export function AppShell({
                   {" · "}
                   {aiHealth.reason}（EDI 收发、映射与确定性规则链路不受影响）
                 </span>
-                <a href="#/ai-settings" className="font-medium underline">
-                  查看 AI 配置与网关状态 →
-                </a>
+                <a href="#/ai-settings">查看 AI 配置与网关状态 →</a>
               </div>
             ) : null}
             {children}
           </main>
         </div>
       </div>
+
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        visibleNavigation={visibleNavigation}
+        resolvedTheme={resolvedTheme}
+        onToggleTheme={toggleTheme}
+      />
     </TooltipProvider>
   )
 }

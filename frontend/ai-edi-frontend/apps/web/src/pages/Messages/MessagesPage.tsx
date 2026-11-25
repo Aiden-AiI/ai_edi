@@ -1,5 +1,6 @@
 import type { ArchiveTier } from "@/services/archive"
 import { As2TracePanel } from "@/components/edi/As2TracePanel"
+import { PageHeader } from "@/components/layout/PageHeader"
 import { ReadableX12View } from "./ReadableX12View"
 import {
   useFunctionalAcks,
@@ -307,33 +308,36 @@ export function MessagesPage({ partner = "" }: { partner?: string }) {
     },
   ]
   return (
-    <section className="surface space-y-5">
-      <div className="section-head">
-        <div>
-          <h2>通信事件与报文记录</h2>
-        </div>
-        <div className="flex items-center gap-3">
-          <label className="flex items-center gap-2 text-xs text-muted-foreground">
-            <input
-              type="checkbox"
-              checked={autoRefresh}
-              onChange={(e) => setAutoRefresh(e.target.checked)}
-            />
-            自动刷新 · 5秒
-          </label>
-          <Button
-            variant="outline"
-            onClick={() => {
-              events.refresh()
-              acks.refresh()
-              messages.refresh()
-              partners.refresh()
-            }}
-          >
-            刷新记录
-          </Button>
-        </div>
-      </div>
+    <div className="space-y-4">
+      <PageHeader
+        eyebrow="AS2 & X12 · DB INDEXED"
+        title="报文记录"
+        description="按数据库索引高效分页检索 AS2 通信事件与报文处理日志，在详情抽屉查看 MDN 链路与 X12 中文字典视图。"
+        actions={
+          <div className="flex items-center gap-3">
+            <label className="flex items-center gap-2 text-xs text-muted-foreground">
+              <input
+                type="checkbox"
+                checked={autoRefresh}
+                onChange={(e) => setAutoRefresh(e.target.checked)}
+              />
+              自动刷新 · 5秒
+            </label>
+            <Button
+              variant="outline"
+              onClick={() => {
+                events.refresh()
+                acks.refresh()
+                messages.refresh()
+                partners.refresh()
+              }}
+            >
+              刷新记录
+            </Button>
+          </div>
+        }
+      />
+      <section className="surface space-y-5">
       <details className="text-xs text-muted-foreground">
         <summary>如何查找伙伴报文与 Message-ID？</summary>
         <p className="mt-2">
@@ -584,7 +588,8 @@ export function MessagesPage({ partner = "" }: { partner?: string }) {
           )}
         </SheetContent>
       </Sheet>
-    </section>
+      </section>
+    </div>
   )
 }
 function MessageDetailSheet({
