@@ -10,6 +10,7 @@ import {
 } from "@/components/common/Controls"
 import { DataTable } from "@/components/common/DataTable"
 import { PageHeader } from "@/components/layout/PageHeader"
+import { ReconcilePanel } from "./ReconcilePanel"
 import { useAction, useRemote } from "@/hooks/useRemote"
 import { useRoute } from "@/hooks/useRoute"
 import {
@@ -40,6 +41,7 @@ const DOC_OPTIONS: [string, string][] = [
   ["846", "846 库存同步"],
   ["855", "855 订单确认"],
   ["856", "856 发货通知"],
+  ["810", "810 发票"],
   ["997", "997 功能回执"],
   ["AS2", "AS2 传输层"],
 ]
@@ -310,9 +312,11 @@ function ExceptionDetailDrawer({
 export function ExceptionsPage({
   initialId,
   initialPartner,
+  tab = "",
 }: {
   initialId?: string
   initialPartner?: string
+  tab?: string
 } = {}) {
   const route = useRoute()
   const deepLinkId = (initialId ?? route.id ?? "").trim()
@@ -332,6 +336,14 @@ export function ExceptionsPage({
   const [size, setSize] = useState(20)
   const [selectedId, setSelectedId] = useState("")
   const [notice, setNotice] = useState("")
+  const activeTab: "exceptions" | "reconcile" =
+    tab === "reconcile" ? "reconcile" : "exceptions"
+  const setActiveTab = (next: "exceptions" | "reconcile") => {
+    const q = new URLSearchParams()
+    if (applied.partner) q.set("partner", applied.partner)
+    if (next === "reconcile") q.set("tab", "reconcile")
+    location.hash = "/exceptions" + (q.toString() ? "?" + q.toString() : "")
+  }
 
   const list = useRemote(
     `ops-exc-${applied.partner}-${applied.docType}-${applied.status}-${applied.errorCode}-${page}-${size}`,
@@ -462,19 +474,44 @@ export function ExceptionsPage({
         title="统一异常中心"
         description="自动聚拢 AS2 / X12 / 997 / MAP / 850 / 846 / 855 / 856 异常，提供不依赖 AI 的确定性错误码排查手册与幂等安全重放。"
         actions={
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => {
-              list.refresh()
-              if (activeId) detail.refresh()
-            }}
-          >
-            刷新
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant={activeTab === "exceptions" ? "default" : "outline"}
+              onClick={() => setActiveTab("exceptions")}
+            >
+              异常工单
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={activeTab === "reconcile" ? "default" : "outline"}
+              onClick={() => setActiveTab("reconcile")}
+            >
+              全链路对账
+            </Button>
+            {activeTab === "exceptions" && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  list.refresh()
+                  if (activeId) detail.refresh()
+                }}
+              >
+                刷新
+              </Button>
+            )}
+          </div>
         }
       />
 
+      {activeTab === "reconcile" ? (
+        <ReconcilePanel />
+      ) : (
+        <>
       <Feedback error={activeError} notice={notice} />
 
       <section className="surface space-y-4">
@@ -575,6 +612,8 @@ export function ExceptionsPage({
           }}
         />
       ) : null}
+        </>
+      )}
     </div>
   )
 }

@@ -1,5 +1,7 @@
 package com.yt.ai.workflow;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.yt.ai.domain.invoice810.adapter.repository.IInvoice810Repository;
+import com.yt.ai.domain.invoice810.service.Invoice810Validator;
 import com.yt.ai.domain.mapping.adapter.repository.IWorkflowMappingRepository;
 import com.yt.ai.domain.mapping.service.*;
 import com.yt.ai.domain.mapping.service.GenericXmlMappingEngine;
@@ -24,9 +26,14 @@ public class WorkflowMappingService {
     private final IOrder856Repository shipments;
     private final PartnerConfigurationService partners;
     private IWorkflowRepository designs;
+    private IInvoice810Repository invoices;
     @Autowired
-    void attachDraftDesigns(IWorkflowRepository designs) {
+    public void attachDraftDesigns(IWorkflowRepository designs) {
         this.designs = designs;
+    }
+    @Autowired(required = false)
+    public void attachInvoices(IInvoice810Repository invoices) {
+        this.invoices = invoices;
     }
     @Autowired
     public WorkflowMappingService(IWorkflowMappingRepository repository, IOrder855Repository workflows, PartnerConfigurationService partners, IOrder856Repository shipments) {
@@ -35,13 +42,20 @@ public class WorkflowMappingService {
     public WorkflowMappingService(IWorkflowMappingRepository repository, IOrder855Repository workflows, PartnerConfigurationService partners) {
         this(repository, workflows, partners, null);
     }
+    private boolean invoiceWorkflowActive(String partner) {
+        return invoices != null && invoices.workflow(partner) != null;
+    }
     private void require(String partner, String workflow) {
         partners.get(partner);
         if (workflow.equals("810")) {
+            if (invoiceWorkflowActive(partner)) {
+                return;
+            }
             var design = designs == null ? null : designs.get(partner, workflow);
-            if (design == null || design.draft() == null || !"810".equals(design.draft().documentType())
-                    || design.published() != null || design.draft().nodes().stream().filter(n -> "MAP".equals(n.port())).count() != 1)
-                throw new IllegalArgumentException("请先保存包含一个MAP端口的810草稿；映射仅用于草稿预览，不能发布或发送");
+            var graph = design == null ? null : (design.published() != null ? design.published() : design.draft());
+            if (graph == null || !"810".equals(graph.documentType())
+                    || graph.nodes().stream().filter(n -> "MAP".equals(n.port())).count() != 1)
+                throw new IllegalArgumentException("请先添加810工作流或保存包含一个MAP端口的810设计");
             return;
         }
         if (!(workflow.equals("855") && workflows.workflow(partner) != null) && !(workflow.equals("856") && shipments != null && shipments.workflow(partner) != null)) throw new IllegalArgumentException("请先添加对应工作流及MAP端口");
@@ -50,8 +64,11 @@ public class WorkflowMappingService {
         require(partner, workflow);
         var c = repository.get(partner, workflow);
         if (c != null) return c;
-        if (workflow.equals("810")) return new OrderMappingEngine.Config(0, List.of(),
-                JsonNodeFactory.instance.objectNode(), "", "", "", "", "", "JSON", null);
+        if (workflow.equals("810")) {
+            if (invoiceWorkflowActive(partner)) return Invoice810MappingPreset.defaults();
+            return new OrderMappingEngine.Config(0, List.of(),
+                    JsonNodeFactory.instance.objectNode(), "", "", "", "", "", "JSON", null);
+        }
         return workflow.equals("856") ? Order856MappingPreset.defaults() : Order855MappingPreset.defaults();
     }
     public OrderMappingEngine.Config save(String partner, String workflow, OrderMappingEngine.Config draft) throws Exception {
@@ -77,6 +94,14 @@ public class WorkflowMappingService {
             var d = delimiters(partner);
             Order855MappedValidator.validate(MappingFormats.segments(result.json(), d), d);
             return new GenericXmlMappingEngine.Result(result.sourceXml(), result.targetXml(), result.json(), "X12", MappingFormats.x12(result.json(), d));
+        }
+        if ("810".equals(workflow) && invoiceWorkflowActive(partner) && "JSON".equals(draft.outputFormat()) && result.json().has("ItemLoop")) {
+            var d = delimiters(partner);
+            var inv = Invoice810Validator.translateAndValidate(result.json(), "", d);
+            String output = inv.segments().stream()
+                    .map(segment -> segment.tag() + d.element() + String.join(String.valueOf(d.element()), segment.elements()) + d.segment())
+                    .collect(Collectors.joining("\n"));
+            return new GenericXmlMappingEngine.Result(result.sourceXml(), result.targetXml(), result.json(), "X12", output);
         }
         return result;
     }

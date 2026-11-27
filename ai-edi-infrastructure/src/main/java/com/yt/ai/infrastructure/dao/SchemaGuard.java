@@ -16,7 +16,11 @@ public final class SchemaGuard {
             "edi_alert_channel", "edi_alert_rule", "edi_alert_delivery",
             "edi_exception_case", "edi_replay_audit",
             "edi_inventory846_gate_config", "edi_inventory846_gate_record",
-            "edi_data_governance_policy", "edi_partner_guide");
+            "edi_data_governance_policy", "edi_partner_guide",
+            "edi_as2_async_mdn", "edi_as2_mdn_outbox",
+            "edi_invoice810_config", "edi_invoice810_workflow", "edi_invoice810_job", "edi_invoice810_attempt",
+            "edi_846_imap_channel", "edi_846_imap_cursor", "edi_846_imap_quarantine",
+            "edi_doc_reconcile_issue", "edi_doc_reconcile_report");
 
     public SchemaGuard(DataSource source, boolean enabled) {
         if (enabled)

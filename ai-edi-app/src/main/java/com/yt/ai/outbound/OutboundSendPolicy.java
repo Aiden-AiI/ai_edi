@@ -14,7 +14,8 @@ public final class OutboundSendPolicy {
 
     /** Classifies the existing transport result; it does not perform or relax MDN verification. */
     public static Result completed(String as2Status, String detail) {
-        String state = "MDN_VERIFIED".equals(as2Status) ? "SENT"
+        String state = ("MDN_VERIFIED".equals(as2Status) || "SENT_NO_MDN".equals(as2Status)) ? "SENT"
+                : "WAITING_MDN".equals(as2Status) ? "WAITING_MDN"
                 : "SEND_FAILED".equals(as2Status) ? "ERROR" : "UNCONFIRMED";
         return new Result(state, detail);
     }

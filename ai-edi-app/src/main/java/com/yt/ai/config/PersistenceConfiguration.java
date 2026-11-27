@@ -7,11 +7,15 @@ import com.yt.ai.infrastructure.adapter.repository.As2ExchangeRepository;
 import com.yt.ai.infrastructure.dao.AiUsageMapper;
 import com.yt.ai.infrastructure.dao.AlertMapper;
 import com.yt.ai.infrastructure.dao.ArchiveMapper;
+import com.yt.ai.infrastructure.dao.As2AsyncMdnMapper;
 import com.yt.ai.infrastructure.dao.DataGovernanceMapper;
+import com.yt.ai.infrastructure.dao.DocumentReconcileMapper;
 import com.yt.ai.infrastructure.dao.ExceptionHubMapper;
 import com.yt.ai.infrastructure.dao.GovernanceMapper;
 import com.yt.ai.infrastructure.dao.Inventory846GateMapper;
+import com.yt.ai.infrastructure.dao.Inventory846ImapMapper;
 import com.yt.ai.infrastructure.dao.Inventory846Mapper;
+import com.yt.ai.infrastructure.dao.Invoice810Mapper;
 import com.yt.ai.infrastructure.dao.Order850Mapper;
 import com.yt.ai.infrastructure.dao.Order855Mapper;
 import com.yt.ai.infrastructure.dao.Order856Mapper;
@@ -110,7 +114,23 @@ public class PersistenceConfiguration {
         return new PartnerGuideMapper(source, json, settings.isSchemaInitEnabled());
     }
     @Bean
-    @DependsOn({"order850Mapper","order855Mapper","order856Mapper","inventory846Mapper","webhookMapper","workflowMapper","workflowMappingMapper","workflowPortLogMapper","governanceMapper","aiUsageMapper","alertMapper","exceptionHubMapper","inventory846GateMapper","dataGovernanceMapper","partnerGuideMapper"})
+    public As2AsyncMdnMapper as2AsyncMdnMapper(DataSource source, ObjectMapper json, OrderWorkerSettings settings) {
+        return new As2AsyncMdnMapper(source, json, settings.isSchemaInitEnabled());
+    }
+    @Bean
+    public Invoice810Mapper invoice810Mapper(DataSource source, OrderWorkerSettings settings) {
+        return new Invoice810Mapper(source, settings.isSchemaInitEnabled());
+    }
+    @Bean
+    public Inventory846ImapMapper inventory846ImapMapper(DataSource source, ObjectMapper json, OrderWorkerSettings settings) {
+        return new Inventory846ImapMapper(source, json, settings.isSchemaInitEnabled());
+    }
+    @Bean
+    public DocumentReconcileMapper documentReconcileMapper(DataSource source, ObjectMapper json, OrderWorkerSettings settings) {
+        return new DocumentReconcileMapper(source, json, settings.isSchemaInitEnabled());
+    }
+    @Bean
+    @DependsOn({"order850Mapper","order855Mapper","order856Mapper","invoice810Mapper","inventory846Mapper","inventory846ImapMapper","documentReconcileMapper","webhookMapper","workflowMapper","workflowMappingMapper","workflowPortLogMapper","governanceMapper","aiUsageMapper","alertMapper","exceptionHubMapper","inventory846GateMapper","dataGovernanceMapper","partnerGuideMapper","as2AsyncMdnMapper"})
     public SchemaGuard schemaGuard(DataSource source, OrderWorkerSettings settings) {
         return new SchemaGuard(source, settings.isSchemaGuardEnabled());
     }

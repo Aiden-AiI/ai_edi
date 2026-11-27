@@ -260,3 +260,106 @@ export const opsApi = {
       jsonRequest("POST", {})
     ),
 }
+
+export type ReconcileRuleCode =
+  | "ACK855_OVERDUE"
+  | "ASN856_OVERDUE"
+  | "ASN856_QTY_MISMATCH"
+  | "INV810_AMOUNT_MISMATCH"
+  | "X12_997_OVERDUE_OR_REJECTED"
+
+export type ReconcileIssue = {
+  id: string
+  orgId: string
+  partnerCode: string
+  poNumber: string
+  environment: string
+  ruleCode: ReconcileRuleCode | string
+  severity: string
+  status: "OPEN" | "RESOLVED" | string
+  sourceDocType: string
+  sourceRefId: string
+  relatedRefId: string
+  expectedSummary: string
+  actualSummary: string
+  detail: string
+  exceptionCaseId: string
+  detectedAt: number
+  updatedAt: number
+  resolvedAt: number | null
+}
+
+export type ReconcileIssuePage = {
+  items: ReconcileIssue[]
+  total: number
+  page: number
+  size: number
+  ruleCounts: Record<string, number>
+}
+
+export type ReconcileReport = {
+  id: string
+  orgId: string
+  reportDate: string
+  windowStart: number
+  windowEnd: number
+  totalOrders: number
+  alignedOrders: number
+  overdueCount: number
+  mismatchCount: number
+  openIssueCount: number
+  metricsJson: string
+  summaryText: string
+  createdAt: number
+}
+
+export type ReconcileSummary = {
+  openTotal: number
+  overdueCount: number
+  mismatchCount: number
+  byRule: Record<string, number>
+  latestReport: ReconcileReport | null
+}
+
+export type ReconcileScanResult = {
+  scannedOrders: number
+  scanned997: number
+  openedIssues: number
+  refreshedIssues: number
+  autoResolvedIssues: number
+  finishedAt: number
+}
+
+export const reconcileApi = {
+  summary: () => api<ReconcileSummary>("/ops/reconcile/summary"),
+  issues: (params: {
+    partner?: string
+    poNumber?: string
+    ruleCode?: string
+    status?: string
+    page?: number
+    size?: number
+  }) => {
+    const q = new URLSearchParams()
+    if (params.partner?.trim()) q.set("partner", params.partner.trim())
+    if (params.poNumber?.trim()) q.set("poNumber", params.poNumber.trim())
+    if (params.ruleCode?.trim()) q.set("ruleCode", params.ruleCode.trim())
+    if (params.status?.trim()) q.set("status", params.status.trim())
+    q.set("page", String(params.page || 1))
+    q.set("size", String(params.size || 20))
+    return api<ReconcileIssuePage>(`/ops/reconcile/issues?${q.toString()}`)
+  },
+  scan: () => api<ReconcileScanResult>("/ops/reconcile/scan", jsonRequest("POST", {})),
+  resolve: (id: string, note: string) =>
+    api<ReconcileIssue>(
+      `/ops/reconcile/issues/${encodeURIComponent(id)}/resolve`,
+      jsonRequest("POST", { note })
+    ),
+  reports: (limit = 14) =>
+    api<ReconcileReport[]>(`/ops/reconcile/reports?limit=${limit}`),
+  generateReport: () =>
+    api<ReconcileReport>(
+      "/ops/reconcile/reports/generate",
+      jsonRequest("POST", {})
+    ),
+}

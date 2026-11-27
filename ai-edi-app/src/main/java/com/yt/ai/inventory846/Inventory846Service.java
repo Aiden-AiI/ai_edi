@@ -465,11 +465,18 @@ public class Inventory846Service {
             repository.transition(
                     job.id(),
                     "SENDING",
-                    result.status().equals("MDN_VERIFIED") ? "SENT" : result.status(),
+                    ("MDN_VERIFIED".equals(result.status()) || "SENT_NO_MDN".equals(result.status()))
+                            ? "SENT"
+                            : result.status(),
                     job.items(),
                     result.detail(),
                     event);
-            if (!"MDN_VERIFIED".equals(result.status())) {
+            if ("WAITING_MDN".equals(result.status())) {
+                as2.reconcileAsyncMdnIfFinalized(job.partner(), event);
+            }
+            if (!"MDN_VERIFIED".equals(result.status())
+                    && !"SENT_NO_MDN".equals(result.status())
+                    && !"WAITING_MDN".equals(result.status())) {
                 reportFailure(job.partner(), "INVENTORY_846", job.id(), result.status(), result.detail());
             }
         } catch (Exception e) {

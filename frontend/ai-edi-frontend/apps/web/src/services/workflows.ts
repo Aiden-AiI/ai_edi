@@ -14,6 +14,8 @@ export const workflowsApi = {
     api(path(code) + "/846", jsonRequest("PUT", { enabled, revision })),
   update856: (code: string, enabled: boolean, revision: number) =>
     api(path(code) + "/856", jsonRequest("PUT", { enabled, revision })),
+  update810: (code: string, enabled: boolean, revision: number) =>
+    api(path(code) + "/810", jsonRequest("PUT", { enabled, revision })),
   attach855: (code: string) => api(path(code) + "/855", { method: "POST" }),
   update855: (code: string, enabled: boolean, revision: number) =>
     api(path(code) + "/855", jsonRequest("PUT", { enabled, revision })),

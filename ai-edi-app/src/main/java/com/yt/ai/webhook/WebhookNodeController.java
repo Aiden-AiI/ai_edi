@@ -20,9 +20,14 @@ public class WebhookNodeController {
     @PostMapping(value="/api/webhooks/partners/{partner}/workflows/{workflow}/nodes/{node}",consumes="application/json")
     public ResponseEntity<Response<WebhookNodeService.Receipt>> receive(@PathVariable String partner,@PathVariable String workflow,@PathVariable String node,HttpServletRequest request) throws IOException {
         service.authenticate(partner,workflow,node,request.getHeader("Authorization"),request.getRemoteAddr(),request.getHeader("X-Forwarded-For"));
-        byte[] bytes=request.getInputStream().readNBytes(262145);
-        if(bytes.length>262144) throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE,"Webhook JSON最大256KiB");
-        var receipt=service.receive(partner,workflow,new String(bytes,StandardCharsets.UTF_8));
+        int maxBytes = "810".equals(workflow) ? 524288 : 262144;
+        byte[] bytes=request.getInputStream().readNBytes(maxBytes + 1);
+        if(bytes.length>maxBytes) throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE,"Webhook JSON最大" + (maxBytes / 1024) + "KiB");
+        String idempotencyKey = request.getHeader("Idempotency-Key");
+        String bodyStr = new String(bytes, StandardCharsets.UTF_8);
+        var receipt = (idempotencyKey == null || idempotencyKey.isBlank())
+                ? service.receive(partner, workflow, bodyStr)
+                : service.receive(partner, workflow, idempotencyKey, bodyStr);
         return ResponseEntity.accepted().body(new Response<>("0000","通知已持久化；实际回传结果请查看订单记录",receipt));
     }
     private static <T> Response<T> ok(T data) { return new Response<>("0000","成功",data); }

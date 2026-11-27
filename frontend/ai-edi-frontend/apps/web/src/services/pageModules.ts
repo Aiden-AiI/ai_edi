@@ -31,6 +31,11 @@ export const pageModules = {
       default: m.ShipmentsPage,
     }))
   ),
+  invoices: once(() =>
+    import("@/pages/Invoices/InvoicesPage").then((m) => ({
+      default: m.InvoicesPage,
+    }))
+  ),
   inventory: once(() =>
     import("@/pages/Inventory/InventoryPage").then((m) => ({
       default: m.InventoryPage,

@@ -175,3 +175,127 @@ export const inventoryApi = {
       jsonRequest("PUT", policy)
     ),
 }
+
+export interface ImapSubjectRule {
+  partnerCode: string
+  subjectRegex: string
+}
+
+export interface ImapChannelView {
+  id: string
+  orgId: string
+  name: string
+  host: string
+  port: number
+  sslMode: "IMAPS" | "STARTTLS" | "PLAIN"
+  username: string
+  passwordConfigured: boolean
+  folder: string
+  allowedSenders: string[]
+  subjectRules: ImapSubjectRule[]
+  pollIntervalSeconds: number
+  enabled: boolean
+  updatedBy: string
+  updatedAt: number
+}
+
+export interface ImapChannelRequest {
+  id?: string
+  name: string
+  host: string
+  port: number
+  sslMode: "IMAPS" | "STARTTLS" | "PLAIN"
+  username: string
+  password?: string
+  folder: string
+  allowedSenders: string[]
+  subjectRules: ImapSubjectRule[]
+  pollIntervalSeconds: number
+  enabled: boolean
+}
+
+export interface ImapQuarantineItem {
+  id: string
+  orgId: string
+  channelId: string
+  folder: string
+  uidValidity: number
+  mailUid: number
+  sender: string
+  subject: string
+  attachmentName: string
+  attachmentBytes: number
+  reasonCode: string
+  matchedPartners?: string[]
+  detail: string
+  status: "OPEN" | "ASSIGNED" | "DISCARDED" | string
+  assignedPartner: string
+  inventoryJobId: string
+  handledBy?: string
+  handledNote?: string
+  createdAt: number
+  updatedAt: number
+}
+
+export interface ImapQuarantinePage {
+  items: ImapQuarantineItem[]
+  total: number
+  page: number
+  size: number
+}
+
+export interface ImapPollResult {
+  channelId: string
+  processedMails: number
+  ingestedFiles: number
+  quarantinedFiles: number
+  detail: string
+}
+
+export const inventoryImapApi = {
+  channels: () => api<ImapChannelView[]>("/inventory846/imap/channels"),
+  saveChannel: (body: ImapChannelRequest) =>
+    body.id?.trim()
+      ? api<ImapChannelView>(
+          `/inventory846/imap/channels/${encodeURIComponent(body.id.trim())}`,
+          jsonRequest("PUT", body)
+        )
+      : api<ImapChannelView>(
+          "/inventory846/imap/channels",
+          jsonRequest("POST", body)
+        ),
+  deleteChannel: (id: string) =>
+    api<void>(`/inventory846/imap/channels/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  testChannel: (id: string) =>
+    api<{ success: boolean; detail: string }>(
+      `/inventory846/imap/channels/${encodeURIComponent(id)}/test`,
+      jsonRequest("POST", {})
+    ),
+  pollChannel: (id: string) =>
+    api<ImapPollResult>(
+      `/inventory846/imap/channels/${encodeURIComponent(id)}/poll`,
+      jsonRequest("POST", {})
+    ),
+  quarantine: (status = "OPEN", page = 1, size = 20) => {
+    const q = new URLSearchParams({
+      page: String(page),
+      size: String(size),
+    })
+    if (status) q.set("status", status)
+    return api<ImapQuarantinePage>(
+      `/inventory846/imap/quarantine?${q.toString()}`
+    )
+  },
+  assignQuarantine: (id: string, partnerCode: string) =>
+    api<ImapQuarantineItem>(
+      `/inventory846/imap/quarantine/${encodeURIComponent(id)}/assign`,
+      jsonRequest("POST", { partnerCode })
+    ),
+  discardQuarantine: (id: string, note: string) =>
+    api<ImapQuarantineItem>(
+      `/inventory846/imap/quarantine/${encodeURIComponent(id)}/discard`,
+      jsonRequest("POST", { note })
+    ),
+}

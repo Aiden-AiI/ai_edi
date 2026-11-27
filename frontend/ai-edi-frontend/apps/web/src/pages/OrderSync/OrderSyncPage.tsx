@@ -156,6 +156,22 @@ export function OrderSyncPage({
           <span className="cell-meta">
             接收环境：{row.original.usageIndicator === "T" ? "测试" : "生产"}
           </span>
+          {row.original.reconcileBadge && (
+            <span
+              className={`mt-1 inline-block rounded border px-1.5 py-0.5 text-[11px] ${
+                row.original.reconcileBadge.status === "MISMATCH"
+                  ? "border-rose-200 bg-rose-50 text-rose-700"
+                  : row.original.reconcileBadge.status === "OVERDUE"
+                    ? "border-amber-200 bg-amber-50 text-amber-800"
+                    : "border-emerald-200 bg-emerald-50 text-emerald-700"
+              }`}
+            >
+              对账：{row.original.reconcileBadge.label}
+              {row.original.reconcileBadge.openIssues > 0
+                ? ` (${row.original.reconcileBadge.openIssues})`
+                : ""}
+            </span>
+          )}
         </div>
       ),
     },

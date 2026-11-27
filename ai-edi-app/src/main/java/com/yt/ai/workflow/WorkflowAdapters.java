@@ -3,6 +3,7 @@ package com.yt.ai.workflow;
 import com.yt.ai.domain.workflow.model.WorkflowGraph;
 import com.yt.ai.domain.workflow.service.WorkflowGraphPolicy;
 import com.yt.ai.inventory846.Inventory846Service;
+import com.yt.ai.invoice810.Invoice810Service;
 import com.yt.ai.order855.Order855Service;
 import com.yt.ai.order856.Order856Service;
 import java.util.List;
@@ -37,6 +38,13 @@ public class WorkflowAdapters {
             public String documentType() { return "855"; }
             public void validate(WorkflowGraph graph) { WorkflowGraphPolicy.requireChain(graph, List.of("WEBHOOK", "MAP", "X12", "AS2")); }
             public void activate(String partner) { confirmations.attachWorkflow(partner); }
+        };
+    }
+    @Bean public WorkflowExecutionAdapter invoice810WorkflowAdapter(Invoice810Service invoices) {
+        return new WorkflowExecutionAdapter() {
+            public String documentType() { return "810"; }
+            public void validate(WorkflowGraph graph) { WorkflowGraphPolicy.requireChain(graph, List.of("WEBHOOK", "MAP", "X12", "AS2")); }
+            public void activate(String partner) { invoices.attachWorkflow(partner); }
         };
     }
 }

@@ -12,6 +12,7 @@ const PartnersPage = lazy(pageModules["partners"])
 const OrderSyncPage = lazy(pageModules["order-sync"])
 const ConfirmationsPage = lazy(pageModules["confirmations"])
 const ShipmentsPage = lazy(pageModules["shipments"])
+const InvoicesPage = lazy(pageModules["invoices"])
 const InventoryPage = lazy(pageModules["inventory"])
 const WorkflowPage = lazy(pageModules["flows"])
 const MessagesPage = lazy(pageModules["messages"])
@@ -69,6 +70,7 @@ export function App() {
             key={route.id + ":" + route.partner}
             initialId={route.id}
             initialPartner={route.partner}
+            tab={route.tab}
           />
         ) : path === "alerts" ? (
           <AlertsPage />
@@ -88,11 +90,17 @@ export function App() {
             partner={route.partner}
           />
         ) : path === "inventory" ? (
-          <InventoryPage key={route.partner} partner={route.partner} />
+          <InventoryPage key={route.partner} partner={route.partner} tab={route.tab} />
         ) : path === "shipments" ? (
           <ShipmentsPage
             key={route.partner + ":" + route.purchaseOrder}
             partner={route.partner}
+          />
+        ) : path === "invoices" ? (
+          <InvoicesPage
+            key={route.partner + ":" + route.purchaseOrder}
+            partner={route.partner}
+            initialPoNumber={route.purchaseOrder}
           />
         ) : path === "order-sync" ? (
           <OrderSyncPage

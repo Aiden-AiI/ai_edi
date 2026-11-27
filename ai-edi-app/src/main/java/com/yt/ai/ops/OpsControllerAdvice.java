@@ -15,7 +15,7 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 /** 运维告警、证书与统一异常中心控制器异常处理：严格映射 400/403(8005)/404/409。 */
 @Slf4j
 @Order(Ordered.HIGHEST_PRECEDENCE)
-@RestControllerAdvice(assignableTypes = {AlertController.class, ExceptionHubController.class})
+@RestControllerAdvice(assignableTypes = {AlertController.class, ExceptionHubController.class, DocumentReconcileController.class})
 public class OpsControllerAdvice {
 
     @ExceptionHandler({OpsForbiddenException.class, SecurityException.class})

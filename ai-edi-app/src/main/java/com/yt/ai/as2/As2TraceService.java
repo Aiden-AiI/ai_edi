@@ -3,6 +3,7 @@ package com.yt.ai.as2;
 import com.yt.ai.domain.as2.adapter.repository.IAs2ExchangeRepository;
 import com.yt.ai.domain.evidence.adapter.repository.IEventIndexRepository;
 import com.yt.ai.domain.inventory846.adapter.repository.IInventory846Repository;
+import com.yt.ai.domain.invoice810.adapter.repository.IInvoice810Repository;
 import com.yt.ai.domain.order855.adapter.repository.IOrder855Repository;
 import com.yt.ai.domain.order856.adapter.repository.IOrder856Repository;
 import com.yt.ai.domain.x12.adapter.repository.IX12ProtocolRepository;
@@ -26,7 +27,9 @@ public class As2TraceService {
     private IInventory846Repository inventory;
     private Inventory846Files files;
     private InventoryFileDownloads downloads;
+    private IInvoice810Repository invoices;
     @Autowired void attachInventory(IInventory846Repository inventory,Inventory846Files files,InventoryFileDownloads downloads){this.inventory=inventory;this.files=files;this.downloads=downloads;}
+    @Autowired(required = false) void attachInvoices(IInvoice810Repository invoices) { this.invoices = invoices; }
     private com.yt.ai.domain.translation.service.ITranslationService translation;
     private PartnerGuideService partnerGuides;
     @Autowired(required = false)
@@ -159,6 +162,7 @@ public class As2TraceService {
         var snapshots=new ArrayList<String>();
         if(confirmations!=null)snapshots.addAll(confirmations.x12ForEvent(code,event.id()));
         if(shipments!=null)snapshots.addAll(shipments.x12ForEvent(code,event.id()));
+        if(invoices!=null)snapshots.addAll(invoices.x12ForEvent(code,event.id()));
         for(String snapshot:snapshots) {
             byte[] bytes=snapshot.getBytes(StandardCharsets.US_ASCII);
             if(event.payloadHash().equals(As2FileStore.hash(bytes)))return bytes;

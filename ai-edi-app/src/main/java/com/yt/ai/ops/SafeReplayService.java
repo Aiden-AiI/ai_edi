@@ -15,12 +15,14 @@ import com.yt.ai.domain.ops.model.OpsModels.ReplayInsertResult;
 import com.yt.ai.domain.ops.model.OpsModels.ReplayStatus;
 import com.yt.ai.domain.ops.service.ErrorCodePlaybookCatalog;
 import com.yt.ai.inventory846.Inventory846Service;
+import com.yt.ai.invoice810.Invoice810Service;
 import com.yt.ai.order855.Order855Service;
 import com.yt.ai.order856.Order856Service;
 import com.yt.ai.types.enums.PermissionCode;
 import java.time.Clock;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.Set;
 import java.util.regex.Pattern;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -53,6 +55,12 @@ public class SafeReplayService {
     private final As2Runtime as2;
     private final IAs2ExchangeRepository as2Exchanges;
     private final Clock clock;
+    private volatile Invoice810Service invoice810;
+
+    @Autowired(required = false)
+    public void attachInvoice810(Invoice810Service invoice810) {
+        this.invoice810 = invoice810;
+    }
 
     @Autowired
     public SafeReplayService(
@@ -222,13 +230,24 @@ public class SafeReplayService {
                         && !"UNCONFIRMED".equalsIgnoreCase(job.status());
                 return new DispatchOutcome(ok, "856状态=" + job.status() + " · " + Objects.toString(job.detail(), ""));
             }
+            case "INVOICE_810", "810" -> {
+                if (invoice810 == null) {
+                    throw new IllegalStateException("810发票服务未挂载");
+                }
+                var job = invoice810.queue(item.partnerCode(), item.sourceRefId(), true, reason);
+                boolean ok = !"ERROR".equalsIgnoreCase(job.status())
+                        && !"SEND_FAILED".equalsIgnoreCase(job.status())
+                        && !"UNCONFIRMED".equalsIgnoreCase(job.status());
+                return new DispatchOutcome(ok, "810状态=" + job.status() + " · " + Objects.toString(job.detail(), ""));
+            }
             case "AS2_TX" -> {
                 var outbound = as2Exchanges.outbound(item.sourceRefId());
                 if (outbound == null || outbound.payload() == null || outbound.payload().length == 0) {
                     throw new IllegalStateException("未找到历史出站报文载荷，无法执行 AS2 重放");
                 }
                 var event = as2.send(item.partnerCode(), outbound.payload(), true);
-                boolean ok = "MDN_VERIFIED".equalsIgnoreCase(event.status());
+                boolean ok = Set.of("MDN_VERIFIED", "SENT_NO_MDN", "WAITING_MDN")
+                        .contains(Objects.toString(event.status(), "").toUpperCase(Locale.ROOT));
                 return new DispatchOutcome(ok, "AS2状态=" + event.status() + " · " + Objects.toString(event.detail(), ""));
             }
             default -> throw new IllegalStateException("来源阶段 " + stage + " 暂不支持自动安全重放，请参照处置手册人工核实");

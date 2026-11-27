@@ -202,17 +202,25 @@ class As2ApiTest {
                 .andExpect(status().isOk());
         mvc.perform(get(base)).andExpect(jsonPath("$.data[1].enabled").value(false));
         mvc.perform(get("/api/admin/as2/partners/WF/order855/jobs")).andExpect(status().isOk()).andExpect(jsonPath("$.data.total").value(0));
+        // P0-2: 810 is now a formal production workflow and can be published.
         String invoice = graph.replace("855", "810");
         mvc.perform(put(base + "/810/design").contentType(MediaType.APPLICATION_JSON).content("{\"revision\":0,\"graph\":" + invoice + "}"))
                 .andExpect(status().isOk());
         mvc.perform(post(base + "/810/publish").contentType(MediaType.APPLICATION_JSON).content("{\"revision\":1}"))
+                .andExpect(status().isOk());
+        // Verify an unimplemented draft workflow (940) still cannot be published.
+        String draft940 = graph.replace("855", "940");
+        mvc.perform(put(base + "/940/design").contentType(MediaType.APPLICATION_JSON).content("{\"revision\":0,\"graph\":" + draft940 + "}"))
+                .andExpect(status().isOk());
+        mvc.perform(post(base + "/940/publish").contentType(MediaType.APPLICATION_JSON).content("{\"revision\":1}"))
                 .andExpect(status().isBadRequest());
-        // 846 is now a built-in template; locate the unpublished 810 draft by code, not its former index.
         mvc.perform(get(base)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data[?(@.code == '810')]").value(Matchers.hasSize(1)))
-                .andExpect(jsonPath("$.data[?(@.code == '810')].installed").value(Matchers.contains(false)))
-                .andExpect(jsonPath("$.data[?(@.code == '810')].enabled").value(Matchers.contains(false)))
-                .andExpect(jsonPath("$.data[?(@.code == '810')].nodes").value(Matchers.contains(Matchers.empty())))
+                .andExpect(jsonPath("$.data[?(@.code == '810')].installed").value(Matchers.contains(true)))
+                .andExpect(jsonPath("$.data[?(@.code == '940')]").value(Matchers.hasSize(1)))
+                .andExpect(jsonPath("$.data[?(@.code == '940')].installed").value(Matchers.contains(false)))
+                .andExpect(jsonPath("$.data[?(@.code == '940')].enabled").value(Matchers.contains(false)))
+                .andExpect(jsonPath("$.data[?(@.code == '940')].nodes").value(Matchers.contains(Matchers.empty())))
                 .andExpect(jsonPath("$.data[?(@.code == '846')]").value(Matchers.hasSize(1)))
                 .andExpect(jsonPath("$.data[?(@.code == '846')].installed").value(Matchers.contains(false)))
                 .andExpect(jsonPath("$.data[?(@.code == '846')].enabled").value(Matchers.contains(false)))

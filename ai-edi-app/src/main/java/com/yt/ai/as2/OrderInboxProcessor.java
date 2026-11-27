@@ -119,7 +119,14 @@ final class OrderInboxProcessor {
             steps.add(new Step("X12", "WAITING", "工作流已暂停"));
             return prepared(id, code, messageId, workflow.revision(), steps, "WAITING_WORKFLOW", "等待启用工作流", null, List.of(), null);
         }
-        String text = new String(payload.payload(), StandardCharsets.UTF_8);
+        byte[] rawBytes = payload.payload();
+        if (rawBytes == null || rawBytes.length == 0) {
+            java.nio.file.Path largeBlob = store.root().resolve("inbox-large/" + id + ".x12");
+            if (java.nio.file.Files.exists(largeBlob)) {
+                rawBytes = java.nio.file.Files.readAllBytes(largeBlob);
+            }
+        }
+        String text = new String(rawBytes == null ? new byte[0] : rawBytes, StandardCharsets.UTF_8);
         if (!text.startsWith("ISA")) {
             steps.add(new Step("X12", "SKIPPED", "不是X12报文"));
             return prepared(id, code, messageId, workflow.revision(), steps, "SKIPPED", "不是X12报文", null, List.of(), null);

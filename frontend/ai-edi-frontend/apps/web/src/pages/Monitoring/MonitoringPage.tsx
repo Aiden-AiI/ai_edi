@@ -8,6 +8,7 @@ import { monitoringApi } from "@/services/monitoring"
 import { ordersApi } from "@/services/edi"
 import {
   opsApi,
+  reconcileApi,
   type CertificateScanResult,
 } from "@/services/ops"
 import { PageHeader } from "@/components/layout/PageHeader"
@@ -53,6 +54,10 @@ export function MonitoringPage({ dashboard = false }: { dashboard?: boolean }) {
   const jobs = useRemote("recent-orders", () =>
     ordersApi.jobs(new URLSearchParams({ page: "1", size: "10" }))
   )
+  const reconcileSummary = useRemote(
+    dashboard ? "monitoring-reconcile:skip" : "monitoring-reconcile",
+    () => (dashboard ? Promise.resolve(null) : reconcileApi.summary().catch(() => null))
+  )
   const [updated, setUpdated] = useState("")
   const [refreshTick, setRefreshTick] = useState(0)
   const m: RuntimeMetrics = metrics.error ? {} : (metrics.data ?? {})
@@ -63,6 +68,7 @@ export function MonitoringPage({ dashboard = false }: { dashboard?: boolean }) {
   const refresh = () => {
     metrics.refresh()
     jobs.refresh()
+    reconcileSummary.refresh()
     setRefreshTick((t) => t + 1)
     setUpdated(new Date().toLocaleTimeString())
   }
@@ -167,6 +173,21 @@ export function MonitoringPage({ dashboard = false }: { dashboard?: boolean }) {
             </section>
           ))}
         </div>
+      )}
+      {reconcileSummary.data && (
+        <section className="surface flex flex-wrap items-center justify-between gap-3 text-sm">
+          <div>
+            <strong>全链路对账状态</strong>
+            <span className="muted ml-3">
+              未关闭差异 {reconcileSummary.data.openTotal}（超时未回{" "}
+              {reconcileSummary.data.overdueCount} · 数量/金额/997 差异{" "}
+              {reconcileSummary.data.mismatchCount}）
+            </span>
+          </div>
+          <a href="#/exceptions?tab=reconcile" className="text-link text-xs">
+            前往对账核销 →
+          </a>
+        </section>
       )}
       {dashboard && (
         <div className="two-cols">

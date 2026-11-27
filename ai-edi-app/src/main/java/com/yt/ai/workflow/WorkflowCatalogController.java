@@ -3,10 +3,12 @@ package com.yt.ai.workflow;
 import com.yt.ai.api.response.Response;
 import com.yt.ai.as2.Order850Runtime;
 import com.yt.ai.domain.inventory846.adapter.repository.IInventory846Repository;
+import com.yt.ai.domain.invoice810.adapter.repository.IInvoice810Repository;
 import com.yt.ai.domain.order855.adapter.repository.IOrder855Repository;
 import com.yt.ai.domain.order856.adapter.repository.IOrder856Repository;
 import com.yt.ai.domain.workflow.service.WorkflowGraphPolicy;
 import com.yt.ai.inventory846.Inventory846Service;
+import com.yt.ai.invoice810.Invoice810Service;
 import com.yt.ai.order855.Order855Service;
 import com.yt.ai.order856.Order856Service;
 import java.util.ArrayList;
@@ -24,6 +26,8 @@ public class WorkflowCatalogController {
     public record Update(boolean enabled, int revision) {}
     private Inventory846Service inventory;
     @Autowired void attachInventory(Inventory846Service inventory){this.inventory=inventory;}
+    private Invoice810Service invoices;
+    @Autowired(required = false) public void attachInvoices(Invoice810Service invoices){this.invoices=invoices;}
     private final Order850Runtime orders;
     private final Order855Service confirmations;
     private final WorkflowDesignService designs;
@@ -43,6 +47,10 @@ public class WorkflowCatalogController {
         result.add(new View("856","856 发货通知",shipment!=null,shipment!=null&&shipment.enabled(),shipment==null?0:shipment.revision(),List.of("WEBHOOK","MAP","X12","AS2")));
         var stock=inventory.configuration(code);
         result.add(new View("846","846 库存同步",stock.installed(),stock.enabled(),stock.revision(),List.of("WEBHOOK","CSV","MAP","X12","AS2")));
+        if (invoices != null) {
+            var inv = invoices.workflow(code);
+            result.add(new View("810", "810 发票开具", inv != null, inv != null && inv.enabled(), inv == null ? 0 : inv.revision(), List.of("WEBHOOK", "MAP", "X12", "AS2")));
+        }
         for (var design : designs.list(code)) {
             var index = IntStream.range(0, result.size()).filter(i -> result.get(i).code().equals(design.code())).findFirst();
             if (index.isPresent()) {
@@ -69,6 +77,15 @@ public class WorkflowCatalogController {
     }
     @PutMapping("/856") public Response<IOrder856Repository.Workflow> updateShipment(@PathVariable String code,@RequestBody Update input) {
         return new Response<>("0000","成功",shipments.updateWorkflow(code,input.enabled(),input.revision()));
+    }
+    @PostMapping("/810") public Response<Invoice810Service.ConfigurationView> attachInvoice(@PathVariable String code) {
+        if (invoices == null) throw new IllegalStateException("810服务未启用");
+        invoices.attachWorkflow(code);
+        return new Response<>("0000", "810发票工作流已添加；接收和自动发送默认关闭", invoices.configuration(code));
+    }
+    @PutMapping("/810") public Response<IInvoice810Repository.Workflow> updateInvoice(@PathVariable String code, @RequestBody Update input) {
+        if (invoices == null) throw new IllegalStateException("810服务未启用");
+        return new Response<>("0000", "成功", invoices.updateWorkflow(code, input.enabled(), input.revision()));
     }
     @ExceptionHandler(IllegalArgumentException.class)
     public ResponseEntity<Response<Void>> invalid(IllegalArgumentException e) {

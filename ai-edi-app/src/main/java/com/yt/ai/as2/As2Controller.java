@@ -4,10 +4,15 @@ import com.yt.ai.api.response.Response;
 import com.yt.ai.config.As2Settings;
 import com.yt.ai.domain.evidence.adapter.repository.IEventIndexRepository;
 import com.yt.ai.domain.translation.service.X12TestMessageGenerator;
+import com.yt.ai.infrastructure.transport.as2.BoundedInputStream;
+import com.yt.ai.infrastructure.transport.as2.StreamingAs2Channel;
 import com.yt.ai.infrastructure.transport.as2.SynchronousAs2Channel;
 import com.yt.ai.types.paging.ArchiveTier;
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.Semaphore;
 import org.springframework.beans.factory.ObjectProvider;
@@ -24,11 +29,13 @@ public class As2Controller {
     private ObjectProvider<QuickTunnelService> tunnels;
 
     private Semaphore intake = new Semaphore(8);
+    private Semaphore mdnIntake = new Semaphore(8);
 
     void intakeLimit(int limit) {
         if (limit < 1 || limit > 64)
             throw new IllegalArgumentException("AS2接收并发须为1至64");
         intake = new Semaphore(limit);
+        mdnIntake = new Semaphore(limit);
     }
 
     @Autowired
@@ -166,23 +173,67 @@ public class As2Controller {
     }
 
     private ResponseEntity<byte[]> receiveBounded(HttpServletRequest request) throws Exception {
-        if (request.getContentLengthLong() > SynchronousAs2Channel.MAX_BYTES) {
-            runtime.recordReceiveFailure(requestHeaders(request), "RECEIVE_REJECTED", "报文超过8MiB接收上限；返回HTTP 413", (int) Math.min(Integer.MAX_VALUE, request.getContentLengthLong()));
-            return ResponseEntity.status(413).build();
-        }
-        byte[] wire;
-        try {
-            wire = request.getInputStream().readNBytes(SynchronousAs2Channel.MAX_BYTES + 1);
-        } catch (IOException e) {
-            runtime.recordReceiveFailure(requestHeaders(request), "RECEIVE_FAILED", "读取AS2请求体失败，传输可能中断", 0);
-            throw e;
-        }
-        if (wire.length > SynchronousAs2Channel.MAX_BYTES) {
-            runtime.recordReceiveFailure(requestHeaders(request), "RECEIVE_REJECTED", "报文超过8MiB接收上限；返回HTTP 413", wire.length);
-            return ResponseEntity.status(413).build();
-        }
         Map<String, List<String>> headers = requestHeaders(request);
-        var reply = runtime.receive(headers, wire, request.getRemoteAddr());
+        if (!runtime.isRemoteAddressAllowed(headers, request.getRemoteAddr())) {
+            runtime.recordReceiveFailure(headers, "RECEIVE_FAILED", "来源IP不在伙伴白名单中: " + request.getRemoteAddr(), 0);
+            return ResponseEntity.status(403).build();
+        }
+        long maxBytes = runtime.resolveMaxInboundBytes(headers);
+        if (request.getContentLengthLong() > maxBytes) {
+            runtime.recordReceiveFailure(headers, "RECEIVE_REJECTED", "报文超过接收上限（" + maxBytes + " bytes）；返回HTTP 413", (int) Math.min(Integer.MAX_VALUE, request.getContentLengthLong()));
+            return ResponseEntity.status(413).build();
+        }
+        Path tempWire = Files.createTempFile("as2-rx-", ".wire");
+        try {
+            long copied;
+            try (BoundedInputStream in = new BoundedInputStream(request.getInputStream(), maxBytes);
+                    OutputStream out = Files.newOutputStream(tempWire)) {
+                copied = in.transferTo(out);
+            } catch (BoundedInputStream.PayloadTooLargeException overflow) {
+                runtime.recordReceiveFailure(headers, "RECEIVE_REJECTED", "报文流超过接收上限（" + maxBytes + " bytes）；返回HTTP 413", (int) Math.min(Integer.MAX_VALUE, maxBytes));
+                return ResponseEntity.status(413).build();
+            } catch (IOException e) {
+                runtime.recordReceiveFailure(headers, "RECEIVE_FAILED", "读取AS2请求体失败，传输可能中断", 0);
+                throw e;
+            }
+            if (copied == 0) {
+                runtime.recordReceiveFailure(headers, "RECEIVE_REJECTED", "AS2请求体为空；返回HTTP 400", 0);
+                return ResponseEntity.status(400).build();
+            }
+            var reply = runtime.receiveStream(headers, tempWire, request.getRemoteAddr());
+            return toResponseEntity(reply);
+        } finally {
+            Files.deleteIfExists(tempWire);
+        }
+    }
+
+    @PostMapping("/api/as2/mdn")
+    public ResponseEntity<byte[]> receiveAsyncMdn(HttpServletRequest request) throws Exception {
+        if (!mdnIntake.tryAcquire()) {
+            return ResponseEntity.status(503).header("Retry-After", "2").build();
+        }
+        try {
+            Map<String, List<String>> headers = requestHeaders(request);
+            if (!runtime.isRemoteAddressAllowed(headers, request.getRemoteAddr())) {
+                return ResponseEntity.status(403).build();
+            }
+            if (request.getContentLengthLong() > StreamingAs2Channel.MAX_MDN_WIRE_BYTES) {
+                runtime.recordReceiveFailure(headers, "RECEIVE_REJECTED", "异步MDN超过2MiB上限", StreamingAs2Channel.MAX_MDN_WIRE_BYTES);
+                return ResponseEntity.status(413).build();
+            }
+            byte[] wire = request.getInputStream().readNBytes(StreamingAs2Channel.MAX_MDN_WIRE_BYTES + 1);
+            if (wire.length == 0 || wire.length > StreamingAs2Channel.MAX_MDN_WIRE_BYTES) {
+                runtime.recordReceiveFailure(headers, "RECEIVE_REJECTED", "异步MDN为空或超过2MiB上限", wire.length);
+                return ResponseEntity.status(wire.length == 0 ? 400 : 413).build();
+            }
+            var reply = runtime.receiveAsyncMdn(headers, wire, request.getRemoteAddr());
+            return toResponseEntity(reply);
+        } finally {
+            mdnIntake.release();
+        }
+    }
+
+    private ResponseEntity<byte[]> toResponseEntity(SynchronousAs2Channel.HttpReply reply) {
         HttpHeaders response = new HttpHeaders();
         // Container owns framing and connection headers. Forward protocol/MIME headers only.
         reply.headers().forEach((k, v) -> {

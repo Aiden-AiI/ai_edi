@@ -89,13 +89,11 @@ IEA*1*000000011~
    var view=new FunctionalAckQueryService(new X12ProtocolRepository(new X12ProtocolMapper(jdbc.getDataSource()))).events(List.of(event));
    assertEquals(expected,view.get(event).status());assertTrue(view.get(event).required());
   }
-  // 846 has a published workflow and archives received 997 evidence alongside 850/855/856.
-  for (String flow : List.of("850", "855", "856", "846")) {
+  // 846 and 810 have published workflows and archive received 997 evidence alongside 850/855/856.
+  for (String flow : List.of("850", "855", "856", "846", "810")) {
    verify(as2).capturePortCommunication(eq("TEST"),eq(flow),anyString());
    verify(as2).linkPortCommunication(eq("TEST"),eq(flow),anyString(),eq(flow+"-event"));
   }
-  verify(as2,never()).capturePortCommunication(eq("TEST"),eq("810"),anyString());
-  verify(as2,never()).linkPortCommunication(eq("TEST"),eq("810"),anyString(),anyString());
   verifyNoMoreInteractions(as2);
  }
  @Test void wrongTransactionAckDoesNotAcceptOriginalAndLateAckStillMatches() throws Exception {

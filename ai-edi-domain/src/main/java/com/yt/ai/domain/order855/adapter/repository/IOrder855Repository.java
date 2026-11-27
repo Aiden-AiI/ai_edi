@@ -29,5 +29,6 @@ public interface IOrder855Repository {
     boolean claim(String partner, String id, String owner, long deadline);
     boolean owns(String id, String owner, long now);
     void finish(String id, String owner, String status, String eventId, String detail);
+    boolean completeAsyncMdn(String partner, String eventId, String toStatus, String detail);
     void recover(long now);
 }

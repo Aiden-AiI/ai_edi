@@ -204,7 +204,7 @@ public class Order856Service {
     private static void validatePage(int page,int size,String po,String status) {
         if(page<1||page>100000||size<1||size>100) throw new IllegalArgumentException("分页参数无效");
         if(po!=null&&po.length()>128) throw new IllegalArgumentException("订单号过长");
-        if(status!=null&&!status.isBlank()&&!Set.of("READY","QUEUED","SENDING","SENT","ERROR","UNCONFIRMED").contains(status)) throw new IllegalArgumentException("发货回传状态无效");
+        if(status!=null&&!status.isBlank()&&!Set.of("READY","QUEUED","SENDING","WAITING_MDN","SENT","ERROR","UNCONFIRMED").contains(status)) throw new IllegalArgumentException("发货回传状态无效");
     }
     public record ShipmentState(String label,String deliveryStatus,String id,long updatedAt,int notices,
                                 ShipmentProgressPolicy.Progress progress) {}
@@ -282,7 +282,10 @@ public class Order856Service {
             if(portArchive!=null)portArchive.linkExecutions(job.partnerCode(),"856",event.id(),job.id());
             var result = OutboundSendPolicy.completed(event.status(), event.detail());
             repository.finish(job.id(), owner, result.state(), event.id(), result.detail());
-            if (!"MDN_VERIFIED".equals(event.status())) {
+            if ("WAITING_MDN".equals(event.status())) {
+                as2.reconcileAsyncMdnIfFinalized(job.partnerCode(), event.id());
+            }
+            if (!"MDN_VERIFIED".equals(event.status()) && !"SENT_NO_MDN".equals(event.status()) && !"WAITING_MDN".equals(event.status())) {
                 reportFailure(job, result.state(), result.detail());
             }
         } catch (Exception e) {

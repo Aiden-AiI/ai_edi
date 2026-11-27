@@ -29,6 +29,7 @@ public final class Order855Policy {
         };
         return switch (deliveryStatus) {
             case "SENT" -> "确认已回传（MDN已验证）";
+            case "WAITING_MDN" -> "确认已发出（等待异步MDN）";
             case "SENDING" -> "确认回传中";
             case "QUEUED" -> "确认已排队回传";
             case "ERROR" -> "确认回传失败";

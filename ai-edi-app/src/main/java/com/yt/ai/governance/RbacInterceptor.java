@@ -159,11 +159,13 @@ public class RbacInterceptor implements HandlerInterceptor {
                 || uri.endsWith("/configuration")) {
             return PermissionCode.PARTNER_CONFIG;
         }
-        // 订单重推、人工核对、846 发送/放行、异常处置、AS2 测试发送、对话与分析：OPERATOR 及以上
+        // 订单重推、人工核对、846 发送/放行、810 发票处置、对账扫描、异常处置、AS2 测试发送、对话与分析：OPERATOR 及以上
         if (uri.startsWith("/api/admin/order850")
                 || uri.startsWith("/api/admin/as2/partners/")
                 || uri.startsWith("/api/admin/inventory846")
+                || uri.startsWith("/api/admin/invoices")
                 || uri.startsWith("/api/admin/ops/exceptions")
+                || uri.startsWith("/api/admin/ops/reconcile")
                 || uri.startsWith("/api/admin/ai/conversations")
                 || uri.startsWith("/api/admin/ai/analyses")
                 || uri.startsWith("/api/admin/ai/incidents")) {
@@ -200,7 +202,9 @@ public class RbacInterceptor implements HandlerInterceptor {
         if (uri.startsWith("/api/admin/order850") || uri.contains("/order850")) return "ORDER_850";
         if (uri.contains("/order855")) return "ORDER_855";
         if (uri.contains("/order856")) return "ORDER_856";
+        if (uri.contains("/invoice810") || uri.startsWith("/api/admin/invoices")) return "INVOICE_810";
         if (uri.contains("inventory846")) return "INVENTORY_846";
+        if (uri.startsWith("/api/admin/ops/reconcile")) return "RECONCILE";
         if (uri.startsWith("/api/admin/as2")) return "AS2";
         if (uri.startsWith("/api/admin/ai")) return "AI";
         if (uri.startsWith("/api/admin/workflows") || uri.startsWith("/api/admin/generic-workflows")) return "WORKFLOW";

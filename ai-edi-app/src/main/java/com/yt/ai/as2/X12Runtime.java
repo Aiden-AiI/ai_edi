@@ -172,7 +172,7 @@ public class X12Runtime {
                         List<FunctionalAckPolicy.Transaction> transactions=null;
                         if(expected.transactionsJson()!=null) transactions=new ObjectMapper().readValue(expected.transactionsJson(),new TypeReference<List<FunctionalAckPolicy.Transaction>>(){});
                         if(transactions!=null) for(String flow:transactions.stream().map(FunctionalAckPolicy.Transaction::type).distinct().toList())
-                            if(Set.of("850","855","856","846").contains(flow)) {
+                            if(Set.of("850","855","856","846","810").contains(flow)) {
                                 as2.linkPortCommunication(code,flow,source,expected.event());
                                 as2.capturePortCommunication(code,flow,source);
                             }
@@ -259,7 +259,7 @@ public class X12Runtime {
                 } finally {
                     database.releaseSlots(id);
                 }
-                if (!"MDN_VERIFIED".equals(result.status())) {
+                if (!Set.of("MDN_VERIFIED", "SENT_NO_MDN", "WAITING_MDN").contains(result.status())) {
                     finish(id, "UNCONFIRMED", "997 send delivery uncertain; AS2 event=" + result.id());
                     reportFailure(code, "997", "GUIDE_VALIDATE", id, "UNCONFIRMED", "997 send delivery uncertain; AS2 event=" + result.id());
                     return;

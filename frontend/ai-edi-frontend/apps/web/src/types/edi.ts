@@ -59,6 +59,8 @@ export interface Policy {
   requireSigned: boolean
   requireEncrypted: boolean
   allowedCidrs: string[]
+  allowedAsyncMdnUrls?: string[]
+  maxInboundBytes?: number | null
 }
 export interface As2Event {
   id: string
@@ -141,6 +143,12 @@ export interface OrderBody {
   }
 }
 export interface OrderJob {
+  reconcileBadge?: {
+    status: "ALIGNED" | "OVERDUE" | "MISMATCH" | string
+    label: string
+    openIssues: number
+    ruleCodes: string[]
+  }
   shipmentState?: {
     progress?: import("@/services/order856").ShipmentProgress
     label: string

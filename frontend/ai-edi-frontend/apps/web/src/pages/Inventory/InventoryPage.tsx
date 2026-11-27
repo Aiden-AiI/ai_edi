@@ -18,6 +18,7 @@ import { FunctionalAckLabel } from "@/components/edi/FunctionalAck"
 import { As2TracePanel } from "@/components/edi/As2TracePanel"
 import { RawMessageDialog } from "@/components/edi/RawMessageDialog"
 import { PageHeader } from "@/components/layout/PageHeader"
+import { InventoryImapPanel } from "./InventoryImapPanel"
 const labels: Record<string, string> = {
   RECEIVED: "↓ 已接收",
   PROCESSING: "◷ 转换中",
@@ -31,7 +32,20 @@ const labels: Record<string, string> = {
   SEND_FAILED: "! 未发送",
   UNCONFIRMED: "? 送达待核对",
 }
-export function InventoryPage({ partner }: { partner: string }) {
+export function InventoryPage({
+  partner,
+  tab = "",
+}: {
+  partner: string
+  tab?: string
+}) {
+  const activeTab: "batches" | "imap" = tab === "imap" ? "imap" : "batches"
+  const setActiveTab = (next: "batches" | "imap") => {
+    const q = new URLSearchParams()
+    if (partner) q.set("partner", partner)
+    if (next === "imap") q.set("tab", "imap")
+    location.hash = "/inventory" + (q.toString() ? "?" + q.toString() : "")
+  }
   const [page, setPage] = useState(1),
     [size, setSize] = useState(20),
     [draft, setDraft] = useState(""),
@@ -129,9 +143,30 @@ export function InventoryPage({ partner }: { partner: string }) {
       <PageHeader
         eyebrow="X12 846 · INVENTORY & QUALITY GATE"
         title="库存同步"
-        description="流式转换 CSV 至 X12 846 报文，执行大盘质量闸门拦截、基线差异核对与人工审批放行。"
+        description="流式转换 CSV 至 X12 846 报文，执行大盘质量闸门拦截、基线差异核对、IMAP 邮箱自动拉取与人工审批放行。"
+        actions={
+          <div className="flex gap-2">
+            <Button
+              variant={activeTab === "batches" ? "default" : "outline"}
+              size="sm"
+              onClick={() => setActiveTab("batches")}
+            >
+              库存批次
+            </Button>
+            <Button
+              variant={activeTab === "imap" ? "default" : "outline"}
+              size="sm"
+              onClick={() => setActiveTab("imap")}
+            >
+              邮箱接入与隔离区
+            </Button>
+          </div>
+        }
       />
-      <section className="surface space-y-4" aria-label="库存同步">
+      {activeTab === "imap" ? (
+        <InventoryImapPanel />
+      ) : (
+        <section className="surface space-y-4" aria-label="库存同步">
       <Feedback
         error={partners.error || records.error || action.error}
         notice={action.notice}
@@ -358,6 +393,7 @@ export function InventoryPage({ partner }: { partner: string }) {
         </Dialog>
       )}
       </section>
+      )}
     </div>
   )
 }

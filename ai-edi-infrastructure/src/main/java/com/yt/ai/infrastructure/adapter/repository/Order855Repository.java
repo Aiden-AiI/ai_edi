@@ -27,5 +27,6 @@ public class Order855Repository implements IOrder855Repository {
     public boolean claim(String p, String id, String owner, long deadline) { return mapper.claim(p, id, owner, deadline); }
     public boolean owns(String id, String owner, long now) { return mapper.owns(id, owner, now); }
     public void finish(String id, String owner, String state, String event, String detail) { mapper.finish(id, owner, state, event, detail); }
+    public boolean completeAsyncMdn(String p, String event, String toStatus, String detail) { return mapper.completeAsyncMdn(p, event, toStatus, detail); }
     public void recover(long now) { mapper.recover(now); }
 }

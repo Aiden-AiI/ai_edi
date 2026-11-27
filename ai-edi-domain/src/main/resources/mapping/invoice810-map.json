@@ -1,0 +1,279 @@
+{
+  "revision": 0,
+  "rules": [
+    {
+      "scope": "ORDER",
+      "source": "Invoice/InvoiceDate",
+      "target": "BIG.BIG01",
+      "transform": "COPY",
+      "value": "",
+      "required": true
+    },
+    {
+      "scope": "ORDER",
+      "source": "Invoice/InvoiceNo",
+      "target": "BIG.BIG02",
+      "transform": "COPY",
+      "value": "",
+      "required": true
+    },
+    {
+      "scope": "ORDER",
+      "source": "Invoice/OrderDate",
+      "target": "BIG.BIG03",
+      "transform": "COPY",
+      "value": "",
+      "required": false
+    },
+    {
+      "scope": "ORDER",
+      "source": "Invoice/PurchaseOrder",
+      "target": "BIG.BIG04",
+      "transform": "COPY",
+      "value": "",
+      "required": false
+    },
+    {
+      "scope": "ORDER",
+      "source": "",
+      "target": "CUR.CUR01",
+      "transform": "CONSTANT",
+      "value": "BY",
+      "required": true
+    },
+    {
+      "scope": "ORDER",
+      "source": "Invoice/Currency",
+      "target": "CUR.CUR02",
+      "transform": "COPY",
+      "value": "",
+      "required": false
+    },
+    {
+      "scope": "ORDER",
+      "source": "Invoice/BillTo/Name",
+      "target": "BillTo.N102",
+      "transform": "COPY",
+      "value": "",
+      "required": false
+    },
+    {
+      "scope": "ORDER",
+      "source": "Invoice/BillTo/Code",
+      "target": "BillTo.N104",
+      "transform": "COPY",
+      "value": "",
+      "required": false
+    },
+    {
+      "scope": "ORDER",
+      "source": "Invoice/RemitTo/Name",
+      "target": "RemitTo.N102",
+      "transform": "COPY",
+      "value": "",
+      "required": false
+    },
+    {
+      "scope": "ORDER",
+      "source": "Invoice/RemitTo/Code",
+      "target": "RemitTo.N104",
+      "transform": "COPY",
+      "value": "",
+      "required": false
+    },
+    {
+      "scope": "ORDER",
+      "source": "Invoice/TermsNetDays",
+      "target": "ITD.ITD07",
+      "transform": "COPY",
+      "value": "",
+      "required": false
+    },
+    {
+      "scope": "ORDER",
+      "source": "Invoice/TaxAmount",
+      "target": "TXI.TXI02",
+      "transform": "COPY",
+      "value": "",
+      "required": false
+    },
+    {
+      "scope": "ORDER",
+      "source": "Invoice/ChargeAmount",
+      "target": "SAC.SAC05",
+      "transform": "COPY",
+      "value": "",
+      "required": false
+    },
+    {
+      "scope": "ORDER",
+      "source": "Invoice/ChargeIndicator",
+      "target": "SAC.SAC01",
+      "transform": "COPY",
+      "value": "",
+      "required": false
+    },
+    {
+      "scope": "ORDER",
+      "source": "Invoice/ChargeCode",
+      "target": "SAC.SAC02",
+      "transform": "COPY",
+      "value": "",
+      "required": false
+    },
+    {
+      "scope": "ORDER",
+      "source": "Invoice/Carrier",
+      "target": "CAD.CAD05",
+      "transform": "COPY",
+      "value": "",
+      "required": false
+    },
+    {
+      "scope": "ORDER",
+      "source": "Invoice/TotalAmount",
+      "target": "TDS.TDS01",
+      "transform": "COPY",
+      "value": "",
+      "required": true
+    },
+    {
+      "scope": "ITEM",
+      "source": "LineNo",
+      "target": "IT1.IT101",
+      "transform": "COPY",
+      "value": "",
+      "required": false
+    },
+    {
+      "scope": "ITEM",
+      "source": "Quantity",
+      "target": "IT1.IT102",
+      "transform": "COPY",
+      "value": "",
+      "required": true
+    },
+    {
+      "scope": "ITEM",
+      "source": "Unit",
+      "target": "IT1.IT103",
+      "transform": "COPY",
+      "value": "",
+      "required": true
+    },
+    {
+      "scope": "ITEM",
+      "source": "UnitPrice",
+      "target": "IT1.IT104",
+      "transform": "COPY",
+      "value": "",
+      "required": true
+    },
+    {
+      "scope": "ITEM",
+      "source": "",
+      "target": "IT1.IT106",
+      "transform": "CONSTANT",
+      "value": "VP",
+      "required": true
+    },
+    {
+      "scope": "ITEM",
+      "source": "VendorPart",
+      "target": "IT1.IT107",
+      "transform": "COPY",
+      "value": "",
+      "required": true
+    },
+    {
+      "scope": "ITEM",
+      "source": "",
+      "target": "IT1.IT108",
+      "transform": "CONSTANT",
+      "value": "BP",
+      "required": true
+    },
+    {
+      "scope": "ITEM",
+      "source": "BuyerSku",
+      "target": "IT1.IT109",
+      "transform": "COPY",
+      "value": "",
+      "required": true
+    },
+    {
+      "scope": "ITEM",
+      "source": "Description",
+      "target": "PID.PID05",
+      "transform": "COPY",
+      "value": "",
+      "required": false
+    }
+  ],
+  "template": {
+    "BIG": {
+      "BIG01": "",
+      "BIG02": "",
+      "BIG03": "",
+      "BIG04": ""
+    },
+    "CUR": {
+      "CUR01": "BY",
+      "CUR02": "USD"
+    },
+    "BillTo": {
+      "N102": "",
+      "N104": ""
+    },
+    "RemitTo": {
+      "N102": "",
+      "N104": ""
+    },
+    "ITD": {
+      "ITD07": ""
+    },
+    "ItemLoop": [
+      {
+        "IT1": {
+          "IT101": "",
+          "IT102": "",
+          "IT103": "",
+          "IT104": "",
+          "IT106": "VP",
+          "IT107": "",
+          "IT108": "BP",
+          "IT109": ""
+        },
+        "PID": {
+          "PID05": ""
+        }
+      }
+    ],
+    "TXI": {
+      "TXI02": ""
+    },
+    "SAC": {
+      "SAC01": "",
+      "SAC02": "",
+      "SAC05": ""
+    },
+    "CAD": {
+      "CAD05": ""
+    },
+    "TDS": {
+      "TDS01": ""
+    }
+  },
+  "sourceTemplate": "{\"Invoice\":{\"InvoiceNo\":\"INV-20261006-01\",\"InvoiceDate\":\"20261006\",\"OrderDate\":\"20261005\",\"PurchaseOrder\":\"5844557\",\"AsnNumber\":\"SP1598836963\",\"Currency\":\"USD\",\"TermsNetDays\":\"30\",\"Carrier\":\"USPS\",\"TaxAmount\":\"0.00\",\"ChargeIndicator\":\"C\",\"ChargeCode\":\"D240\",\"ChargeAmount\":\"0.00\",\"TotalAmount\":\"50.00\",\"BillTo\":{\"Name\":\"ACME Distributor\",\"Code\":\"ACME01\"},\"RemitTo\":{\"Name\":\"YT Auto Parts\",\"Code\":\"4659\"},\"Items\":[{\"LineNo\":\"1\",\"Quantity\":\"1\",\"Unit\":\"EA\",\"UnitPrice\":\"50.00\",\"VendorPart\":\"APAPT014\",\"BuyerSku\":\"SD56821\",\"Description\":\"Auto Brake Pad\"}]}}",
+  "sourceName": "Invoice.json",
+  "targetName": "810-Invoice.json",
+  "outputFormat": "JSON",
+  "loops": [
+    {
+      "id": "ITEM",
+      "parent": null,
+      "source": "Invoice/Items",
+      "target": "ItemLoop"
+    }
+  ]
+}

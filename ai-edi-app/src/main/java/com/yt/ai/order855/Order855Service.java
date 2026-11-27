@@ -195,7 +195,7 @@ public class Order855Service {
         if (code != null && !code.isBlank()) partners.get(code);
         if (page < 1 || page > 100000 || size < 1 || size > 100) throw new IllegalArgumentException("分页参数无效");
         if (purchaseOrder != null && purchaseOrder.length() > 128) throw new IllegalArgumentException("采购订单号过长");
-        if (status != null && !status.isBlank() && !Set.of("READY", "QUEUED", "SENDING", "SENT", "ERROR", "UNCONFIRMED").contains(status))
+        if (status != null && !status.isBlank() && !Set.of("READY", "QUEUED", "SENDING", "WAITING_MDN", "SENT", "ERROR", "UNCONFIRMED").contains(status))
             throw new IllegalArgumentException("投递状态无效");
         return repository.browse(code, page, size, purchaseOrder == null ? "" : purchaseOrder.trim(), status);
     }
@@ -210,7 +210,7 @@ public class Order855Service {
         if (code != null && !code.isBlank()) partners.get(code);
         if (page<1 || page>100000 || size<1 || size>100) throw new IllegalArgumentException("分页参数无效");
         if (purchaseOrder!=null && purchaseOrder.length()>128) throw new IllegalArgumentException("采购订单号过长");
-        if (status!=null && !status.isBlank() && !Set.of("READY","QUEUED","SENDING","SENT","ERROR","UNCONFIRMED").contains(status)) throw new IllegalArgumentException("状态无效");
+        if (status!=null && !status.isBlank() && !Set.of("READY","QUEUED","SENDING","WAITING_MDN","SENT","ERROR","UNCONFIRMED").contains(status)) throw new IllegalArgumentException("状态无效");
     }
     public record CurrentState(String label, String confirmationStatus, String deliveryStatus,
                                String confirmationId, String detail, Long updatedAt) {}
@@ -266,7 +266,10 @@ public class Order855Service {
             if(portArchive!=null)portArchive.linkExecutions(job.partnerCode(),"855",event.id(),job.id());
             var result = OutboundSendPolicy.completed(event.status(), event.detail());
             repository.finish(job.id(), owner, result.state(), event.id(), result.detail());
-            if (!"MDN_VERIFIED".equals(event.status())) {
+            if ("WAITING_MDN".equals(event.status())) {
+                as2.reconcileAsyncMdnIfFinalized(job.partnerCode(), event.id());
+            }
+            if (!"MDN_VERIFIED".equals(event.status()) && !"SENT_NO_MDN".equals(event.status()) && !"WAITING_MDN".equals(event.status())) {
                 reportFailure(job, result.state(), result.detail());
             }
         } catch (Exception e) {

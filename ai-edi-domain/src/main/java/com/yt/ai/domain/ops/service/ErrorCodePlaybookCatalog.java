@@ -56,6 +56,18 @@ public final class ErrorCodePlaybookCatalog {
                 List.of("伙伴新增了出口 IP 未加白", "反向代理透传真实源 IP 配置缺失"),
                 List.of("确认伙伴最新出口 IP CIDR 并在伙伴安全策略补充白名单", "核对代理转发配置（若未启用可信代理则仅校 socket 源 IP）"),
                 false, "加白后通知伙伴重新推送该笔报文");
+        reg(m, "AS2_ASYNC_MDN_TIMEOUT", "AS2", "AS2 异步 MDN 等待超时（WAITING_MDN -> MDN_TIMEOUT）",
+                List.of("伙伴 AS2 网关未在约定时间内回调 POST /api/as2/mdn", "本方公网地址或防火墙阻断了伙伴异步回执请求", "伙伴回调来源 IP 未加入本方伙伴白名单"),
+                List.of("检查本方 AS2 公网地址（/api/as2/mdn）外网可达性与伙伴 IP 白名单", "联系交易伙伴按 Message-ID 核实报文是否已在对方落库，切勿盲目重发"),
+                false, "异步 MDN 超时属于投递结果不确定（UNCONFIRMED），严禁自动或一键重放，须先与伙伴核实");
+        reg(m, "AS2_SSRF_BLOCKED", "AS2", "AS2 入站异步 MDN 回调地址未命中白名单（防 SSRF 拦截）",
+                List.of("伙伴请求头 Receipt-Delivery-Option 指向未授权域名或内网地址", "伙伴切换了异步 MDN 接收域名但未在本方伙伴策略登记"),
+                List.of("核对伙伴通信策略中的 allowedAsyncMdnUrls 异步回执 URL 白名单", "确认新地址属于交易伙伴合法网关后再补充白名单"),
+                false, "安全策略已拒绝该入站请求，更新白名单后由伙伴重新推送");
+        reg(m, "AS2_PAYLOAD_TOO_LARGE", "AS2", "AS2 入站报文或解压体积超出安全上限",
+                List.of("入站密文超过伙伴 maxInboundBytes 阈值", "ZLIB 解压后体积超过 maxDecompressedBytes（疑似压缩炸弹或超大单据）"),
+                List.of("确认是否为合法大体积库存/业务报文；若是则在伙伴策略调大入站字节上限", "若为异常膨胀包请联系伙伴排查生成逻辑"),
+                false, "超大入站包已被流式熔断丢弃，调整阈值或拆分文件后请伙伴重传");
 
         // X12 与 997 类
         reg(m, "X12_ENVELOPE_INVALID", "X12", "X12 交换信封（ISA/GS/GE/IEA）校验失败",
@@ -128,6 +140,14 @@ public final class ErrorCodePlaybookCatalog {
                 List.of("伙伴 856 工作流或 AS2 配置未启用", "冻结 856 信封与当前伙伴参数不匹配"),
                 List.of("核对伙伴启用状态及 856 配置，确认后可重新入队发送"),
                 true, "确认未对外发出（SEND_FAILED）时可直接通过安全重放重新入队发送 856");
+        reg(m, "OUTBOUND_810_SEND_FAILED", "OUTBOUND", "810 发票未发出（发送前置或配置失败）",
+                List.of("伙伴 810 工作流或 AS2 配置未启用", "冻结 810 信封与当前伙伴参数不匹配"),
+                List.of("核对伙伴启用状态、AS2 证书及 810 配置，确认后可重新入队发送"),
+                true, "确认尚未对外发出（SEND_FAILED / ERROR）时可通过安全重放重新入队发送 810");
+        reg(m, "INVOICE810_VALIDATION_ERROR", "810", "810 发票金额或订单/发货三单匹配校验失败",
+                List.of("行项目金额汇总 + 税额/附加费与 TDS 总金额不一致", "开票数量超出已发货数量或未关联有效 850 采购订单"),
+                List.of("在「发票记录」核对行明细单价、数量、税费与关联 PO / ASN 实发记录", "由 ERP 修正账单金额或数量后重新推送"),
+                false, "账单金额或三单核对未通过，需修正源发票数据后重推，不可直接重放错误账单");
 
         // 846 库存同步与质量闸门类
         reg(m, "GATE846_SKU_DROP", "GATE846", "846 质量闸门拦截：SKU 数量骤降",
@@ -154,6 +174,32 @@ public final class ErrorCodePlaybookCatalog {
                 List.of("AS2 投递期间超时或未收到成功 MDN 回执"),
                 List.of("必须先联系伙伴核对是否已收到该批次 846，严禁自动重发"),
                 false, "送达状态不明禁止自动或直接重放，避免触发对方库存覆盖误判");
+        reg(m, "IMAP846_QUARANTINED", "846", "846 邮箱附件自动接入进入隔离区",
+                List.of("邮件主题未命中任何伙伴正则规则（ZERO_MATCH）或同时命中多个伙伴（MULTI_MATCH）", "发件人不在白名单或附件格式/体积不符合要求"),
+                List.of("打开「库存同步 -> 邮箱接入与隔离区」查看隔离邮件主题、发件人与附件", "确认归属交易伙伴后可执行「人工指派伙伴投递」或「丢弃」，并完善主题路由正则"),
+                false, "请在隔离区面板明确指派目标伙伴处理，系统绝不自动猜测伙伴");
+
+        // 跨单据全链路对账类（P0-4）
+        reg(m, "RECONCILE_855_OVERDUE", "RECONCILE", "全链路对账预警：850 订单超期未回 855 确认",
+                List.of("内部 OMS 尚未生成订单确认或 855 Webhook 未推送", "855 任务停留在 READY / ERROR 未发出"),
+                List.of("在「订单同步」与「异常中心 -> 全链路对账」定位对应 PO 的 855 状态", "督促业务/OMS 确认订单或处理滞留的 855 任务"),
+                false, "属于跨单据 SLA 超期预警，请通过对应 855 流程推进闭环");
+        reg(m, "RECONCILE_856_OVERDUE", "RECONCILE", "全链路对账预警：订单超期未发 856 发货通知",
+                List.of("仓库已超约定发货时限仍未回传 ASN 856", "856 Webhook 推送失败或待人工发送"),
+                List.of("核实仓储物流实际发货状态并补推/发送 856 发货通知"),
+                false, "请核实发货进度后由 WMS/ERP 触发或人工确认发送 856");
+        reg(m, "RECONCILE_856_QTY_MISMATCH", "RECONCILE", "全链路对账阻断：856 累计发货数量与 850 订购数量不符",
+                List.of("同一采购订单下多批 856 累计实发数量超出 850 订购数量（超发）"),
+                List.of("打开关联 850 与各批次 856 明细核对 SKU 订购数与实发数", "与客户及仓库确认是否重复回传了 ASN"),
+                false, "数量超差需人工核实仓储实发与 ASN 记录");
+        reg(m, "RECONCILE_810_AMOUNT_MISMATCH", "RECONCILE", "全链路对账阻断：810 发票金额与 850/856 核算金额偏差超限",
+                List.of("810 开票金额超出 850 订单金额或实发核算金额容差（amount_tolerance）"),
+                List.of("在「发票记录」核对发票行单价、数量、税费与 850/856 原始数据"),
+                false, "财务账单差异须由财务/ERP 核实修正");
+        reg(m, "RECONCILE_997_ANOMALY", "RECONCILE", "全链路对账阻断：出站单据 997 超期未回或被拒收（E/R）",
+                List.of("出站 855/856/846/810 超过伙伴 997 时限未收到功能确认，或收到 AK5=E/R"),
+                List.of("在「报文记录」与 997 跟踪列表查看对应交换控制号与 AK3/AK4 错误详情"),
+                false, "请先核对伙伴 997 状态或联系伙伴确认，切勿盲目重发原单据");
 
         // 通用兜底
         reg(m, "GENERIC_EDI_FAILURE", "GENERAL", "通用 EDI 处理异常",
@@ -224,6 +270,16 @@ public final class ErrorCodePlaybookCatalog {
         if ("MDN_NEGATIVE".equals(code)) return "AS2_SIGN_VERIFY_FAIL";
         if (msg.contains("证书已过期") || msg.contains("certificateexpired")) return "AS2_CERT_EXPIRED";
         if (msg.contains("白名单")) return "AS2_IP_DENIED";
+        if ("IMAP_846".equals(stage)) {
+            return "IMAP846_QUARANTINED";
+        }
+        if ("RECONCILE".equals(stage)) {
+            if (code.contains("855")) return "RECONCILE_855_OVERDUE";
+            if (code.contains("856_OVERDUE")) return "RECONCILE_856_OVERDUE";
+            if (code.contains("856")) return "RECONCILE_856_QTY_MISMATCH";
+            if (code.contains("810")) return "RECONCILE_810_AMOUNT_MISMATCH";
+            if (code.contains("997")) return "RECONCILE_997_ANOMALY";
+        }
         if ("X12_PARSE".equals(stage) || "GUIDE_VALIDATE".equals(stage) || msg.contains("997")) {
             if (msg.contains("ak5=r") || msg.contains("rejected") || msg.contains("拒收")) return "ACK997_REJECTED_AK5_R";
             if (msg.contains("ak5=e") || msg.contains("accepted_with_errors")) return "ACK997_ACCEPTED_ERRORS_AK5_E";
@@ -259,7 +315,12 @@ public final class ErrorCodePlaybookCatalog {
             return "SEND_FAILED".equals(code) ? "OUTBOUND_855_SEND_FAILED" : "AS2_MDN_TIMEOUT";
         }
         if ("ORDER_856".equals(stage)) {
-            return "SEND_FAILED".equals(code) ? "OUTBOUND_856_SEND_FAILED" : "AS2_MDN_TIMEOUT";
+            return "SEND_FAILED".equals(code) || "ERROR".equals(code) ? "OUTBOUND_856_SEND_FAILED" : "AS2_MDN_TIMEOUT";
+        }
+        if ("INVOICE_810".equals(stage) || "810".equals(stage)) {
+            if ("SEND_FAILED".equals(code) || "ERROR".equals(code)) return "OUTBOUND_810_SEND_FAILED";
+            if ("UNCONFIRMED".equals(code) || "MDN_TIMEOUT".equals(code)) return "AS2_ASYNC_MDN_TIMEOUT";
+            return "INVOICE810_VALIDATION_ERROR";
         }
         if ("INBOX".equals(stage) || "PROCESSING_ERROR".equals(code)) {
             return "ORDER_PROCESSING_ERROR";

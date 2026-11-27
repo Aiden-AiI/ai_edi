@@ -11,6 +11,14 @@ export const subNavigation: Record<string, [string, string][]> = {
     ["runtime", "运行参数"],
     ["archive", "归档"],
   ],
+  exceptions: [
+    ["exceptions", "异常工单"],
+    ["reconcile", "全链路对账"],
+  ],
+  inventory: [
+    ["batches", "库存批次"],
+    ["imap", "邮箱接入与隔离区"],
+  ],
 }
 export function currentTab(path: string, tab: string) {
   if (path === "ai-settings" && tab === "providers") return "model"

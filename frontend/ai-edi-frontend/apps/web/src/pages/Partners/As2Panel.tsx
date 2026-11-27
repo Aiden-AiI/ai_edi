@@ -20,6 +20,7 @@ import { NativeChoice } from "@/pages/OrderSync/OrderSyncPage"
 import { DataTable } from "@/components/common/DataTable"
 import { EdiStatusBadge } from "@/components/edi/EdiStatusBadge"
 import { useRemote, useAction } from "@/hooks/useRemote"
+import { hasPermission, usePrincipal } from "@/hooks/usePrincipal"
 import { as2Api, partnersApi } from "@/services/edi"
 import { downloadCertificate, downloadBlob } from "@/services/api"
 import type { Policy, TestMessage, As2Event } from "@/types/edi"
@@ -31,6 +32,9 @@ export function As2Panel({
   code: string
   onSaved?: () => void
 }) {
+  const principal = usePrincipal()
+  const canConfig = hasPermission(principal, "PARTNER_CONFIG")
+  const canHandle = hasPermission(principal, "EXCEPTION_HANDLE")
   const self = useRemote("self", as2Api.self),
     policy = useRemote(code, () =>
       code ? as2Api.policy(code) : Promise.resolve(null)
@@ -152,6 +156,12 @@ export function As2Panel({
                   ["AS2 ID", self.data.as2Id],
                   ["对外访问地址", self.data.publicBaseUrl],
                   ["接收 URL", self.data.receiveUrl],
+                  [
+                    "异步 MDN 回调 URL",
+                    self.data.publicBaseUrl
+                      ? self.data.publicBaseUrl.replace(/\/$/, "") + "/api/as2/mdn"
+                      : "/api/as2/mdn",
+                  ],
                   ["公钥指纹", self.data.fingerprint],
                   ["到期时间", self.data.expiresAt],
                 ].map(([label, v]) => (
@@ -274,6 +284,15 @@ export function As2Panel({
                 .split(/\r?\n/)
                 .map((s) => s.trim())
                 .filter(Boolean)
+              p.allowedAsyncMdnUrls = String(d.get("allowedAsyncMdnUrls") || "")
+                .split(/\r?\n/)
+                .map((s) => s.trim())
+                .filter(Boolean)
+              const maxMiB = Number(d.get("maxInboundMiB") || "")
+              p.maxInboundBytes =
+                Number.isFinite(maxMiB) && maxMiB > 0
+                  ? Math.round(maxMiB * 1024 * 1024)
+                  : null
               void action.run(
                 async () => {
                   await as2Api.savePolicy(code, p)
@@ -346,7 +365,41 @@ export function As2Panel({
                 defaultValue={policy.data?.allowedCidrs.join("\n")}
               />
             </Field>
-            <Button type="submit" className="mt-3" disabled={action.busy}>
+            <div className="form-grid mt-3">
+              <Field
+                label="异步 MDN 回调 URL 白名单（每行一个 HTTPS 前缀）"
+                hint="防 SSRF 拦截：接收方请求异步 MDN 时，Receipt-Delivery-Option 必须命中此处白名单（留空默认仅允许伙伴 AS2 URL 同源）。"
+              >
+                <Textarea
+                  name="allowedAsyncMdnUrls"
+                  defaultValue={(policy.data?.allowedAsyncMdnUrls || []).join(
+                    "\n"
+                  )}
+                />
+              </Field>
+              <Field
+                label="单报文流式入站上限（MiB）"
+                hint="留空采用全局默认（256 MiB），同时受 512 MiB ZLIB 解压炸弹上限保护。"
+              >
+                <Input
+                  name="maxInboundMiB"
+                  type="number"
+                  min={1}
+                  max={512}
+                  defaultValue={
+                    policy.data?.maxInboundBytes
+                      ? String(
+                          Math.round(
+                            policy.data.maxInboundBytes / (1024 * 1024)
+                          )
+                        )
+                      : ""
+                  }
+                  placeholder="256"
+                />
+              </Field>
+            </div>
+            <Button type="submit" className="mt-3" disabled={!canConfig || action.busy}>
               保存通信策略
             </Button>
           </form>
@@ -418,11 +471,11 @@ export function As2Panel({
               void action.run(async () => {
                 const result = await as2Api.send(code, d)
                 events.refresh()
-                if (result.status !== "MDN_VERIFIED")
+                if (!["MDN_VERIFIED", "WAITING_MDN", "SENT_NO_MDN"].includes(result.status))
                   throw new Error(
                     "未取得有效成功 MDN，请核对知行之桥记录，避免重复发送"
                   )
-              }, "发送完成，同步MDN验证通过；997和业务接收分别确认")
+              }, "测试报文已发送（异步 MDN 伙伴请等待对方回调确认）")
             }}
           >
             {sample?.direction === "OUTBOUND" ? (
@@ -433,7 +486,7 @@ export function As2Panel({
               </Field>
             )}
             <Confirmation text="已在知行之桥配置本方 ID、公钥，确认向当前伙伴 URL 发送此文件" />
-            <Button type="submit" disabled={action.busy || !ready.data?.ready}>
+            <Button type="submit" disabled={!canHandle || action.busy || !ready.data?.ready}>
               {sample?.direction === "OUTBOUND"
                 ? "发送生成的测试报文并验证 MDN"
                 : "发送并验证同步 MDN"}

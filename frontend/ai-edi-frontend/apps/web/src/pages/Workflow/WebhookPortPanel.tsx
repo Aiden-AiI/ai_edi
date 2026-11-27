@@ -52,7 +52,9 @@ export function WebhookPortPanel({
         ? "inventory.csv"
         : workflow === "855"
           ? "order-confirmation.json"
-          : "asn.json"),
+          : workflow === "810"
+            ? "invoice-810.json"
+            : "asn.json"),
   ].join(" \\\n")
   const copy = (text: string, notice: string) =>
     void action.run(() => navigator.clipboard.writeText(text), notice)
@@ -255,7 +257,12 @@ export function WebhookPortPanel({
         {workflow !== "846" && (
           <details>
             <summary className="cursor-pointer text-sm">
-              {workflow === "855" ? "订单确认" : "ASN发货"} JSON 请求体示例
+              {workflow === "855"
+                ? "订单确认"
+                : workflow === "810"
+                  ? "810发票"
+                  : "ASN发货"}{" "}
+              JSON 请求体示例
             </summary>
             <pre className="mt-2 max-h-80 overflow-auto rounded bg-muted p-3 text-xs">
               {source}

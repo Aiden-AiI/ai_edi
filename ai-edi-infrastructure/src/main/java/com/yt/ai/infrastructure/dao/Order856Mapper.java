@@ -144,6 +144,16 @@ public class Order856Mapper {
                 jdbc.update("UPDATE edi_order856_attempt SET status=?,event_id=?,detail=?,finished_at=? WHERE id=? AND status='SENDING'", status, eventId, detail, now, owner);
         });
     }
+    public boolean completeAsyncMdn(String partner, String eventId, String toStatus, String detail) {
+        return Boolean.TRUE.equals(tx.execute(s -> {
+            long now = System.currentTimeMillis();
+            int updated = jdbc.update("UPDATE edi_order856_job SET status=?,detail=?,updated_at=? WHERE partner_code=? AND event_id=? AND status='WAITING_MDN'", toStatus, detail, now, partner, eventId);
+            if (updated > 0) {
+                jdbc.update("UPDATE edi_order856_attempt SET status=?,detail=?,finished_at=? WHERE event_id=? AND status='WAITING_MDN'", toStatus, detail, now, eventId);
+            }
+            return updated > 0;
+        }));
+    }
     public void recover(long now) {
         tx.executeWithoutResult(s -> {
             var owners = jdbc.queryForList("SELECT owner FROM edi_order856_job WHERE status='SENDING' AND lease_until<=?", String.class, now);

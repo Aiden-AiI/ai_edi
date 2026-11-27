@@ -64,7 +64,7 @@ function WorkflowPort({
     return (
       <Feedback error="该工作流尚未使用此端口，请先发布包含该端口的工作流。" />
     )
-  if (node === "WEBHOOK" && ["855", "856", "846"].includes(workflow))
+  if (node === "WEBHOOK" && ["855", "856", "846", "810"].includes(workflow))
     return (
       <WebhookPortPanel
         partner={code}

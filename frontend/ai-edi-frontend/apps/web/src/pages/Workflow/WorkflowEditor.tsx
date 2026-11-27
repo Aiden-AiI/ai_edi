@@ -283,15 +283,17 @@ export function WorkflowEditor({
         <a
           href={
             "#/" +
-            (code === "846"
-              ? "inventory"
-              : code === "855"
-                ? "confirmations"
-                : code === "856"
-                  ? "shipments"
-                  : "order-sync") +
-            "?partner=" +
-            encodeURIComponent(partner)
+              (code === "846"
+                ? "inventory"
+                : code === "855"
+                  ? "confirmations"
+                  : code === "856"
+                    ? "shipments"
+                    : code === "810"
+                      ? "invoices"
+                      : "order-sync") +
+              "?partner=" +
+              encodeURIComponent(partner)
           }
         >
           {code === "846"
@@ -300,7 +302,9 @@ export function WorkflowEditor({
               ? "查看订单确认 →"
               : code === "856"
                 ? "查看856发货记录 →"
-                : "查看订单 →"}
+                : code === "810"
+                  ? "查看810发票记录 →"
+                  : "查看订单 →"}
         </a>
       </div>
       <Feedback error={action.error} notice={action.notice} />
@@ -350,6 +354,12 @@ export function WorkflowEditor({
                     )
                   else if (code === "856")
                     await workflowsApi.update856(
+                      partner,
+                      !definition.enabled,
+                      definition.revision
+                    )
+                  else if (code === "810")
+                    await workflowsApi.update810(
                       partner,
                       !definition.enabled,
                       definition.revision
@@ -465,7 +475,7 @@ export function WorkflowEditor({
               <Input
                 value={graph.documentType}
                 maxLength={32}
-                disabled={action.busy || ["850", "855", "856"].includes(code)}
+                disabled={action.busy || ["850", "855", "856", "810"].includes(code)}
                 onChange={(e) =>
                   change({ ...graph, documentType: e.target.value })
                 }
@@ -771,7 +781,7 @@ export function WorkflowEditor({
         </aside>
       </div>
       <p className="muted">
-        发布前校验连线和单据执行器。当前支持850订单接收、855订单确认、856发货通知和846库存同步；810发票等流程可组装保存，需接入对应单据执行器后发布。保存草稿不会改变运行链路或触发业务发送。
+        发布前校验连线和单据执行器。当前支持850订单接收、855订单确认、856发货通知、810发票和846库存同步；其他流程可组装保存，需接入对应单据执行器后发布。保存草稿不会改变运行链路或触发业务发送。
       </p>
       <WorkflowNodeConfigurationDialog
         code={partner}

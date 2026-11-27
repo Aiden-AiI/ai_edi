@@ -19,6 +19,7 @@ export const navigation: [string, string, string][] = [
   ["order-sync", "订单同步", "业务"],
   ["confirmations", "订单确认", "业务"],
   ["shipments", "发货记录", "业务"],
+  ["invoices", "发票记录", "业务"],
   ["inventory", "库存同步", "业务"],
   ["ai-chat", "AI 对话", "业务"],
   ["monitoring", "运行监控", "运维"],
@@ -39,6 +40,7 @@ function NavIcon({ page }: { page: string }) {
     inventory: "M3 7h18v14H3z M3 7l9-4 9 4 M12 7v14 M7 12h3 M15 12h3",
     shipments:
       "M3 6h11v12H3z M14 10h4l3 4v4h-7 M6 18a2 2 0 1 0 4 0 M15 18a2 2 0 1 0 4 0",
+    invoices: "M5 3h14v18l-3-2-2 2-2-2-2 2-2-2-3 2V3z M8 8h8 M8 12h6",
     monitoring: "M3 12h4l3-7 4 14 3-7h4",
     exceptions: "M12 3L2 20h20L12 3z M12 9v5 M12 17h.01",
     alerts: "M6 8a6 6 0 1 1 12 0c0 5 2 7 2 7H4s2-2 2-7 M10 19a2 2 0 0 0 4 0",

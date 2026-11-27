@@ -1,10 +1,22 @@
 package com.yt.ai.as2;
 
+import com.fasterxml.jackson.annotation.JsonCreator;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yt.ai.config.As2Settings;
 import com.yt.ai.config.PersistenceConfiguration;
+import com.yt.ai.domain.as2.adapter.repository.IAs2AsyncMdnRepository;
 import com.yt.ai.domain.as2.adapter.repository.IAs2ExchangeRepository;
+import com.yt.ai.domain.as2.model.As2AsyncMdnModels.AsyncMdnStatus;
+import com.yt.ai.domain.as2.model.As2AsyncMdnModels.MdnOutboxStatus;
+import com.yt.ai.domain.as2.model.As2AsyncMdnModels.MdnOutboxTask;
+import com.yt.ai.domain.as2.model.As2AsyncMdnModels.PendingAsyncMdn;
+import com.yt.ai.domain.as2.service.As2CallbackUrlPolicy;
 import com.yt.ai.domain.evidence.adapter.repository.IEventIndexRepository;
+import com.yt.ai.domain.governance.model.RbacModels;
+import com.yt.ai.domain.inventory846.adapter.repository.IInventory846Repository;
+import com.yt.ai.domain.order855.adapter.repository.IOrder855Repository;
+import com.yt.ai.domain.order856.adapter.repository.IOrder856Repository;
 import com.yt.ai.domain.partner.model.entity.PartnerEntity;
 import com.yt.ai.domain.partner.service.PartnerConfigurationService;
 import com.yt.ai.domain.translation.model.valobj.X12Interchange;
@@ -48,6 +60,12 @@ import org.springframework.stereotype.Service;
 public class As2Runtime {
 
     public static final String RECEIVE_PATH = "/api/as2/receive";
+    public static final String MDN_PATH = "/api/as2/mdn";
+    private static final Set<String> TRACKED_WORKFLOW_DOC_TYPES = Set.of("850", "855", "856", "846", "810");
+
+    public interface AsyncMdnUpstreamListener {
+        void onAsyncMdnFinalized(String partnerCode, String eventId, boolean verified, String targetJobStatus, String detail);
+    }
 
     public record Identity(String as2Id, String receiveUrl, String encryptedKeyStore) {
     }
@@ -55,7 +73,49 @@ public class As2Runtime {
     public record SelfView(boolean configured, boolean keyStorePasswordConfigured, String as2Id, String publicBaseUrl, String receiveUrl, String fingerprint, String expiresAt) {
     }
 
-    public record Policy(Boolean compressBeforeSigning, Boolean sendSigned, Boolean sendEncrypted, Boolean requireSigned, Boolean requireEncrypted, String certificateFingerprint, List<String> allowedCidrs) {
+    public record Policy(
+            Boolean compressBeforeSigning,
+            Boolean sendSigned,
+            Boolean sendEncrypted,
+            Boolean requireSigned,
+            Boolean requireEncrypted,
+            String certificateFingerprint,
+            List<String> allowedCidrs,
+            List<String> allowedAsyncMdnUrls,
+            Long maxInboundBytes) {
+        @JsonCreator
+        public Policy(
+                @JsonProperty("compressBeforeSigning") Boolean compressBeforeSigning,
+                @JsonProperty("sendSigned") Boolean sendSigned,
+                @JsonProperty("sendEncrypted") Boolean sendEncrypted,
+                @JsonProperty("requireSigned") Boolean requireSigned,
+                @JsonProperty("requireEncrypted") Boolean requireEncrypted,
+                @JsonProperty("certificateFingerprint") String certificateFingerprint,
+                @JsonProperty("allowedCidrs") List<String> allowedCidrs,
+                @JsonProperty("allowedAsyncMdnUrls") List<String> allowedAsyncMdnUrls,
+                @JsonProperty("maxInboundBytes") Long maxInboundBytes) {
+            this.compressBeforeSigning = compressBeforeSigning;
+            this.sendSigned = sendSigned;
+            this.sendEncrypted = sendEncrypted;
+            this.requireSigned = requireSigned;
+            this.requireEncrypted = requireEncrypted;
+            this.certificateFingerprint = certificateFingerprint;
+            this.allowedCidrs = allowedCidrs;
+            this.allowedAsyncMdnUrls = allowedAsyncMdnUrls == null ? List.of() : List.copyOf(allowedAsyncMdnUrls);
+            this.maxInboundBytes = maxInboundBytes;
+        }
+
+        public Policy(
+                Boolean compressBeforeSigning,
+                Boolean sendSigned,
+                Boolean sendEncrypted,
+                Boolean requireSigned,
+                Boolean requireEncrypted,
+                String certificateFingerprint,
+                List<String> allowedCidrs) {
+            this(compressBeforeSigning, sendSigned, sendEncrypted, requireSigned, requireEncrypted,
+                    certificateFingerprint, allowedCidrs, List.of(), null);
+        }
     }
 
     public record Event(String id, String partnerCode, String direction, String messageId, String status, String timestamp, String detail, String payloadHash, int bytes) {
@@ -101,10 +161,39 @@ public class As2Runtime {
     }
 
     private volatile com.yt.ai.ops.ExceptionHubService exceptionHub;
+    private volatile IAs2AsyncMdnRepository asyncMdnRepo;
+    private volatile IInventory846Repository inventoryRepo;
+    private volatile IOrder855Repository order855Repo;
+    private volatile IOrder856Repository order856Repo;
+    private final List<AsyncMdnUpstreamListener> upstreamListeners = new java.util.concurrent.CopyOnWriteArrayList<>();
+    private volatile int asyncMdnTimeoutMinutes = 30;
+    private volatile long defaultMaxInboundBytes = SynchronousAs2Channel.MAX_BYTES;
+    private volatile long maxDecompressedBytes = 512L * 1024 * 1024;
 
     @Autowired(required = false)
     void attachExceptionHub(com.yt.ai.ops.ExceptionHubService hub) {
         this.exceptionHub = hub;
+    }
+
+    @Autowired(required = false)
+    public void attachAsyncMdnRepository(IAs2AsyncMdnRepository repo) {
+        this.asyncMdnRepo = repo;
+    }
+
+    @Autowired(required = false)
+    void attachUpstreamRepositories(
+            @Autowired(required = false) IInventory846Repository inv,
+            @Autowired(required = false) IOrder855Repository o855,
+            @Autowired(required = false) IOrder856Repository o856) {
+        this.inventoryRepo = inv;
+        this.order855Repo = o855;
+        this.order856Repo = o856;
+    }
+
+    public void registerUpstreamListener(AsyncMdnUpstreamListener listener) {
+        if (listener != null) {
+            upstreamListeners.add(listener);
+        }
     }
 
     private void reportAs2Failure(String partner, String direction, String eventId, String status, String detail) {
@@ -148,6 +237,9 @@ public class As2Runtime {
     public As2Runtime(PartnerConfigurationService partners, ObjectMapper json, As2Settings settings) {
         this(partners, json, settings.getDataDir(), settings.getKeystorePassword(), settings.isAllowEmptyCidr(), settings.isAllowUnsignedInbound(), settings.isAllowUnencryptedInbound());
         configureReceiveLimit(settings.getReceiveConcurrency());
+        this.asyncMdnTimeoutMinutes = settings.getAsyncMdnTimeoutMinutes();
+        this.defaultMaxInboundBytes = settings.getMaxInboundBytes();
+        this.maxDecompressedBytes = settings.getMaxDecompressedBytes();
     }
 
     public As2Runtime(PartnerConfigurationService partners, ObjectMapper json, String directory, String password) {
@@ -300,6 +392,9 @@ public class As2Runtime {
         if (!allowUnencryptedInbound && !p.requireEncrypted())
             throw new IllegalArgumentException("当前安全策略禁止关闭入站解密");
         for (String cidr : p.allowedCidrs()) matchesCidr("127.0.0.1", cidr);
+        As2CallbackUrlPolicy.validateAllowlistEntries(p.allowedAsyncMdnUrls());
+        if (p.maxInboundBytes() != null && (p.maxInboundBytes() < 1024 || p.maxInboundBytes() > 2L * 1024 * 1024 * 1024))
+            throw new IllegalArgumentException("伙伴入站字节上限须在 1KiB 至 2GiB 之间");
         if (partners.certificates(code).stream().noneMatch(c -> c.getStatus() == EdiEnum.CertStatus.ACTIVE && Objects.equals(c.getFingerprintSha256(), p.certificateFingerprint())))
             throw new IllegalArgumentException("请选择一张 ACTIVE 伙伴公钥证书");
         store.write("policies/" + code + ".json", p);
@@ -325,7 +420,7 @@ public class As2Runtime {
         if (!partner.isEnabled())
             throw new IllegalStateException("请先启用伙伴配置");
         if (partner.getMdnMode() != EdiEnum.MdnMode.SYNC)
-            throw new IllegalStateException("当前联调入口仅支持同步 MDN，请选择 SYNC");
+            throw new IllegalStateException("当前同步通道仅支持 SYNC，异步模式请使用流式/异步通道");
         var self = identity();
         if (!self.as2Id().equals(partner.getSelfAs2Id()))
             throw new IllegalStateException("伙伴配置的本方 AS2 ID 与本方身份不一致");
@@ -338,6 +433,100 @@ public class As2Runtime {
         return new SynchronousAs2Channel(new SynchronousAs2Channel.Settings(self.as2Id(), partner.getAs2Id(), (PrivateKey) keys.getKey("self", password.toCharArray()), certificate(self), peer, partner.getSignAlgorithm(), partner.getEncryptAlgorithm(), partner.isCompress(), p.compressBeforeSigning(), p.sendSigned(), p.sendEncrypted(), p.requireSigned() || !allowUnsignedInbound, p.requireEncrypted() || !allowUnencryptedInbound, partner.isMdnSigned(), partner.getConnectTimeoutMs(), partner.getReadTimeoutMs()));
     }
 
+    private StreamingAs2Channel streamingChannel(PartnerEntity partner) throws Exception {
+        if (!partner.isEnabled())
+            throw new IllegalStateException("请先启用伙伴配置");
+        EdiEnum.MdnMode mdnMode = partner.getMdnMode() == null ? EdiEnum.MdnMode.SYNC : partner.getMdnMode();
+        var self = identity();
+        if (!self.as2Id().equals(partner.getSelfAs2Id()))
+            throw new IllegalStateException("伙伴配置的本方 AS2 ID 与本方身份不一致");
+        var p = policy(partner.getPartnerCode());
+        if (p == null)
+            throw new IllegalStateException("请先保存伙伴通信策略并选择公钥证书");
+        var certs = partners.certificates(partner.getPartnerCode());
+        var selected = certs.stream()
+                .filter(c -> c.getStatus() == EdiEnum.CertStatus.ACTIVE && Objects.equals(c.getFingerprintSha256(), p.certificateFingerprint()))
+                .findFirst()
+                .orElseThrow(() -> new IllegalStateException("所选伙伴证书不再处于 ACTIVE 状态"));
+        var cf = CertificateFactory.getInstance("X.509");
+        var peer = (X509Certificate) cf.generateCertificate(new ByteArrayInputStream(selected.getCertPem().getBytes(StandardCharsets.US_ASCII)));
+        List<X509Certificate> verifyCerts = new ArrayList<>();
+        verifyCerts.add(peer);
+        for (var c : certs) {
+            if ((c.getStatus() == EdiEnum.CertStatus.ACTIVE || c.getStatus() == EdiEnum.CertStatus.PARALLEL)
+                    && c.getCertPem() != null && !c.getCertPem().isBlank()) {
+                try {
+                    X509Certificate parsed = (X509Certificate) cf.generateCertificate(
+                            new ByteArrayInputStream(c.getCertPem().getBytes(StandardCharsets.US_ASCII)));
+                    parsed.checkValidity();
+                    if (!verifyCerts.contains(parsed)) {
+                        verifyCerts.add(parsed);
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        String publicBase = self.receiveUrl().endsWith(RECEIVE_PATH)
+                ? self.receiveUrl().substring(0, self.receiveUrl().length() - RECEIVE_PATH.length())
+                : "";
+        String asyncMdnCallbackUrl = mdnMode == EdiEnum.MdnMode.ASYNC
+                ? (publicBase.isBlank() ? "" : publicBase + MDN_PATH)
+                : null;
+        if (mdnMode == EdiEnum.MdnMode.ASYNC && asyncMdnRepo == null) {
+            throw new IllegalStateException("异步MDN仓储未挂载，禁止发起异步MDN发送");
+        }
+        long inboundCap = effectiveMaxInboundBytes(p);
+        var keys = keys(self);
+        return new StreamingAs2Channel(new StreamingAs2Channel.Settings(
+                self.as2Id(),
+                partner.getAs2Id(),
+                (PrivateKey) keys.getKey("self", password.toCharArray()),
+                certificate(self),
+                peer,
+                verifyCerts,
+                partner.getSignAlgorithm(),
+                partner.getEncryptAlgorithm(),
+                partner.isCompress(),
+                p.compressBeforeSigning(),
+                p.sendSigned(),
+                p.sendEncrypted(),
+                p.requireSigned() || !allowUnsignedInbound,
+                p.requireEncrypted() || !allowUnencryptedInbound,
+                mdnMode,
+                partner.isMdnSigned(),
+                asyncMdnCallbackUrl,
+                partner.getConnectTimeoutMs(),
+                partner.getReadTimeoutMs(),
+                inboundCap,
+                maxDecompressedBytes));
+    }
+
+    private long effectiveMaxInboundBytes(Policy p) {
+        if (p != null && p.maxInboundBytes() != null && p.maxInboundBytes() > 0) {
+            return p.maxInboundBytes();
+        }
+        return defaultMaxInboundBytes;
+    }
+
+    public long resolveMaxInboundBytes(Map<String, List<String>> headers) {
+        try {
+            String from = singleHeader(headers, "AS2-From");
+            String to = singleHeader(headers, "AS2-To");
+            var matching = partners.list().stream()
+                    .filter(pt -> Objects.equals(pt.getAs2Id(), from) && Objects.equals(pt.getSelfAs2Id(), to))
+                    .toList();
+            if (matching.size() == 1) {
+                return effectiveMaxInboundBytes(policy(matching.get(0).getPartnerCode()));
+            }
+        } catch (Exception ignored) {
+        }
+        return defaultMaxInboundBytes;
+    }
+
+    public long maxDecompressedBytes() {
+        return maxDecompressedBytes;
+    }
+
     public X12TestMessageGenerator.Sample testMessage(String code, X12TestMessageGenerator.Direction direction) {
         return X12TestMessageGenerator.generate(partners.get(code), direction);
     }
@@ -345,7 +534,7 @@ public class As2Runtime {
     public Map<String, Object> readiness(String code) {
         try {
             var partner = partners.get(code);
-            channel(partner);
+            streamingChannel(partner);
             return Map.of("ready", true, "message", "本地配置检查通过；需交换证书并双向发送文件验证通信", "as2Url", partner.getAs2Url());
         } catch (Exception e) {
             return Map.of("ready", false, "message", safeMessage(e));
@@ -378,9 +567,20 @@ public class As2Runtime {
     }
 
     public SynchronousAs2Channel.HttpReply receive(Map<String, List<String>> headers, byte[] wire, String remote) throws Exception {
+        Path temp = Files.createTempFile("as2-inline-", ".wire");
+        try {
+            Files.write(temp, wire == null ? new byte[0] : wire);
+            return receiveStream(headers, temp, remote);
+        } finally {
+            Files.deleteIfExists(temp);
+        }
+    }
+
+    public SynchronousAs2Channel.HttpReply receiveStream(Map<String, List<String>> headers, Path wireFile, String remote) throws Exception {
+        int wireBytes = (int) Math.min(Integer.MAX_VALUE, Files.exists(wireFile) ? Files.size(wireFile) : 0L);
         if (!receiveSlots.tryAcquire()) {
             rejectedCount.increment();
-            recordReceiveFailure(headers, "RECEIVE_REJECTED", "接收并发已达上限；返回HTTP 503，可稍后重试", wire.length);
+            recordReceiveFailure(headers, "RECEIVE_REJECTED", "接收并发已达上限；返回HTTP 503，可稍后重试", wireBytes);
             return new SynchronousAs2Channel.HttpReply(503, Map.of("Retry-After", List.of("2")), new byte[0]);
         }
         String owner = UUID.randomUUID().toString();
@@ -392,16 +592,26 @@ public class As2Runtime {
                 claimed = orderQueue.acquireReceive(As2FileStore.hash(key.getBytes(StandardCharsets.UTF_8)), owner, 120000);
                 if (!claimed) {
                     rejectedCount.increment();
-                    recordReceiveFailure(headers, "RECEIVE_REJECTED", "相同报文正在处理；返回HTTP 503，可稍后重试", wire.length);
+                    recordReceiveFailure(headers, "RECEIVE_REJECTED", "相同报文正在处理；返回HTTP 503，可稍后重试", wireBytes);
                     return new SynchronousAs2Channel.HttpReply(503, Map.of("Retry-After", List.of("2")), new byte[0]);
                 }
             }
             synchronized (receiveLocks[Math.floorMod(key.hashCode(), receiveLocks.length)]) {
-                return receiveAccepted(headers, wire, remote);
+                return receiveAcceptedStream(headers, wireFile, wireBytes, remote);
             }
+        } catch (BoundedInputStream.PayloadTooLargeException tooLarge) {
+            rejectedCount.increment();
+            recordReceiveFailure(headers, "RECEIVE_REJECTED", "AS2报文或解压后内容超出安全大小上限；已流式熔断拦截", wireBytes);
+            if (exceptionHub != null) {
+                try {
+                    String partnerCode = resolvePartnerCode(headers);
+                    exceptionHub.recordFailure(partnerCode, "AS2", "AS2_RX", UUID.randomUUID().toString(), "", "AS2_PAYLOAD_TOO_LARGE", tooLarge.getMessage());
+                } catch (Exception ignored) {}
+            }
+            return new SynchronousAs2Channel.HttpReply(413, Map.of(), new byte[0]);
         } catch (Exception e) {
             log.warn("EDI_FAILURE stage=as2-receive attempt={} evidence={}", owner, TechnicalFailure.capture(e));
-            recordReceiveFailure(headers, "RECEIVE_FAILED", e instanceof SecurityException ? "来源IP未通过伙伴白名单校验" : "接收失败：身份、协议配置或持久化异常，请核对服务日志", wire.length);
+            recordReceiveFailure(headers, "RECEIVE_FAILED", e instanceof SecurityException ? "来源IP或回调地址未通过安全白名单校验" : "接收失败：身份、协议配置或持久化异常，请核对服务日志", wireBytes);
             throw e;
         } finally {
             try {
@@ -418,57 +628,176 @@ public class As2Runtime {
         }
     }
 
-    private SynchronousAs2Channel.HttpReply receiveAccepted(Map<String, List<String>> headers, byte[] wire, String remote) throws Exception {
+    private synchronized boolean saveReceivedStream(String code, StreamingAs2Channel.StreamReceived r) throws Exception {
+        if (r.payloadBytes() <= SynchronousAs2Channel.MAX_BYTES) {
+            byte[] payload = Files.readAllBytes(r.payloadFile());
+            return saveReceived(code, new SynchronousAs2Channel.Received(r.messageId(), payload, r.signed(), r.encrypted()));
+        }
+        String key = receivedKey(code, r.messageId());
+        String file = "inbox/" + key + ".json";
+        String hash = sha256File(r.payloadFile());
+        var old = store.read(file, StoredPayload.class);
+        if (old != null && !old.hash().equals(hash)) {
+            throw new IllegalArgumentException("相同 Message-ID 的内容不同");
+        }
+        Path largeDir = store.root().resolve("inbox-large");
+        Files.createDirectories(largeDir);
+        Path targetBlob = largeDir.resolve(key + ".x12");
+        if (old == null) {
+            Files.copy(r.payloadFile(), targetBlob, StandardCopyOption.REPLACE_EXISTING);
+            store.write(file, new StoredPayload(r.messageId(), hash, new byte[0], r.signed(), r.encrypted()));
+            if (x12 != null && r.payloadBytes() <= 64L * 1024 * 1024) {
+                x12.inbound(code, key, Files.readAllBytes(targetBlob));
+            }
+        }
+        byte[] headSample;
+        try (InputStream in = Files.newInputStream(r.payloadFile())) {
+            headSample = in.readNBytes(65536);
+        }
+        store.write("metadata/" + key + ".json", classify(headSample));
+        int reportedBytes = (int) Math.min(Integer.MAX_VALUE, r.payloadBytes());
+        if (store.read("events/" + key + ".json", Event.class) == null) {
+            event(code, "IN", r.messageId(), "RECEIVED", "大文件流式验签/解密并落盘完成（" + r.payloadBytes() + " bytes）", hash, reportedBytes, key);
+        }
+        return old != null;
+    }
+
+    private static String sha256File(Path path) throws Exception {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        byte[] buf = new byte[8192];
+        try (InputStream in = Files.newInputStream(path)) {
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                digest.update(buf, 0, n);
+            }
+        }
+        return HexFormat.of().formatHex(digest.digest());
+    }
+
+    private String resolvePartnerCode(Map<String, List<String>> headers) {
+        try {
+            String from = singleHeader(headers, "AS2-From");
+            String to = singleHeader(headers, "AS2-To");
+            var m = partners.list().stream()
+                    .filter(p -> Objects.equals(p.getAs2Id(), from) && Objects.equals(p.getSelfAs2Id(), to))
+                    .toList();
+            return m.size() == 1 ? m.get(0).getPartnerCode() : "_UNMATCHED";
+        } catch (Exception ignored) {
+            return "_UNMATCHED";
+        }
+    }
+
+    private SynchronousAs2Channel.HttpReply receiveAcceptedStream(
+            Map<String, List<String>> headers, Path wireFile, int wireLength, String remote) throws Exception {
         String from = singleHeader(headers, "AS2-From"), to = singleHeader(headers, "AS2-To");
         var matching = partners.list().stream().filter(p -> p.getAs2Id().equals(from) && p.getSelfAs2Id().equals(to)).toList();
         if (matching.size() != 1)
             throw new IllegalArgumentException("未知 AS2 身份组合");
         var partner = matching.get(0);
-        var channel = channel(partner);
+        var channel = streamingChannel(partner);
         var policy = policy(partner.getPartnerCode());
         boolean allowed = allowEmptyCidr && policy.allowedCidrs().isEmpty();
         for (String cidr : policy.allowedCidrs()) if (matchesCidr(remote, cidr))
             allowed = true;
         if (!allowed)
             throw new SecurityException("来源 IP 不在伙伴白名单中");
+
+        String asyncDeliveryUrl = StreamingAs2Channel.optionalHeader(headers, "Receipt-Delivery-Option");
+        if (asyncDeliveryUrl != null) {
+            try {
+                As2CallbackUrlPolicy.validateAllowedCallback(asyncDeliveryUrl, policy.allowedAsyncMdnUrls());
+            } catch (RuntimeException ssrfBlocked) {
+                rejectedCount.increment();
+                recordReceiveFailure(headers, "RECEIVE_REJECTED", "异步MDN回调地址未通过防SSRF白名单校验：" + ssrfBlocked.getMessage(), wireLength);
+                if (exceptionHub != null) {
+                    try {
+                        exceptionHub.recordFailure(partner.getPartnerCode(), "AS2", "AS2_RX", UUID.randomUUID().toString(), "", "AS2_SSRF_BLOCKED", ssrfBlocked.getMessage());
+                    } catch (Exception ignored) {}
+                }
+                return new SynchronousAs2Channel.HttpReply(403, Map.of(), new byte[0]);
+            }
+            if (asyncMdnRepo == null) {
+                recordReceiveFailure(headers, "RECEIVE_REJECTED", "异步MDN回推队列未初始化，拒绝接收异步MDN请求", wireLength);
+                return new SynchronousAs2Channel.HttpReply(503, Map.of(), new byte[0]);
+            }
+        }
+
+        String msgId = singleHeader(headers, "Message-ID");
+        String eventKey = receivedKey(partner.getPartnerCode(), msgId);
         var accepted = new AtomicBoolean();
         var duplicate = new AtomicBoolean();
-        var reply = channel.receive(headers, wire, r -> {
-            duplicate.set(saveReceived(partner.getPartnerCode(), r));
+        var asyncOutboxQueued = new AtomicBoolean();
+
+        var reply = channel.receiveStream(headers, wireFile, r -> {
+            duplicate.set(saveReceivedStream(partner.getPartnerCode(), r));
             accepted.set(true);
+        }, (callbackUrl, mdnHeaders, mdnBody) -> {
+            long now = System.currentTimeMillis();
+            String outboxEventId = accepted.get() ? eventKey : UUID.randomUUID().toString();
+            asyncMdnRepo.enqueueOutbox(new MdnOutboxTask(
+                    UUID.randomUUID().toString(),
+                    RbacModels.DEFAULT_ORG_ID,
+                    partner.getPartnerCode(),
+                    outboxEventId,
+                    msgId,
+                    callbackUrl,
+                    mdnHeaders,
+                    mdnBody,
+                    MdnOutboxStatus.PENDING,
+                    0,
+                    5,
+                    now,
+                    null,
+                    "",
+                    now,
+                    now));
+            asyncOutboxQueued.set(true);
         });
+
         if (accepted.get()) {
-            String file = "receipts/" + receivedKey(partner.getPartnerCode(), singleHeader(headers, "Message-ID")) + ".json";
+            String file = "receipts/" + eventKey + ".json";
             var old = store.read(file, StoredReceipt.class);
-            String receiptEventId = receivedKey(partner.getPartnerCode(), singleHeader(headers, "Message-ID"));
+            String receiptEventId = eventKey;
             if (duplicate.get()) {
-                String original = receivedKey(partner.getPartnerCode(), singleHeader(headers, "Message-ID"));
                 String attempt = UUID.randomUUID().toString();
                 receiptEventId = attempt;
-                var payload = store.read("inbox/" + original + ".json", StoredPayload.class);
-                store.write("metadata/" + attempt + ".json", classify(payload.payload()));
-                event(partner.getPartnerCode(), "IN", singleHeader(headers, "Message-ID"), "DUPLICATE_RECEIVED", "重复接收：签名/解密通过；关联原报文记录 " + original + "；复用回执，不重复创建订单", payload.hash(), payload.payload().length, attempt);
+                var payload = store.read("inbox/" + eventKey + ".json", StoredPayload.class);
+                var meta = store.read("metadata/" + eventKey + ".json", MessageMetadata.class);
+                if (meta != null) {
+                    store.write("metadata/" + attempt + ".json", meta);
+                }
+                int len = payload != null && payload.payload() != null ? payload.payload().length : wireLength;
+                event(partner.getPartnerCode(), "IN", msgId, "DUPLICATE_RECEIVED", "重复接收：签名/解密通过；关联原报文记录 " + eventKey + "；复用回执，不重复创建订单", payload == null ? "" : payload.hash(), len, attempt);
+            }
+            if (asyncDeliveryUrl != null && asyncOutboxQueued.get()) {
+                if (orderQueue != null) {
+                    orderQueue.enqueue(eventKey, partner.getPartnerCode(), msgId);
+                    store.queued(eventKey);
+                }
+                if (portArchive != null) capturePortCommunication(event(partner.getPartnerCode(), receiptEventId));
+                return reply;
             }
             if (duplicate.get() && old != null) {
                 if (orderQueue != null) {
-                    orderQueue.enqueue(receivedKey(partner.getPartnerCode(), singleHeader(headers, "Message-ID")), partner.getPartnerCode(), singleHeader(headers, "Message-ID"));
-                    store.queued(receivedKey(partner.getPartnerCode(), singleHeader(headers, "Message-ID")));
+                    orderQueue.enqueue(eventKey, partner.getPartnerCode(), msgId);
+                    store.queued(eventKey);
                 }
-                exchanges.saveMdn(new IAs2ExchangeRepository.Mdn(receiptEventId,partner.getPartnerCode(),"OUT",Instant.now().toString(),old.status(),old.headers(),old.body()));
-                if(portArchive!=null)capturePortCommunication(event(partner.getPartnerCode(),receiptEventId));
+                exchanges.saveMdn(new IAs2ExchangeRepository.Mdn(receiptEventId, partner.getPartnerCode(), "OUT", Instant.now().toString(), old.status(), old.headers(), old.body()));
+                if (portArchive != null) capturePortCommunication(event(partner.getPartnerCode(), receiptEventId));
                 return new SynchronousAs2Channel.HttpReply(old.status(), old.headers(), old.body());
             }
             // Persist the MDN before returning it. No positive HTTP response if this fails.
             store.write(file, new StoredReceipt(reply.status(), reply.headers(), reply.body()));
-            exchanges.saveMdn(new IAs2ExchangeRepository.Mdn(receiptEventId,partner.getPartnerCode(),"OUT",Instant.now().toString(),reply.status(),reply.headers(),reply.body()));
-            if(portArchive!=null)capturePortCommunication(event(partner.getPartnerCode(),receiptEventId));
+            exchanges.saveMdn(new IAs2ExchangeRepository.Mdn(receiptEventId, partner.getPartnerCode(), "OUT", Instant.now().toString(), reply.status(), reply.headers(), reply.body()));
+            if (portArchive != null) capturePortCommunication(event(partner.getPartnerCode(), receiptEventId));
             if (orderQueue != null) {
-                orderQueue.enqueue(receivedKey(partner.getPartnerCode(), singleHeader(headers, "Message-ID")), partner.getPartnerCode(), singleHeader(headers, "Message-ID"));
-                store.queued(receivedKey(partner.getPartnerCode(), singleHeader(headers, "Message-ID")));
+                orderQueue.enqueue(eventKey, partner.getPartnerCode(), msgId);
+                store.queued(eventKey);
             }
         } else {
-            var failure = event(partner.getPartnerCode(), "IN", singleHeader(headers, "Message-ID"), "MDN_NEGATIVE", "验签、解密、安全策略或文件落盘失败；返回否定MDN", As2FileStore.hash(wire), wire.length, null);
-            exchanges.saveMdn(new IAs2ExchangeRepository.Mdn(failure.id(),partner.getPartnerCode(),"OUT",Instant.now().toString(),reply.status(),reply.headers(),reply.body()));
+            String wireHash = sha256File(wireFile);
+            var failure = event(partner.getPartnerCode(), "IN", msgId, "MDN_NEGATIVE", "验签、解密、安全策略或文件落盘失败；返回否定MDN", wireHash, wireLength, null);
+            exchanges.saveMdn(new IAs2ExchangeRepository.Mdn(failure.id(), partner.getPartnerCode(), "OUT", Instant.now().toString(), reply.status(), reply.headers(), reply.body()));
         }
         return reply;
     }
@@ -524,29 +853,52 @@ public class As2Runtime {
         return dispatch(code, payload, false, true);
     }
 
+    /** Durable 810 invoice worker entry point using the shared AS2 + 997 tracking pipeline. */
+    public Event sendInvoice(String code, byte[] payload) throws Exception {
+        if (payload.length == 0 || payload.length > SynchronousAs2Channel.MAX_BYTES || !classify(payload).docTypes().equals(List.of("810")))
+            throw new IllegalArgumentException("发票发送仅支持有效810报文");
+        return dispatch(code, payload, false, true);
+    }
+
     public Event sendFunctionalAck(String code, byte[] payload, String sourceEventId) throws Exception {
         if (!As2Runtime.classify(payload).docTypes().equals(List.of("997"))) throw new IllegalArgumentException("功能回执必须为997");
         return dispatch(code,payload,true,false,sourceEventId);
     }
     /** Large, already validated 846 file; original is durably retained by the inventory repository. */
     public Event sendInventoryFile(String code,String id,Path file,String hash,X12Interchange envelope) throws Exception {
-        var partner=partners.get(code);int size=Math.toIntExact(Files.size(file));
+        var partner=partners.get(code);int size=(int)Math.min(Integer.MAX_VALUE, Files.size(file));
         try { OutboundDocumentPolicy.requireEnvelopeMatches(envelope, partner); }
         catch (IllegalArgumentException mismatch) {
             return event(code,"OUT",null,"SEND_FAILED","X12冻结身份已改变，未发送库存报文",hash,size,id);
         }
         store.write("metadata/"+id+".json",new MessageMetadata(List.of("846"),List.of()));
         event(code,"OUT",null,"SENDING","正在发送完整846库存文件",hash,size,id);
-        final SynchronousAs2Channel channel;
-        try {channel=channel(partner);x12.outgoingEnvelope(code,id,envelope);}catch(Exception e){logFailure("as2-inventory-config",code,id,e);return event(code,"OUT",null,"SEND_FAILED","AS2或997配置检查失败，未发送",hash,size,id);}
+        final StreamingAs2Channel channel;
+        try {channel=streamingChannel(partner);if(x12!=null)x12.outgoingEnvelope(code,id,envelope);}catch(Exception e){logFailure("as2-inventory-config",code,id,e);return event(code,"OUT",null,"SEND_FAILED","AS2或997配置检查失败，未发送",hash,size,id);}
         var messageId=new AtomicReference<String>();
         try {
-            var result=channel.sendFile(URI.create(partner.getAs2Url()),file,new SynchronousAs2Channel.ExchangeObserver(){
-                public void request(String value){messageId.set(value);try{event(code,"OUT",value,"SENDING","完整846已进入AS2发送",hash,size,id);}catch(Exception e){throw new IllegalStateException(e);}}
-                public void mdn(String value,SynchronousAs2Channel.HttpReply reply){try{exchanges.saveMdn(new IAs2ExchangeRepository.Mdn(id,code,"IN",Instant.now().toString(),reply.status(),reply.headers(),reply.body()));}catch(Exception e){throw new IllegalStateException("MDN原文保存失败",e);}}
+            var result=channel.sendFile(URI.create(partner.getAs2Url()),file,new StreamingAs2Channel.AsyncExchangeObserver(){
+                @Override public void request(String value){messageId.set(value);try{event(code,"OUT",value,"SENDING","完整846已进入AS2发送",hash,size,id);}catch(Exception e){throw new IllegalStateException(e);}}
+                @Override public void pendingAsyncMdn(String value, String expectedMic) {
+                    registerPendingAsyncMdn(code, id, "846", value, expectedMic, partner.isMdnSigned());
+                }
+                @Override public void mdn(String value,SynchronousAs2Channel.HttpReply reply){try{exchanges.saveMdn(new IAs2ExchangeRepository.Mdn(id,code,"IN",Instant.now().toString(),reply.status(),reply.headers(),reply.body()));}catch(Exception e){throw new IllegalStateException("MDN原文保存失败",e);}}
             });
+            if (result.asyncPending()) {
+                Event already = alreadyFinalizedAsyncEvent(code, id);
+                if (already != null) {
+                    return already;
+                }
+                return event(code,"OUT",result.messageId(),"WAITING_MDN","完整846已发送并请求异步MDN回执，等待伙伴回调 /api/as2/mdn；禁止自动重发",hash,size,id);
+            }
+            if (partner.getMdnMode() == EdiEnum.MdnMode.NONE) {
+                return event(code,"OUT",result.messageId(),"SENT_NO_MDN","完整846已发送（伙伴不要求MDN）",hash,size,id);
+            }
             return event(code,"OUT",result.messageId(),"MDN_VERIFIED","完整846已发送，MDN签名、MIC及processed通过；997状态独立跟踪",hash,size,id);
-        }catch(Exception e){logFailure("as2-inventory-send",code,id,e);return event(code,"OUT",messageId.get(),"UNCONFIRMED","未取得有效MDN；送达情况待核对，禁止自动重发",hash,size,id);}
+        }catch(Exception e){
+            cancelPendingAsyncMdnIfWaiting(id, e.getMessage());
+            logFailure("as2-inventory-send",code,id,e);return event(code,"OUT",messageId.get(),"UNCONFIRMED","未取得有效MDN；送达情况待核对，禁止自动重发",hash,size,id);
+        }
     }
     private Event dispatch(String code, byte[] payload, boolean ack, boolean business) throws Exception {
         return dispatch(code,payload,ack,business,null);
@@ -559,12 +911,14 @@ public class As2Runtime {
         String id = UUID.randomUUID().toString();
         exchanges.saveOutbound(new IAs2ExchangeRepository.Outbound(id,code,sourceEventId,null,Instant.now().toString(),payload));
         var messageId = new AtomicReference<String>();
+        var metadata = classify(payload);
+        String docType = metadata.docTypes().isEmpty() ? "AS2" : metadata.docTypes().get(0);
         // Durable send intent first. Failure never triggers an automatic resend.
-        store.write("metadata/" + id + ".json", classify(payload));
+        store.write("metadata/" + id + ".json", metadata);
         event(code, "OUT", null, "SENDING", "正在向已配置伙伴地址发送", hash, payload.length, id);
-        final SynchronousAs2Channel channel;
+        final StreamingAs2Channel channel;
         try {
-            channel = channel(partner);
+            channel = streamingChannel(partner);
         } catch (Exception e) {
             logFailure("as2-channel", code, id, e);
             return event(code, "OUT", null, "SEND_FAILED", "AS2协议或证书配置检查失败，未发送", hash, payload.length, id);
@@ -578,22 +932,387 @@ public class As2Runtime {
             }
         }
         try {
-            var result = channel.send(URI.create(partner.getAs2Url()), payload, new SynchronousAs2Channel.ExchangeObserver() {
+            var result = channel.sendBytes(URI.create(partner.getAs2Url()), payload, new StreamingAs2Channel.AsyncExchangeObserver() {
+                @Override
                 public void request(String value) {
                     messageId.set(value);
                     try { exchanges.saveOutbound(new IAs2ExchangeRepository.Outbound(id,code,sourceEventId,value,Instant.now().toString(),payload)); }
                     catch (Exception e) { throw new IllegalStateException("发送原文存档失败",e); }
                 }
+                @Override
+                public void pendingAsyncMdn(String value, String expectedMic) {
+                    registerPendingAsyncMdn(code, id, docType, value, expectedMic, partner.isMdnSigned());
+                }
+                @Override
                 public void mdn(String value, SynchronousAs2Channel.HttpReply reply) {
                     try { exchanges.saveMdn(new IAs2ExchangeRepository.Mdn(id,code,"IN",Instant.now().toString(),reply.status(),reply.headers(),reply.body())); }
                     catch (Exception e) { throw new IllegalStateException("MDN原文存档失败",e); }
                 }
             });
+            if (result.asyncPending()) {
+                Event already = alreadyFinalizedAsyncEvent(code, id);
+                if (already != null) {
+                    return already;
+                }
+                return event(code, "OUT", result.messageId(), "WAITING_MDN", "已向伙伴发送AS2报文并请求异步MDN回执，等待伙伴回调 /api/as2/mdn；请勿自动重发", hash, payload.length, id);
+            }
+            if (partner.getMdnMode() == EdiEnum.MdnMode.NONE) {
+                return event(code, "OUT", result.messageId(), "SENT_NO_MDN", "已向伙伴发送AS2报文（伙伴配置不要求MDN）", hash, payload.length, id);
+            }
             return event(code, "OUT", result.messageId(), "MDN_VERIFIED", "签名/Original-Message-ID/MIC及processed回执通过；不代表997或业务接收", hash, payload.length, id);
         } catch (Exception e) {
+            cancelPendingAsyncMdnIfWaiting(id, e.getMessage());
             logFailure("as2-send-mdn", code, id, e);
             return event(code, "OUT", messageId.get(), "UNCONFIRMED", "未取得有效成功MDN，送达情况待核对；请勿自动重发", hash, payload.length, id);
         }
+    }
+
+    private void registerPendingAsyncMdn(
+            String partnerCode,
+            String eventId,
+            String docType,
+            String messageId,
+            String expectedMic,
+            boolean requireSignedMdn) {
+        var repo = this.asyncMdnRepo;
+        if (repo == null) {
+            throw new IllegalStateException("异步MDN仓储未启用");
+        }
+        long now = System.currentTimeMillis();
+        long dueAt = now + Math.max(1, asyncMdnTimeoutMinutes) * 60_000L;
+        repo.upsertWaiting(new PendingAsyncMdn(
+                UUID.randomUUID().toString(),
+                RbacModels.DEFAULT_ORG_ID,
+                partnerCode,
+                eventId,
+                docType,
+                "",
+                messageId,
+                Objects.toString(expectedMic, ""),
+                requireSignedMdn,
+                dueAt,
+                AsyncMdnStatus.WAITING_MDN,
+                null,
+                "",
+                "等待伙伴异步MDN回执",
+                now,
+                now));
+    }
+
+    /**
+     * 接收伙伴异步回推的 MDN（POST /api/as2/mdn），完成来源 IP 校验、签名校核、Original-Message-ID 关联、
+     * MIC 比对、幂等去重与上游业务任务状态推进。
+     */
+    public SynchronousAs2Channel.HttpReply receiveAsyncMdn(
+            Map<String, List<String>> headers, byte[] wire, String remote) throws Exception {
+        if (asyncMdnRepo == null) {
+            return new SynchronousAs2Channel.HttpReply(503, Map.of(), new byte[0]);
+        }
+        String from;
+        String to;
+        try {
+            from = singleHeader(headers, "AS2-From");
+            to = singleHeader(headers, "AS2-To");
+        } catch (IllegalArgumentException ex) {
+            recordReceiveFailure(headers, "RECEIVE_REJECTED", "异步MDN请求头缺失AS2身份", wire == null ? 0 : wire.length);
+            return new SynchronousAs2Channel.HttpReply(400, Map.of(), new byte[0]);
+        }
+        var matching = partners.list().stream()
+                .filter(p -> Objects.equals(p.getAs2Id(), from) && Objects.equals(p.getSelfAs2Id(), to))
+                .toList();
+        if (matching.size() != 1) {
+            recordReceiveFailure(headers, "RECEIVE_REJECTED", "异步MDN身份组合未知", wire == null ? 0 : wire.length);
+            return new SynchronousAs2Channel.HttpReply(403, Map.of(), new byte[0]);
+        }
+        var partner = matching.get(0);
+        if (!partner.isEnabled()) {
+            return new SynchronousAs2Channel.HttpReply(403, Map.of(), new byte[0]);
+        }
+        String code = partner.getPartnerCode();
+        var policy = policy(code);
+        if (policy == null) {
+            return new SynchronousAs2Channel.HttpReply(403, Map.of(), new byte[0]);
+        }
+        boolean ipAllowed = allowEmptyCidr && policy.allowedCidrs().isEmpty();
+        for (String cidr : policy.allowedCidrs()) {
+            if (matchesCidr(remote, cidr)) {
+                ipAllowed = true;
+            }
+        }
+        if (!ipAllowed) {
+            recordReceiveFailure(headers, "RECEIVE_REJECTED", "异步MDN来源IP不在伙伴白名单中", wire == null ? 0 : wire.length);
+            if (exceptionHub != null) {
+                exceptionHub.recordFailure(code, "AS2", "AS2_RX", UUID.randomUUID().toString(), "", "AS2_IP_DENIED", "异步MDN来源IP未命中白名单: " + remote);
+            }
+            return new SynchronousAs2Channel.HttpReply(403, Map.of(), new byte[0]);
+        }
+
+        List<X509Certificate> verifyCerts = loadPartnerVerifyCertificates(code);
+        StreamingAs2Channel.VerifiedAsyncMdn verified;
+        try {
+            verified = StreamingAs2Channel.verifyIncomingAsyncMdn(
+                    partner.getAs2Id(),
+                    partner.getSelfAs2Id(),
+                    headers,
+                    wire,
+                    partner.isMdnSigned(),
+                    verifyCerts);
+        } catch (StreamingAs2Channel.MdnVerificationException mve) {
+            recordReceiveFailure(headers, "RECEIVE_REJECTED", mve.getMessage(), wire == null ? 0 : wire.length);
+            if (exceptionHub != null) {
+                exceptionHub.recordFailure(code, "AS2", "AS2_RX", UUID.randomUUID().toString(), "", mve.errorCode(), mve.getMessage());
+            }
+            return new SynchronousAs2Channel.HttpReply(400, Map.of(), new byte[0]);
+        }
+
+        var pendingOpt = asyncMdnRepo.findByPartnerAndMessageId(code, verified.originalMessageId());
+        if (pendingOpt.isEmpty()) {
+            recordReceiveFailure(headers, "RECEIVE_REJECTED", "异步MDN Original-Message-ID 未匹配任何待回执记录: " + verified.originalMessageId(), wire.length);
+            if (exceptionHub != null) {
+                exceptionHub.recordFailure(code, "AS2", "AS2_RX", UUID.randomUUID().toString(), "", "AS2_MDN_REJECTED", "未知或伪造的 Original-Message-ID: " + verified.originalMessageId());
+            }
+            return new SynchronousAs2Channel.HttpReply(400, Map.of(), new byte[0]);
+        }
+        PendingAsyncMdn pending = pendingOpt.get();
+        if (pending.requireSignedMdn() && !verified.signed()) {
+            recordReceiveFailure(headers, "RECEIVE_REJECTED", "该笔出站要求签名MDN，拒绝未签名异步MDN", wire.length);
+            return new SynchronousAs2Channel.HttpReply(400, Map.of(), new byte[0]);
+        }
+        // Idempotent replay of an already verified async MDN returns 200 OK without re-mutating upstream jobs.
+        if (pending.status() == AsyncMdnStatus.MDN_VERIFIED) {
+            return new SynchronousAs2Channel.HttpReply(200, Map.of(), new byte[0]);
+        }
+        if (pending.status() != AsyncMdnStatus.WAITING_MDN) {
+            return new SynchronousAs2Channel.HttpReply(200, Map.of(), new byte[0]);
+        }
+
+        long now = System.currentTimeMillis();
+        var existingEvent = store.read("events/" + pending.eventId() + ".json", Event.class);
+        String payloadHash = existingEvent == null ? "" : existingEvent.payloadHash();
+        int payloadBytes = existingEvent == null ? 0 : existingEvent.bytes();
+
+        if (!StreamingAs2Channel.micMatches(pending.expectedMic(), verified.receivedMic())) {
+            String detail = "异步MDN摘要（MIC）不匹配：expected=" + pending.expectedMic() + ", received=" + verified.receivedMic();
+            if (asyncMdnRepo.transitionStatus(
+                    pending.id(), AsyncMdnStatus.WAITING_MDN, AsyncMdnStatus.MDN_NEGATIVE, pending.eventId(), verified.disposition(), detail, now)) {
+                exchanges.saveMdn(new IAs2ExchangeRepository.Mdn(pending.eventId(), code, "IN", Instant.now().toString(), 200, headers, wire));
+                event(code, "OUT", pending.messageId(), "MDN_NEGATIVE", detail, payloadHash, payloadBytes, pending.eventId());
+                propagateAsyncMdnToUpstream(code, pending.eventId(), false, "UNCONFIRMED", detail);
+                if (exceptionHub != null) {
+                    exceptionHub.recordFailure(code, pending.docType(), "AS2_TX", pending.eventId(), "", "AS2_MIC_MISMATCH", detail);
+                }
+            }
+            return new SynchronousAs2Channel.HttpReply(200, Map.of(), new byte[0]);
+        }
+
+        if (!verified.disposition().matches("(?i).*;\\s*processed\\s*")) {
+            String detail = "伙伴异步MDN返回否定或带错回执：" + verified.disposition();
+            if (asyncMdnRepo.transitionStatus(
+                    pending.id(), AsyncMdnStatus.WAITING_MDN, AsyncMdnStatus.MDN_NEGATIVE, pending.eventId(), verified.disposition(), detail, now)) {
+                exchanges.saveMdn(new IAs2ExchangeRepository.Mdn(pending.eventId(), code, "IN", Instant.now().toString(), 200, headers, wire));
+                event(code, "OUT", pending.messageId(), "MDN_NEGATIVE", detail, payloadHash, payloadBytes, pending.eventId());
+                propagateAsyncMdnToUpstream(code, pending.eventId(), false, "UNCONFIRMED", detail);
+                if (exceptionHub != null) {
+                    exceptionHub.recordFailure(code, pending.docType(), "AS2_TX", pending.eventId(), "", "AS2_MDN_REJECTED", detail);
+                }
+            }
+            return new SynchronousAs2Channel.HttpReply(200, Map.of(), new byte[0]);
+        }
+
+        String okDetail = "异步MDN签名、Original-Message-ID、MIC及processed校验通过；997状态独立跟踪";
+        if (asyncMdnRepo.transitionStatus(
+                pending.id(), AsyncMdnStatus.WAITING_MDN, AsyncMdnStatus.MDN_VERIFIED, pending.eventId(), verified.disposition(), okDetail, now)) {
+            exchanges.saveMdn(new IAs2ExchangeRepository.Mdn(pending.eventId(), code, "IN", Instant.now().toString(), 200, headers, wire));
+            event(code, "OUT", pending.messageId(), "MDN_VERIFIED", okDetail, payloadHash, payloadBytes, pending.eventId());
+            propagateAsyncMdnToUpstream(code, pending.eventId(), true, "SENT", okDetail);
+        }
+        return new SynchronousAs2Channel.HttpReply(200, Map.of(), new byte[0]);
+    }
+
+    public boolean isRemoteAddressAllowed(Map<String, List<String>> headers, String remote) {
+        try {
+            String from = singleHeader(headers, "AS2-From");
+            String to = singleHeader(headers, "AS2-To");
+            var matching = partners.list().stream()
+                    .filter(p -> Objects.equals(p.getAs2Id(), from) && Objects.equals(p.getSelfAs2Id(), to))
+                    .toList();
+            if (matching.size() != 1) {
+                return true;
+            }
+            var partner = matching.get(0);
+            if (!partner.isEnabled()) {
+                return false;
+            }
+            var policy = policy(partner.getPartnerCode());
+            if (policy == null) {
+                return false;
+            }
+            if (allowEmptyCidr && policy.allowedCidrs().isEmpty()) {
+                return true;
+            }
+            for (String cidr : policy.allowedCidrs()) {
+                if (matchesCidr(remote, cidr)) {
+                    return true;
+                }
+            }
+            return false;
+        } catch (Exception ex) {
+            return true;
+        }
+    }
+
+    public void reconcileAsyncMdnIfFinalized(String partnerCode, String eventId) {
+        if (asyncMdnRepo == null || eventId == null || eventId.isBlank()) {
+            return;
+        }
+        asyncMdnRepo.findByEventId(eventId).ifPresent(pending -> {
+            if (pending.status() == AsyncMdnStatus.MDN_VERIFIED) {
+                propagateAsyncMdnToUpstream(partnerCode, eventId, true, "SENT", pending.detail());
+            } else if (pending.status() == AsyncMdnStatus.MDN_NEGATIVE || pending.status() == AsyncMdnStatus.MDN_TIMEOUT) {
+                propagateAsyncMdnToUpstream(partnerCode, eventId, false, "UNCONFIRMED", pending.detail());
+            }
+        });
+    }
+
+    private Event alreadyFinalizedAsyncEvent(String partnerCode, String eventId) {
+        if (asyncMdnRepo == null) {
+            return null;
+        }
+        var opt = asyncMdnRepo.findByEventId(eventId);
+        if (opt.isPresent() && opt.get().status() != AsyncMdnStatus.WAITING_MDN) {
+            try {
+                return event(partnerCode, eventId);
+            } catch (Exception ignored) {
+            }
+        }
+        return null;
+    }
+
+    private void cancelPendingAsyncMdnIfWaiting(String eventId, String reason) {
+        if (asyncMdnRepo == null) {
+            return;
+        }
+        try {
+            asyncMdnRepo.findByEventId(eventId).ifPresent(pending -> {
+                if (pending.status() == AsyncMdnStatus.WAITING_MDN) {
+                    asyncMdnRepo.transitionStatus(
+                            pending.id(),
+                            AsyncMdnStatus.WAITING_MDN,
+                            AsyncMdnStatus.MDN_NEGATIVE,
+                            eventId,
+                            "",
+                            "发送异常中断，取消异步MDN等待：" + Objects.toString(reason, ""),
+                            System.currentTimeMillis());
+                }
+            });
+        } catch (Exception ignored) {
+        }
+    }
+
+    public boolean expireWaitingAsyncMdn(PendingAsyncMdn pending, long now) {
+        if (asyncMdnRepo == null || pending == null) {
+            return false;
+        }
+        String detail = "等待伙伴异步MDN回执超时（Message-ID=" + pending.messageId() + "），送达状态不明；严禁自动重发";
+        if (!asyncMdnRepo.transitionStatus(
+                pending.id(), AsyncMdnStatus.WAITING_MDN, AsyncMdnStatus.MDN_TIMEOUT, null, "", detail, now)) {
+            return false;
+        }
+        try {
+            var existingEvent = store.read("events/" + pending.eventId() + ".json", Event.class);
+            String payloadHash = existingEvent == null ? "" : existingEvent.payloadHash();
+            int payloadBytes = existingEvent == null ? 0 : existingEvent.bytes();
+            event(pending.partnerCode(), "OUT", pending.messageId(), "UNCONFIRMED", detail, payloadHash, payloadBytes, pending.eventId());
+        } catch (Exception ex) {
+            logFailure("as2-async-mdn-timeout", pending.partnerCode(), pending.eventId(), ex);
+        }
+        propagateAsyncMdnToUpstream(pending.partnerCode(), pending.eventId(), false, "UNCONFIRMED", detail);
+        if (exceptionHub != null) {
+            try {
+                exceptionHub.recordFailure(
+                        pending.partnerCode(),
+                        pending.docType(),
+                        "AS2_TX",
+                        pending.eventId(),
+                        "",
+                        "AS2_ASYNC_MDN_TIMEOUT",
+                        detail);
+            } catch (Exception ignored) {
+            }
+        }
+        return true;
+    }
+
+    public void recordDeliveredOutboundAsyncMdn(MdnOutboxTask task, int httpStatus) {
+        try {
+            exchanges.saveMdn(new IAs2ExchangeRepository.Mdn(
+                    task.eventId(),
+                    task.partnerCode(),
+                    "OUT",
+                    Instant.now().toString(),
+                    httpStatus,
+                    task.headers(),
+                    task.body()));
+            String file = "receipts/" + task.eventId() + ".json";
+            store.write(file, new StoredReceipt(httpStatus, task.headers(), task.body()));
+            if (portArchive != null) {
+                capturePortCommunication(event(task.partnerCode(), task.eventId()));
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void propagateAsyncMdnToUpstream(
+            String partnerCode, String eventId, boolean verified, String targetStatus, String detail) {
+        if (inventoryRepo != null) {
+            try {
+                var invJob = inventoryRepo.forEvent(partnerCode, eventId);
+                if (invJob != null && "WAITING_MDN".equals(invJob.status())) {
+                    inventoryRepo.transition(invJob.id(), "WAITING_MDN", targetStatus, invJob.items(), detail, eventId);
+                }
+            } catch (Exception ex) {
+                log.warn("更新846异步MDN状态失败 partner={} event={}: {}", partnerCode, eventId, ex.getMessage());
+            }
+        }
+        if (order855Repo != null) {
+            try {
+                order855Repo.completeAsyncMdn(partnerCode, eventId, targetStatus, detail);
+            } catch (Exception ex) {
+                log.warn("更新855异步MDN状态失败 partner={} event={}: {}", partnerCode, eventId, ex.getMessage());
+            }
+        }
+        if (order856Repo != null) {
+            try {
+                order856Repo.completeAsyncMdn(partnerCode, eventId, targetStatus, detail);
+            } catch (Exception ex) {
+                log.warn("更新856异步MDN状态失败 partner={} event={}: {}", partnerCode, eventId, ex.getMessage());
+            }
+        }
+        for (AsyncMdnUpstreamListener listener : upstreamListeners) {
+            try {
+                listener.onAsyncMdnFinalized(partnerCode, eventId, verified, targetStatus, detail);
+            } catch (Exception ex) {
+                log.warn("通知上游异步MDN监听器失败 partner={} event={}: {}", partnerCode, eventId, ex.getMessage());
+            }
+        }
+    }
+
+    private List<X509Certificate> loadPartnerVerifyCertificates(String partnerCode) throws Exception {
+        var cf = CertificateFactory.getInstance("X.509");
+        List<X509Certificate> certs = new ArrayList<>();
+        for (var c : partners.certificates(partnerCode)) {
+            if ((c.getStatus() == EdiEnum.CertStatus.ACTIVE || c.getStatus() == EdiEnum.CertStatus.PARALLEL)
+                    && c.getCertPem() != null && !c.getCertPem().isBlank()) {
+                try {
+                    X509Certificate parsed = (X509Certificate) cf.generateCertificate(
+                            new ByteArrayInputStream(c.getCertPem().getBytes(StandardCharsets.US_ASCII)));
+                    parsed.checkValidity();
+                    certs.add(parsed);
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        return certs;
     }
 
     private void capturePortCommunication(Event value) throws Exception {
@@ -605,13 +1324,13 @@ public class As2Runtime {
             var sent=exchanges.outbound(value.id());
             if(sent!=null && sent.sourceEventId()!=null) {
                 var original=exchanges.incoming(sent.sourceEventId());
-                if(original!=null)for(String flow:classify(original.payload()).docTypes())if(Set.of("850","855","856","846").contains(flow)) {
+                if(original!=null)for(String flow:classify(original.payload()).docTypes())if(TRACKED_WORKFLOW_DOC_TYPES.contains(flow)) {
                     linkPortCommunication(value.partnerCode(),flow,value.id(),sent.sourceEventId());
                     capturePortCommunication(value.partnerCode(),flow,value.id());
                 }
             }
         }
-        for(String flow:metadata.docTypes()) if(Set.of("850","855","856","846").contains(flow)) capturePortCommunication(value.partnerCode(),flow,value.id());
+        for(String flow:metadata.docTypes()) if(TRACKED_WORKFLOW_DOC_TYPES.contains(flow)) capturePortCommunication(value.partnerCode(),flow,value.id());
     }
     public void capturePortCommunication(String code,String workflow,String eventId) throws Exception {
         if(portArchive==null)return;
@@ -719,6 +1438,11 @@ public class As2Runtime {
         while (beg.find()) orders.add(beg.group(1));
         var prf = Pattern.compile("(?:^|" + segment + ")\\s*PRF" + element + "([^" + excluded + "]+)").matcher(text);
         while (prf.find()) orders.add(prf.group(1));
+        var big = Pattern.compile("(?:^|" + segment + ")\\s*BIG" + element + "[^" + excluded + "]*" + element + "([^" + excluded + "]+)(?:" + element + "[^" + excluded + "]*" + element + "([^" + excluded + "]+))?").matcher(text);
+        while (big.find()) {
+            if (big.group(2) != null && !big.group(2).isBlank()) orders.add(big.group(2));
+            else if (big.group(1) != null && !big.group(1).isBlank()) orders.add(big.group(1));
+        }
         return new MessageMetadata(List.copyOf(types), List.copyOf(orders));
     }
 

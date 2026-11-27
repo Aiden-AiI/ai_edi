@@ -5,6 +5,7 @@ import com.yt.ai.domain.workflow.webhook.IWebhookRepository;
 import com.yt.ai.domain.workflow.webhook.IWebhookRepository.*;
 import com.yt.ai.domain.workflow.webhook.WebhookAccessPolicy;
 import com.yt.ai.inventory846.Inventory846Service;
+import com.yt.ai.invoice810.Invoice810Service;
 import com.yt.ai.order855.Order855Service;
 import com.yt.ai.order856.Order856Service;
 import java.nio.charset.StandardCharsets;
@@ -37,6 +38,8 @@ public class WebhookNodeService {
     private final boolean allowAnonymous;
     private Inventory846Service inventory;
     @Autowired void attachInventory(Inventory846Service service){inventory=service;}
+    private Invoice810Service invoices;
+    @Autowired(required = false) public void attachInvoices(Invoice810Service service){invoices=service;}
     public WebhookNodeService(IWebhookRepository repository,IWorkflowRepository workflows,Order855Service confirmations,
                               Order856Service shipments,String trustedProxies) {
         this(repository,workflows,confirmations,shipments,trustedProxies,false);
@@ -63,6 +66,12 @@ public class WebhookNodeService {
             return new RuntimeConfig(c.enabled(),c.autoSend(),w.enabled(),c.tokenConfigured(),shipments.webhookTokenHash(partner));
         }
         if("846".equals(workflow)) {var c=inventory.configuration(partner);if(!c.installed())throw new ResponseStatusException(HttpStatus.NOT_FOUND,"请先发布846工作流");return new RuntimeConfig(c.webhookEnabled(),c.autoSend(),c.enabled(),false,"");}
+        if("810".equals(workflow) && invoices != null) {
+            var w = invoices.workflow(partner);
+            if (w == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "请先发布包含Webhook的810工作流");
+            var c = invoices.configuration(partner);
+            return new RuntimeConfig(c.enabled(), c.autoSend(), w.enabled(), c.tokenConfigured(), invoices.webhookTokenHash(partner));
+        }
         throw new ResponseStatusException(HttpStatus.NOT_FOUND,"该工作流尚无Webhook业务执行器");
     }
     private Key key(String partner,String workflow,String node) {
@@ -83,9 +92,13 @@ public class WebhookNodeService {
         var runtime=runtime(partner,workflow);
         var security=security(key,runtime);
         String path="/api/webhooks/partners/"+encode(partner)+"/workflows/"+encode(workflow)+"/nodes/"+encode(node);
+        String legacyPath = "846".equals(workflow) ? ""
+                : "810".equals(workflow) ? "/api/webhooks/partners/" + encode(partner) + "/invoice810"
+                : "/api/webhooks/partners/" + encode(partner) + "/order" + workflow;
+        int maxBytes = "846".equals(workflow) ? (int) inventory.maxBytes() : ("810".equals(workflow) ? 524288 : 262144);
         return new View(node,workflow,runtime.enabled()&&(repository.get(key)!=null||!repository.hasOtherNode(key)),runtime.autoSend(),runtime.workflowEnabled(),security.authenticationRequired(),security.ipRestricted(),security.allowedIps(),
             !security.tokenHash().isEmpty()||security.legacyToken()&&runtime.tokenConfigured(),security.publicBaseUrl(),path,
-            "846".equals(workflow)?"":"/api/webhooks/partners/"+encode(partner)+"/order"+workflow,"POST","846".equals(workflow)?"text/csv":"application/json","Authorization: Bearer <WEBHOOK_TOKEN>","846".equals(workflow)?(int)inventory.maxBytes():262144);
+            legacyPath,"POST","846".equals(workflow)?"text/csv":"application/json","Authorization: Bearer <WEBHOOK_TOKEN>",maxBytes);
     }
     private Security security(Key key,RuntimeConfig runtime) {
         var saved=repository.get(key);
@@ -114,6 +127,7 @@ public class WebhookNodeService {
         }
         if("855".equals(workflow)) confirmations.configure(partner,new Order855Service.ConfigurationInput(input.enabled(),input.autoSend(),runtimeToken));
         else if("856".equals(workflow)) shipments.configure(partner,new Order856Service.ConfigurationInput(input.enabled(),input.autoSend(),runtimeToken));
+        else if("810".equals(workflow) && invoices != null) invoices.configure(partner, new Invoice810Service.ConfigurationInput(input.enabled(), input.autoSend(), runtimeToken, null, null));
         else {var c=inventory.configuration(partner);inventory.configure(partner,c.revision(),c.enabled(),input.enabled(),input.autoSend(),c.profile());}
         repository.save(key,new Security(input.authenticationRequired(),input.ipRestricted(),ips,tokenHash,legacy,base));
         return view(partner,workflow,node);
@@ -143,6 +157,7 @@ public class WebhookNodeService {
         if(allowAnonymous&&!security.authenticationRequired()) return;
         if(security.legacyToken()&&security.tokenHash().isEmpty()) {
             if("855".equals(workflow)) confirmations.authenticate(partner,authorization);
+            else if("810".equals(workflow) && invoices != null) invoices.authenticate(partner, authorization);
             else shipments.authenticate(partner,authorization);
             return;
         }
@@ -151,8 +166,12 @@ public class WebhookNodeService {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED,"Webhook令牌缺失或错误");
     }
     public Receipt receive(String partner,String workflow,String body) {
+        return receive(partner, workflow, null, body);
+    }
+    public Receipt receive(String partner,String workflow,String idempotencyKey,String body) {
         if("855".equals(workflow)) {var job=confirmations.receive(partner,body);return new Receipt(job.id(),job.orderId(),job.purchaseOrder(),job.status());}
         if("856".equals(workflow)) {var job=shipments.receive(partner,body);return new Receipt(job.id(),job.asnNumber(),job.purchaseOrder(),job.status());}
+        if("810".equals(workflow) && invoices != null) {var job=invoices.receive(partner,idempotencyKey,body);return new Receipt(job.id(),job.invoiceNo(),job.poNumber(),job.status());}
         throw new ResponseStatusException(HttpStatus.NOT_FOUND,"没有对应Webhook业务执行器");
     }
     private static String encode(String value) { return UriUtils.encodePathSegment(value,StandardCharsets.UTF_8); }
