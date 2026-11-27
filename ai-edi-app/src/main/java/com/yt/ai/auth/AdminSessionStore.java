@@ -34,6 +34,7 @@ public class AdminSessionStore {
     private final Clock clock;
     private final Duration ttl;
     private final int maxSessions;
+    private volatile com.yt.ai.domain.platform.adapter.repository.IP1PlatformRepository platformRepo;
 
     @org.springframework.beans.factory.annotation.Autowired
     public AdminSessionStore(AdminAuthSettings settings) {
@@ -47,21 +48,53 @@ public class AdminSessionStore {
         this.maxSessions = maxSessions;
     }
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void attachPlatformRepository(com.yt.ai.domain.platform.adapter.repository.IP1PlatformRepository platformRepo) {
+        this.platformRepo = platformRepo;
+    }
+
     /** 新建会话，返回交给浏览器的原始令牌；服务端只保存其 SHA-256。 */
     public String create(String account, String displayName) {
-        evictExpired();
-        if (sessions.size() >= maxSessions) evictOldest();
+        return create(account, displayName, "LOCAL");
+    }
+
+    /** 新建带认证来源的会话，支持多实例共享。 */
+    public String create(String account, String displayName, String authSource) {
         byte[] raw = new byte[32];
         random.nextBytes(raw);
         String token = Base64.getUrlEncoder().withoutPadding().encodeToString(raw);
         Instant now = clock.instant();
-        sessions.put(digest(token), new Session(account, displayName, now, now.plus(ttl), sequence.incrementAndGet()));
+        Instant expiresAt = now.plus(ttl);
+        long seq = sequence.incrementAndGet();
+        String hash = digest(token);
+        var repo = this.platformRepo;
+        if (repo != null) {
+            repo.createSession(
+                    new com.yt.ai.domain.platform.adapter.repository.IP1PlatformRepository.SessionRecord(
+                            hash, "default", account, authSource == null ? "LOCAL" : authSource,
+                            displayName, now.toEpochMilli(), expiresAt.toEpochMilli(), seq),
+                    maxSessions);
+            return token;
+        }
+        evictExpired();
+        if (sessions.size() >= maxSessions) evictOldest();
+        sessions.put(hash, new Session(account, displayName, now, expiresAt, seq));
         return token;
     }
 
     public Optional<Session> find(String token) {
         if (token == null || token.isBlank()) return Optional.empty();
         String key = digest(token);
+        var repo = this.platformRepo;
+        if (repo != null) {
+            return repo.findSession(key, clock.instant().toEpochMilli())
+                    .map(r -> new Session(
+                            r.account(),
+                            r.displayName(),
+                            Instant.ofEpochMilli(r.createdAt()),
+                            Instant.ofEpochMilli(r.expiresAt()),
+                            r.sequenceNo()));
+        }
         Session session = sessions.get(key);
         if (session == null) return Optional.empty();
         if (session.expired(clock.instant())) {
@@ -72,7 +105,24 @@ public class AdminSessionStore {
     }
 
     public void revoke(String token) {
-        if (token != null && !token.isBlank()) sessions.remove(digest(token));
+        if (token == null || token.isBlank()) return;
+        String key = digest(token);
+        var repo = this.platformRepo;
+        if (repo != null) {
+            repo.revokeSession(key);
+        }
+        sessions.remove(key);
+    }
+
+    public int revokeAccount(String account) {
+        if (account == null || account.isBlank()) return 0;
+        int removed = 0;
+        var repo = this.platformRepo;
+        if (repo != null) {
+            removed += repo.revokeSessionsForAccount("default", account);
+        }
+        sessions.entrySet().removeIf(e -> account.equals(e.getValue().account()));
+        return removed;
     }
 
     public int size() {

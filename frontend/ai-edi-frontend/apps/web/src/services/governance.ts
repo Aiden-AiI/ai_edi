@@ -120,6 +120,36 @@ export const governanceApi = {
       "/governance/data-policy",
       jsonRequest("PUT", payload)
     ),
+  localUsers: (status?: string) =>
+    api<Array<{
+      id: string
+      account: string
+      authSource: string
+      displayName: string
+      email: string
+      status: string
+      mustChangePassword: boolean
+      failedAttempts: number
+      createdAt: number
+    }>>(`/governance/local-users${status ? `?status=${encodeURIComponent(status)}` : ""}`),
+  approveLocalUser: (id: string, role: string, partnerScopes: string[]) =>
+    api<void>(`/governance/local-users/${encodeURIComponent(id)}/approve`, jsonRequest("POST", { role, partnerScopes })),
+  updateLocalUserStatus: (id: string, status: string) =>
+    api<void>(`/governance/local-users/${encodeURIComponent(id)}/status`, jsonRequest("POST", { status })),
+  resetLocalUserPassword: (id: string, temporaryPassword: string) =>
+    api<void>(`/governance/local-users/${encodeURIComponent(id)}/reset-password`, jsonRequest("POST", { temporaryPassword })),
+  invites: () =>
+    api<Array<{
+      id: string
+      presetRole: string
+      partnerScopes: string
+      maxUses: number
+      usedCount: number
+      expiresAt: number
+      createdBy: string
+    }>>("/governance/invites"),
+  createInvite: (payload: { role: string; partnerScopes: string[]; maxUses: number; ttlHours: number }) =>
+    api<{ rawCode: string }>("/governance/invites", jsonRequest("POST", payload)),
   previewRedaction: (
     sampleText: string,
     policy?: UpdateDataGovernanceRequest

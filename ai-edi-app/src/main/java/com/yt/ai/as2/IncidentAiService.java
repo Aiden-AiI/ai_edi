@@ -73,6 +73,10 @@ public class IncidentAiService {
 
     private int partnerOffset;
 
+    private volatile com.yt.ai.domain.platform.adapter.repository.IP1PlatformRepository platformRepo;
+
+    private ObjectMapper jsonMapper;
+
     @Autowired
     public IncidentAiService(Order850Database db, As2Runtime as2, PartnerConfigurationService partners, AiModelService models, ObjectMapper json, As2Settings settings) throws Exception {
         this(db, as2, partners, models, json, settings.getDataDir());
@@ -83,9 +87,25 @@ public class IncidentAiService {
         this.as2 = as2;
         this.partners = partners;
         this.models = models;
+        this.jsonMapper = json;
         store = new As2FileStore(Path.of(directory), json);
         var saved = store.read("ai/incident-playbooks.json", State.class);
         state = saved == null ? new State(true, List.of()) : saved;
+    }
+
+    @Autowired(required = false)
+    public synchronized void attachPlatformRepository(
+            com.yt.ai.domain.platform.adapter.repository.IP1PlatformRepository platformRepo) {
+        this.platformRepo = platformRepo;
+        if (platformRepo == null) return;
+        platformRepo.loadIncidentState("default").ifPresent(rec -> {
+            try {
+                List<Playbook> list = jsonMapper.readValue(
+                        rec.playbooksJson(),
+                        new com.fasterxml.jackson.core.type.TypeReference<List<Playbook>>() {});
+                state = new State(rec.automatic(), list == null ? List.of() : List.copyOf(list));
+            } catch (Exception ignored) {}
+        });
     }
 
     public View view(String partner) {
@@ -317,7 +337,17 @@ public class IncidentAiService {
     }
 
     private void persist(State s) throws Exception {
-        store.write("ai/incident-playbooks.json", s);
+        var repo = this.platformRepo;
+        if (repo != null) {
+            repo.saveIncidentState(new com.yt.ai.domain.platform.adapter.repository.IP1PlatformRepository.IncidentPlaybookRecord(
+                    "default",
+                    "default",
+                    s.automatic(),
+                    jsonMapper.writeValueAsString(s.playbooks()),
+                    System.currentTimeMillis()));
+        } else {
+            store.write("ai/incident-playbooks.json", s);
+        }
         state = s;
     }
 

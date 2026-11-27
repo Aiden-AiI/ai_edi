@@ -51,6 +51,11 @@ export interface SelfIdentity {
   fingerprint?: string
   expiresAt?: string
 }
+export interface HttpAuthConfig {
+  type: "NONE" | "BASIC" | "BEARER"
+  username?: string
+  secret?: string
+}
 export interface Policy {
   certificateFingerprint: string
   compressBeforeSigning: boolean
@@ -61,6 +66,8 @@ export interface Policy {
   allowedCidrs: string[]
   allowedAsyncMdnUrls?: string[]
   maxInboundBytes?: number | null
+  outboundHttpAuth?: HttpAuthConfig
+  inboundHttpAuth?: HttpAuthConfig
 }
 export interface As2Event {
   id: string

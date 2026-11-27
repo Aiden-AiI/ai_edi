@@ -54,7 +54,12 @@ public final class SynchronousAs2Channel {
 
     private final String temporaryPassword = UUID.randomUUID().toString();
 
-    public record Settings(String selfId, String partnerId, PrivateKey selfKey, X509Certificate selfCertificate, X509Certificate partnerCertificate, String signAlgorithm, String encryptAlgorithm, boolean compress, boolean compressBeforeSigning, boolean sendSigned, boolean sendEncrypted, boolean requireSigned, boolean requireEncrypted, boolean signedMdn, int connectTimeoutMs, int responseTimeoutMs) {
+    private final List<String> peerAliases;
+
+    public record Settings(String selfId, String partnerId, PrivateKey selfKey, X509Certificate selfCertificate, X509Certificate partnerCertificate, String signAlgorithm, String encryptAlgorithm, boolean compress, boolean compressBeforeSigning, boolean sendSigned, boolean sendEncrypted, boolean requireSigned, boolean requireEncrypted, boolean signedMdn, int connectTimeoutMs, int responseTimeoutMs, List<X509Certificate> verifyCertificates) {
+        public Settings(String selfId, String partnerId, PrivateKey selfKey, X509Certificate selfCertificate, X509Certificate partnerCertificate, String signAlgorithm, String encryptAlgorithm, boolean compress, boolean compressBeforeSigning, boolean sendSigned, boolean sendEncrypted, boolean requireSigned, boolean requireEncrypted, boolean signedMdn, int connectTimeoutMs, int responseTimeoutMs) {
+            this(selfId, partnerId, selfKey, selfCertificate, partnerCertificate, signAlgorithm, encryptAlgorithm, compress, compressBeforeSigning, sendSigned, sendEncrypted, requireSigned, requireEncrypted, signedMdn, connectTimeoutMs, responseTimeoutMs, List.of(partnerCertificate));
+        }
     }
 
     public record Received(String messageId, byte[] payload, boolean signed, boolean encrypted) {
@@ -82,7 +87,8 @@ public final class SynchronousAs2Channel {
         encryptAlgorithm(settings.encryptAlgorithm());
         if (settings.connectTimeoutMs() < 1000 || settings.responseTimeoutMs() < 1000)
             throw new IllegalArgumentException("Timeout must be at least 1000ms");
-        Signature proof = Signature.getInstance("SHA256withRSA");
+        String proofAlg = "EC".equalsIgnoreCase(settings.selfKey().getAlgorithm()) ? "SHA256withECDSA" : "SHA256withRSA";
+        Signature proof = Signature.getInstance(proofAlg);
         byte[] challenge = UUID.randomUUID().toString().getBytes(StandardCharsets.US_ASCII);
         proof.initSign(settings.selfKey());
         proof.update(challenge);
@@ -99,6 +105,19 @@ public final class SynchronousAs2Channel {
         }
         keys.setKeyEntry("self", settings.selfKey(), temporaryPassword.toCharArray(), new Certificate[] { settings.selfCertificate() });
         keys.setCertificateEntry("peer", settings.partnerCertificate());
+        List<String> aliases = new ArrayList<>();
+        aliases.add("peer");
+        if (settings.verifyCertificates() != null) {
+            int idx = 1;
+            for (X509Certificate cert : settings.verifyCertificates()) {
+                if (cert != null && !cert.equals(settings.partnerCertificate())) {
+                    String alias = "peer-" + (idx++);
+                    keys.setCertificateEntry(alias, cert);
+                    aliases.add(alias);
+                }
+            }
+        }
+        this.peerAliases = List.copyOf(aliases);
     }
 
     private static ECryptoAlgorithmSign signAlgorithm(String value) {
@@ -154,6 +173,28 @@ public final class SynchronousAs2Channel {
         header(headers, "Content-Type");
         if (headers.keySet().stream().anyMatch(k -> k.equalsIgnoreCase("Receipt-Delivery-Option")))
             throw new UnsupportedOperationException("Async MDN is not implemented by this adapter");
+        Exception lastError = null;
+        for (String alias : peerAliases) {
+            AtomicBoolean persisted = new AtomicBoolean();
+            try {
+                return receiveWithAlias(headers, wireData, received -> {
+                    sink.persist(received);
+                    persisted.set(true);
+                }, alias, messageId);
+            } catch (Exception ex) {
+                if (persisted.get()) {
+                    throw ex;
+                }
+                lastError = ex;
+            }
+        }
+        if (lastError != null) {
+            throw lastError;
+        }
+        throw new AS2Exception("Receiver did not produce an HTTP response");
+    }
+
+    private HttpReply receiveWithAlias(Map<String, List<String>> headers, byte[] wireData, ReceiptSink sink, String peerAlias, String messageId) throws Exception {
         AS2Session session = new AS2Session();
         session.setCryptoVerifyUseCertificateInBodyPart(false);
         PredefinedCertificateFactory certs = new PredefinedCertificateFactory(keys);
@@ -166,7 +207,7 @@ public final class SynchronousAs2Channel {
         Partnership inbound = new Partnership("registered-inbound");
         inbound.setSenderAS2ID(settings.partnerId());
         inbound.setReceiverAS2ID(settings.selfId());
-        inbound.setSenderX509Alias("peer");
+        inbound.setSenderX509Alias(peerAlias);
         inbound.setReceiverX509Alias("self");
         inbound.setSigningAlgorithm(signAlgorithm(settings.signAlgorithm()));
         partnerships.addPartnership(inbound);

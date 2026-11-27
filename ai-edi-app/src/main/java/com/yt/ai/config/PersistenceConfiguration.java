@@ -19,6 +19,7 @@ import com.yt.ai.infrastructure.dao.Invoice810Mapper;
 import com.yt.ai.infrastructure.dao.Order850Mapper;
 import com.yt.ai.infrastructure.dao.Order855Mapper;
 import com.yt.ai.infrastructure.dao.Order856Mapper;
+import com.yt.ai.infrastructure.dao.P1PlatformMapper;
 import com.yt.ai.infrastructure.dao.PartnerGuideMapper;
 import com.yt.ai.infrastructure.dao.SchemaGuard;
 import com.yt.ai.infrastructure.dao.WebhookMapper;
@@ -26,7 +27,9 @@ import com.yt.ai.infrastructure.dao.WorkflowMapper;
 import com.yt.ai.infrastructure.dao.WorkflowMappingMapper;
 import com.yt.ai.infrastructure.dao.WorkflowPortLogMapper;
 import com.yt.ai.infrastructure.storage.Inventory846Files;
+import com.yt.ai.infrastructure.storage.LocalFsBlobStore;
 import com.yt.ai.infrastructure.storage.WorkflowPayloadFiles;
+import com.yt.ai.domain.storage.BlobStoragePort;
 import java.io.IOException;
 import java.nio.file.Path;
 import javax.sql.DataSource;
@@ -130,7 +133,15 @@ public class PersistenceConfiguration {
         return new DocumentReconcileMapper(source, json, settings.isSchemaInitEnabled());
     }
     @Bean
-    @DependsOn({"order850Mapper","order855Mapper","order856Mapper","invoice810Mapper","inventory846Mapper","inventory846ImapMapper","documentReconcileMapper","webhookMapper","workflowMapper","workflowMappingMapper","workflowPortLogMapper","governanceMapper","aiUsageMapper","alertMapper","exceptionHubMapper","inventory846GateMapper","dataGovernanceMapper","partnerGuideMapper","as2AsyncMdnMapper"})
+    public P1PlatformMapper p1PlatformMapper(DataSource source, OrderWorkerSettings settings) {
+        return new P1PlatformMapper(source, settings.isSchemaInitEnabled());
+    }
+    @Bean
+    public BlobStoragePort blobStoragePort(As2Settings settings) throws IOException {
+        return new LocalFsBlobStore(Path.of(settings.getDataDir(), "blobs"));
+    }
+    @Bean
+    @DependsOn({"order850Mapper","order855Mapper","order856Mapper","invoice810Mapper","inventory846Mapper","inventory846ImapMapper","documentReconcileMapper","p1PlatformMapper","webhookMapper","workflowMapper","workflowMappingMapper","workflowPortLogMapper","governanceMapper","aiUsageMapper","alertMapper","exceptionHubMapper","inventory846GateMapper","dataGovernanceMapper","partnerGuideMapper","as2AsyncMdnMapper"})
     public SchemaGuard schemaGuard(DataSource source, OrderWorkerSettings settings) {
         return new SchemaGuard(source, settings.isSchemaGuardEnabled());
     }

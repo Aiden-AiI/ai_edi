@@ -18,7 +18,14 @@ public final class ConfigurationWriterLease implements AutoCloseable {
 
     @Autowired
     public ConfigurationWriterLease(As2Settings settings, ObjectMapper json) throws IOException {
-        this(settings.getDataDir(), json);
+        if (settings.isClusterMode()) {
+            this.lease = null;
+            return;
+        }
+        lease = new As2FileStore(Path.of(settings.getDataDir()), json).tryLease("config-writer.json");
+        if (lease == null) {
+            throw new IllegalStateException("EDI data directory already has an active writer; this release requires one management instance per data directory");
+        }
     }
     public ConfigurationWriterLease(String directory, ObjectMapper json) throws IOException {
         lease = new As2FileStore(Path.of(directory), json).tryLease("config-writer.json");
@@ -26,5 +33,5 @@ public final class ConfigurationWriterLease implements AutoCloseable {
             throw new IllegalStateException("EDI data directory already has an active writer; this release requires one management instance per data directory");
         }
     }
-    @Override @PreDestroy public void close() throws IOException { if(released.compareAndSet(false,true)) lease.close(); }
+    @Override @PreDestroy public void close() throws IOException { if(released.compareAndSet(false,true) && lease != null) lease.close(); }
 }

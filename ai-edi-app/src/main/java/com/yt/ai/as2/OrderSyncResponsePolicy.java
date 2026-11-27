@@ -24,7 +24,7 @@ final class OrderSyncResponsePolicy {
         if ("HTTP_STATUS".equals(successMode) && bytes.length <= MAX_RESPONSE_BYTES && isHttpSuccess(status)) {
             return new Order850Runtime.Delivery(true,
                 "内部接口HTTP " + status + "，符合节点成功规则", false, status,
-                new String(bytes, StandardCharsets.UTF_8), false);
+                redactBody(new String(bytes, StandardCharsets.UTF_8)), false);
         }
         return evaluateBusinessResponse(status, bytes, mapper);
     }
@@ -32,9 +32,10 @@ final class OrderSyncResponsePolicy {
     private static Order850Runtime.Delivery evaluateBusinessResponse(int status, byte[] bytes,
                                                                      ObjectMapper mapper) {
         boolean truncated = bytes.length > MAX_RESPONSE_BYTES;
-        String body = new String(Arrays.copyOf(bytes, Math.min(bytes.length, MAX_RESPONSE_BYTES)),
+        String rawBody = new String(Arrays.copyOf(bytes, Math.min(bytes.length, MAX_RESPONSE_BYTES)),
             StandardCharsets.UTF_8);
-        JsonNode result = parseResponse(body, mapper);
+        String body = redactBody(rawBody);
+        JsonNode result = parseResponse(rawBody, mapper);
         String errorSummary = summarizeErrors(result);
 
         if (truncated) {
@@ -67,6 +68,15 @@ final class OrderSyncResponsePolicy {
             // A non-JSON response is classified as uncertain below, not as a delivery failure.
             return null;
         }
+    }
+
+    static String redactBody(String body) {
+        if (body == null || body.isEmpty()) {
+            return body;
+        }
+        return body
+                .replaceAll("(?i)(\"(?:password|secret|token|access_token|api_key|authorization)\"\\s*:\\s*\")[^\"]*(\")", "$1[REDACTED]$2")
+                .replaceAll("(?i)(Bearer\\s+)[A-Za-z0-9._~+/=-]+", "$1[REDACTED]");
     }
 
     private static boolean hasBusinessConfirmationFields(JsonNode result) {

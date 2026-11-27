@@ -29,6 +29,10 @@ export function PartnerResources({
         notice={action.notice}
       />
       <TabsContent value="certs">
+        <div className="mb-3 rounded border border-blue-200 bg-blue-50/70 p-3 text-xs text-slate-700">
+          <strong>零停机证书轮转向导：</strong>
+          1. 上传新证书并选择 <code>PARALLEL</code>（新旧证书并行验签） → 2. 通知伙伴切换新证书发送 → 3. 在通信策略中将 <code>ACTIVE</code> 切换为新证书 → 4. 停用或替换旧证书。
+        </div>
         <div className="my-4 space-y-3">
           {certs.data?.map((c) => (
             <article className="rounded border p-3" key={c.fingerprintSha256}>

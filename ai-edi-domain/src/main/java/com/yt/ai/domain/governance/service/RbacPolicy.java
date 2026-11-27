@@ -43,7 +43,7 @@ public final class RbacPolicy {
 
     public static Set<String> normalizeScopes(List<String> scopes) {
         if (scopes == null || scopes.isEmpty()) {
-            return Set.of("*");
+            return Set.of();
         }
         var clean = new LinkedHashSet<String>();
         for (String item : scopes) {
@@ -53,7 +53,10 @@ public final class RbacPolicy {
                 clean.add(trimmed);
             }
         }
-        if (clean.isEmpty() || clean.contains("*")) {
+        if (clean.isEmpty()) {
+            return Set.of();
+        }
+        if (clean.contains("*")) {
             return Set.of("*");
         }
         return Set.copyOf(clean);
@@ -61,7 +64,7 @@ public final class RbacPolicy {
 
     public static Set<String> parseScopeColumn(String raw) {
         if (raw == null || raw.isBlank()) {
-            return Set.of("*");
+            return Set.of();
         }
         return normalizeScopes(List.of(raw.split(",")));
     }

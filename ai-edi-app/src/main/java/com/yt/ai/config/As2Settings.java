@@ -29,6 +29,8 @@ public class As2Settings {
     private long maxInboundBytes = 8L * 1024 * 1024;
     /** Hard cap on decompressed inbound AS2 payload bytes to block ZLIB bombs (default 512 MiB). */
     private long maxDecompressedBytes = 512L * 1024 * 1024;
+    /** Enable multi-instance cluster mode (skip single-instance config-writer file lock). */
+    private boolean clusterMode = false;
 
     @PostConstruct public void validate() {
         if (dataDir == null || dataDir.isBlank()) throw new IllegalArgumentException("edi.as2.data-dir must not be blank");

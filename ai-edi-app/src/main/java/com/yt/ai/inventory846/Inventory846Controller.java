@@ -195,11 +195,13 @@ public class Inventory846Controller {
 
     @GetMapping("/api/admin/inventory846/partners/{partner}/configuration")
     public Response<Configuration> config(@PathVariable String partner) {
+        com.yt.ai.governance.PartnerScopeFilter.requirePartner(partner);
         return ok(service.configuration(partner));
     }
 
     @PutMapping("/api/admin/inventory846/partners/{partner}/configuration")
     public Response<Configuration> save(@PathVariable String partner, @RequestBody Update input) {
+        com.yt.ai.governance.PartnerScopeFilter.requirePartner(partner);
         var old = service.configuration(partner);
         return ok(
                 service.configure(
@@ -217,18 +219,23 @@ public class Inventory846Controller {
             @RequestParam(defaultValue = "") String search,
             @RequestParam(defaultValue = "1") int page,
             @RequestParam(defaultValue = "20") int size) {
+        com.yt.ai.governance.PartnerScopeFilter.requirePartner(partner);
+        if (com.yt.ai.governance.PartnerScopeFilter.isEmptyDenied()) {
+            return ok(new PageView(List.of(), 0, page, size));
+        }
         var jobs = service.page(partner, search, page, size);
-        var ack = acks.events(eventIds(jobs.items()));
+        var scoped = com.yt.ai.governance.PartnerScopeFilter.filter(jobs.items(), Job::partner);
+        var ack = acks.events(eventIds(scoped));
         var gates =
                 gateService == null
                         ? Map.<String, GateRecord>of()
-                        : gateService.mapByBatchIds(jobs.items().stream().map(Job::id).toList());
+                        : gateService.mapByBatchIds(scoped.stream().map(Job::id).toList());
         return ok(
                 new PageView(
-                        jobs.items().stream()
+                        scoped.stream()
                                 .map(j -> view(j, ack, gates.get(j.id())))
                                 .toList(),
-                        jobs.total(),
+                        scoped.size() == jobs.items().size() ? jobs.total() : scoped.size(),
                         page,
                         size));
     }
@@ -236,6 +243,7 @@ public class Inventory846Controller {
     @PostMapping("/api/admin/inventory846/partners/{partner}/jobs/{id}/send")
     public Response<View> send(
             @PathVariable String partner, @PathVariable String id, @RequestBody Send input) {
+        com.yt.ai.governance.PartnerScopeFilter.requirePartner(partner);
         return ok(view(service.queue(partner, id, input.confirmed()), Map.of()));
     }
 

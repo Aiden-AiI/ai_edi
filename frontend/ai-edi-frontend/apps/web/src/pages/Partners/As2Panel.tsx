@@ -293,6 +293,16 @@ export function As2Panel({
                 Number.isFinite(maxMiB) && maxMiB > 0
                   ? Math.round(maxMiB * 1024 * 1024)
                   : null
+              p.outboundHttpAuth = {
+                type: (String(d.get("outboundAuthType") || "NONE") as "NONE" | "BASIC" | "BEARER"),
+                username: String(d.get("outboundAuthUser") || "").trim(),
+                secret: String(d.get("outboundAuthSecret") || ""),
+              }
+              p.inboundHttpAuth = {
+                type: (String(d.get("inboundAuthType") || "NONE") as "NONE" | "BASIC" | "BEARER"),
+                username: String(d.get("inboundAuthUser") || "").trim(),
+                secret: String(d.get("inboundAuthSecret") || ""),
+              }
               void action.run(
                 async () => {
                   await as2Api.savePolicy(code, p)
@@ -396,6 +406,52 @@ export function As2Panel({
                       : ""
                   }
                   placeholder="256"
+                />
+              </Field>
+              <NativeChoice
+                label="出站 HTTP 鉴权"
+                name="outboundAuthType"
+                value={policy.data?.outboundHttpAuth?.type || "NONE"}
+                options={[
+                  ["NONE", "无"],
+                  ["BASIC", "HTTP Basic"],
+                  ["BEARER", "Bearer Token"],
+                ]}
+              />
+              <Field label="出站 HTTP 用户名（Basic 可选）">
+                <Input
+                  name="outboundAuthUser"
+                  defaultValue={policy.data?.outboundHttpAuth?.username || ""}
+                />
+              </Field>
+              <Field label="出站 HTTP 凭据（留空或 [REDACTED] 保留原值）">
+                <Input
+                  name="outboundAuthSecret"
+                  type="password"
+                  defaultValue={policy.data?.outboundHttpAuth?.secret || ""}
+                />
+              </Field>
+              <NativeChoice
+                label="入站 HTTP 鉴权"
+                name="inboundAuthType"
+                value={policy.data?.inboundHttpAuth?.type || "NONE"}
+                options={[
+                  ["NONE", "无"],
+                  ["BASIC", "HTTP Basic"],
+                  ["BEARER", "Bearer Token"],
+                ]}
+              />
+              <Field label="入站 HTTP 用户名（Basic 可选）">
+                <Input
+                  name="inboundAuthUser"
+                  defaultValue={policy.data?.inboundHttpAuth?.username || ""}
+                />
+              </Field>
+              <Field label="入站 HTTP 凭据（留空或 [REDACTED] 保留原值）">
+                <Input
+                  name="inboundAuthSecret"
+                  type="password"
+                  defaultValue={policy.data?.inboundHttpAuth?.secret || ""}
                 />
               </Field>
             </div>

@@ -451,6 +451,124 @@ export function GovernancePage() {
         canEdit={principal.data?.role === "ADMIN"}
         onSaved={() => auditLogs.refresh()}
       />
+
+      <LocalAccountsSection canEdit={principal.data?.role === "ADMIN"} />
     </div>
+  )
+}
+
+function LocalAccountsSection({ canEdit }: { canEdit: boolean }) {
+  const users = useRemote("gov-local-users", () => governanceApi.localUsers())
+  const invites = useRemote("gov-invites", governanceApi.invites)
+  const action = useAction()
+  const [inviteRole, setInviteRole] = useState<RbacRole>("OPERATOR")
+  const [inviteScopes, setInviteScopes] = useState("*")
+  const [issuedCode, setIssuedCode] = useState("")
+  const [notice, setNotice] = useState("")
+
+  return (
+    <section className="space-y-4 rounded-xl border p-5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="text-base font-semibold">独立本地账号与邀请码</h2>
+          <p className="text-xs text-muted-foreground">
+            无需 OA 即可审批本地账号、重置口令或生成限次邀请码（auth_source=LOCAL）。
+          </p>
+        </div>
+        {canEdit && (
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              className="h-8 rounded border px-2 text-xs"
+              value={inviteRole}
+              onChange={(e) => setInviteRole(e.target.value as RbacRole)}
+            >
+              <option value="OPERATOR">OPERATOR</option>
+              <option value="VIEWER">VIEWER</option>
+              <option value="ADMIN">ADMIN</option>
+            </select>
+            <Input
+              className="h-8 w-36 text-xs"
+              value={inviteScopes}
+              onChange={(e) => setInviteScopes(e.target.value)}
+              placeholder="伙伴范围 (* 或逗号分隔)"
+            />
+            <Button
+              size="sm"
+              disabled={action.busy}
+              onClick={() =>
+                void action.run(async () => {
+                  const res = await governanceApi.createInvite({
+                    role: inviteRole,
+                    partnerScopes: formatScopes(inviteScopes),
+                    maxUses: 1,
+                    ttlHours: 24,
+                  })
+                  setIssuedCode(res.rawCode)
+                  setNotice(`已生成邀请码：${res.rawCode}（24 小时内有效）`)
+                  invites.refresh()
+                }, "邀请码已生成")
+              }
+            >
+              生成邀请码
+            </Button>
+          </div>
+        )}
+      </div>
+      <Feedback error={action.error || users.error} notice={notice} />
+      {issuedCode && (
+        <div className="rounded border border-emerald-200 bg-emerald-50 p-2 text-xs">
+          新邀请码（仅展示一次）：<code className="font-mono font-semibold">{issuedCode}</code>
+        </div>
+      )}
+      <div className="space-y-2">
+        {(users.data || []).map((u) => (
+          <div
+            key={u.id}
+            className="flex flex-wrap items-center justify-between gap-2 rounded border px-3 py-2 text-xs"
+          >
+            <div>
+              <strong className="font-mono">{u.account}</strong> ({u.displayName}) ·{" "}
+              <span className="font-semibold">{u.status}</span>
+            </div>
+            {canEdit && (
+              <div className="flex gap-2">
+                {u.status === "PENDING" && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={action.busy}
+                    onClick={() =>
+                      void action.run(async () => {
+                        await governanceApi.approveLocalUser(u.id, "OPERATOR", ["*"])
+                        setNotice(`已审批通过 ${u.account}`)
+                        users.refresh()
+                      }, "操作成功")
+                    }
+                  >
+                    审批通过
+                  </Button>
+                )}
+                {u.status === "ACTIVE" && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={action.busy}
+                    onClick={() =>
+                      void action.run(async () => {
+                        await governanceApi.updateLocalUserStatus(u.id, "DISABLED")
+                        setNotice(`已停用并踢出 ${u.account}`)
+                        users.refresh()
+                      }, "操作成功")
+                    }
+                  >
+                    停用踢出
+                  </Button>
+                )}
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+    </section>
   )
 }

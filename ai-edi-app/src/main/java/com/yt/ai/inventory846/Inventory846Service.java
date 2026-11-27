@@ -79,6 +79,13 @@ public class Inventory846Service {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final AtomicBoolean busy =
             new AtomicBoolean();
+    private final String instanceOwner = "inv846-" + java.util.UUID.randomUUID();
+    private volatile com.yt.ai.as2.Order850Database orderQueue;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void attachOrderQueue(com.yt.ai.as2.Order850Database orderQueue) {
+        this.orderQueue = orderQueue;
+    }
 
     public Inventory846Service(
             IInventory846Repository repository,
@@ -275,9 +282,15 @@ public class Inventory846Service {
     @Scheduled(fixedDelay = 2000)
     public void poll() {
         if (!busy.compareAndSet(false, true)) return;
+        var queue = this.orderQueue;
+        if (queue != null && !queue.acquireReceive("inventory846:poll", instanceOwner, 60_000L)) {
+            busy.set(false);
+            return;
+        }
         try {
             var jobs = repository.pending();
             if (jobs.isEmpty()) {
+                if (queue != null) queue.releaseSlots(instanceOwner);
                 busy.set(false);
                 return;
             }
@@ -286,11 +299,19 @@ public class Inventory846Service {
                         try {
                             process(jobs.get(0));
                         } finally {
-                            busy.set(false);
+                            try {
+                                if (queue != null) queue.releaseSlots(instanceOwner);
+                            } finally {
+                                busy.set(false);
+                            }
                         }
                     });
         } catch (RuntimeException e) {
-            busy.set(false);
+            try {
+                if (queue != null) queue.releaseSlots(instanceOwner);
+            } finally {
+                busy.set(false);
+            }
             throw e;
         }
     }

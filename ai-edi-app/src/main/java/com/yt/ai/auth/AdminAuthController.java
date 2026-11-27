@@ -142,14 +142,16 @@ public class AdminAuthController {
 
     @GetMapping("/me")
     public ResponseEntity<Response<View>> me(HttpServletRequest request) {
+        var session = sessions.find(readToken(request));
+        if (session.isPresent()) {
+            var s = session.get();
+            return ResponseEntity.ok(ok(viewOf(s.account(), s.displayName(), s.expiresAt())));
+        }
         // 未启用统一身份时明确告知前端"不需要登录"，避免把人卡在永远登不进去的页面。
         if (!settings.configured())
             return ResponseEntity.ok(fail(ResponseCode.ADMIN_AUTH_NOT_CONFIGURED, "未启用统一身份登录"));
-        return sessions.find(readToken(request))
-                .map(session -> ResponseEntity.ok(ok(
-                        viewOf(session.account(), session.displayName(), session.expiresAt()))))
-                .orElseGet(() -> ResponseEntity.status(HttpStatus.UNAUTHORIZED)
-                        .body(fail(ResponseCode.ADMIN_AUTH_REQUIRED, "未登录或会话已过期")));
+        return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                .body(fail(ResponseCode.ADMIN_AUTH_REQUIRED, "未登录或会话已过期"));
     }
 
     private View viewOf(String account, String displayName, Instant expiresAt) {

@@ -63,7 +63,11 @@ export function LoginPage({ onSuccess }: { onSuccess: (session: AdminSession) =>
   const [busy, setBusy] = useState(false)
   const [qrBusy, setQrBusy] = useState(true)
   const [qrAttempt, setQrAttempt] = useState(0)
-  const [method, setMethod] = useState<"account" | "qr">("account")
+  const [method, setMethod] = useState<"account" | "local" | "qr">("account")
+  const [localMode, setLocalMode] = useState<"login" | "register" | "invite">("login")
+  const [displayName, setDisplayName] = useState("")
+  const [inviteCode, setInviteCode] = useState("")
+  const [localNotice, setLocalNotice] = useState("")
 
   useEffect(() => {
     let alive = true
@@ -227,6 +231,9 @@ export function LoginPage({ onSuccess }: { onSuccess: (session: AdminSession) =>
                 <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><circle cx="10" cy="7" r="3" /><path d="M4.5 16c.7-3 2.7-4.5 5.5-4.5s4.8 1.5 5.5 4.5" /></svg>
                 账号登录
               </button>
+              <button type="button" className={method === "local" ? "active" : ""} aria-pressed={method === "local"} onClick={() => { setError(""); setLocalNotice(""); setMethod("local") }}>
+                本地账号
+              </button>
               <button type="button" className={method === "qr" ? "active" : ""} aria-pressed={method === "qr"} onClick={() => { setQrError(""); setQrBusy(true); setMethod("qr") }}>
                 <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true"><path d="M3 3h5v5H3zM12 3h5v5h-5zM3 12h5v5H3zM12 12h2v2h-2zM15 15h2v2h-2zM12 16h1v1h-1zM15 12h2v1h-2z" /></svg>
                 钉钉扫码
@@ -264,6 +271,79 @@ export function LoginPage({ onSuccess }: { onSuccess: (session: AdminSession) =>
                   </button>
                 </form>
                 <p className="edi-login-note"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true"><path d="M10 2.5 16 5v4.5c0 3.8-2.3 6.5-6 8-3.7-1.5-6-4.2-6-8V5z" /><path d="m7.5 10 1.7 1.7 3.5-3.5" /></svg><span>使用公司 OA 密码。连续输错 5 次会锁定 OA 账号，请确认后再提交。</span></p>
+              </section>
+            ) : method === "local" ? (
+              <section className="edi-login-account" aria-label="独立本地账号">
+                <div className="mb-3 flex gap-2 text-xs">
+                  <button type="button" className={localMode === "login" ? "font-semibold underline" : "text-slate-400"} onClick={() => setLocalMode("login")}>登录</button>
+                  <button type="button" className={localMode === "register" ? "font-semibold underline" : "text-slate-400"} onClick={() => setLocalMode("register")}>注册审批</button>
+                  <button type="button" className={localMode === "invite" ? "font-semibold underline" : "text-slate-400"} onClick={() => setLocalMode("invite")}>邀请码注册</button>
+                </div>
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault()
+                    setError("")
+                    setLocalNotice("")
+                    setBusy(true)
+                    try {
+                      const endpoint =
+                        localMode === "login"
+                          ? "/api/admin/auth/local/login"
+                          : localMode === "invite"
+                          ? "/api/admin/auth/local/register-invite"
+                          : "/api/admin/auth/local/register"
+                      const resp = await fetch(endpoint, {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        credentials: "same-origin",
+                        body: JSON.stringify({ account, password, displayName, inviteCode }),
+                      })
+                      const body = await resp.json()
+                      if (!resp.ok || body.code !== "0000") {
+                        setError(body.info || "操作失败")
+                      } else if (localMode === "login") {
+                        onSuccess(body.data)
+                      } else {
+                        setLocalNotice(localMode === "invite" ? "邀请码注册成功，请登录" : "注册申请已提交，等待管理员审批")
+                        setLocalMode("login")
+                      }
+                    } catch {
+                      setError("网络请求失败")
+                    } finally {
+                      setBusy(false)
+                    }
+                  }}
+                >
+                  <label htmlFor="edi-local-account">本地账号</label>
+                  <div className="edi-login-control">
+                    <input id="edi-local-account" value={account} onChange={(e) => setAccount(e.target.value)} required placeholder="3-64位字母数字" />
+                  </div>
+                  {localMode !== "login" && (
+                    <>
+                      <label htmlFor="edi-local-display">显示名称</label>
+                      <div className="edi-login-control">
+                        <input id="edi-local-display" value={displayName} onChange={(e) => setDisplayName(e.target.value)} placeholder="可选" />
+                      </div>
+                    </>
+                  )}
+                  {localMode === "invite" && (
+                    <>
+                      <label htmlFor="edi-local-invite">邀请码</label>
+                      <div className="edi-login-control">
+                        <input id="edi-local-invite" value={inviteCode} onChange={(e) => setInviteCode(e.target.value)} required placeholder="请输入管理员提供的邀请码" />
+                      </div>
+                    </>
+                  )}
+                  <label htmlFor="edi-local-password">口令</label>
+                  <div className="edi-login-control edi-login-password">
+                    <input id="edi-local-password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} required placeholder="至少8位且含字母和数字" />
+                  </div>
+                  {error && <p className="edi-login-error" role="alert">{error}</p>}
+                  {localNotice && <p className="mt-2 text-xs text-emerald-400">{localNotice}</p>}
+                  <button className="edi-login-submit" type="submit" disabled={busy}>
+                    {busy ? "提交中…" : localMode === "login" ? "本地登录 →" : "提交注册 →"}
+                  </button>
+                </form>
               </section>
             ) : (
               <section className="edi-login-qr" aria-label="扫码登录">

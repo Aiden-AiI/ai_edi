@@ -20,7 +20,9 @@ public final class SchemaGuard {
             "edi_as2_async_mdn", "edi_as2_mdn_outbox",
             "edi_invoice810_config", "edi_invoice810_workflow", "edi_invoice810_job", "edi_invoice810_attempt",
             "edi_846_imap_channel", "edi_846_imap_cursor", "edi_846_imap_quarantine",
-            "edi_doc_reconcile_issue", "edi_doc_reconcile_report");
+            "edi_doc_reconcile_issue", "edi_doc_reconcile_report",
+            "edi_auth_user", "edi_auth_invite", "edi_auth_session",
+            "edi_as2_inbound_dedup", "edi_ai_incident_playbook");
 
     public SchemaGuard(DataSource source, boolean enabled) {
         if (enabled)
