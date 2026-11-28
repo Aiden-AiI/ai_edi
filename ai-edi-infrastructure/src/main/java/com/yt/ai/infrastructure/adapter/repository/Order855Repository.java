@@ -20,6 +20,8 @@ public class Order855Repository implements IOrder855Repository {
     public Page page(String p, int page, int size) { return mapper.page(p, page, size); }
     public Page browse(String p, int page, int size, String po, String status) { return mapper.browse(p, page, size, po, status); }
     public Page browse(String p, int page, int size, String po, String status, String environment) { return mapper.browse(p,page,size,po,status,environment); }
+    @Override
+    public Page browse(String p, int page, int size, String po, String status, String environment, java.util.Set<String> allowedPartners) { return mapper.browse(p,page,size,po,status,environment,allowedPartners); }
     public List<String> x12ForEvent(String partner,String eventId) { return mapper.x12ForEvent(partner,eventId); }
     public List<Attempt> attempts(String p, String id) { return mapper.attempts(p, id); }
     public List<Job> candidates(int limit) { return mapper.candidates(limit); }

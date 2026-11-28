@@ -71,12 +71,20 @@ public class Order850Database  {
         return repository.jobs(partner, status, query, page, size);
     }
 
+    public Page<Order850Models.Job> jobs(String partner, String status, String query, int page, int size, java.util.Set<String> allowedPartners) {
+        return repository.jobs(partner, status, query, page, size, allowedPartners);
+    }
+
     public Page<Order850Models.Job> receivedJobs(String partner, long start, long end, String status, int page, int size) {
         return repository.receivedJobs(partner, start, end, status, page, size);
     }
 
     public Page<Order850Models.Source> sources(String partner, int page, int size) {
         return repository.sources(partner, page, size);
+    }
+
+    public Page<Order850Models.Source> sources(String partner, int page, int size, java.util.Set<String> allowedPartners) {
+        return repository.sources(partner, page, size, allowedPartners);
     }
 
     public void enqueue(String id, String partner, String message) {

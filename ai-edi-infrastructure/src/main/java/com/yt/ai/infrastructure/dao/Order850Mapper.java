@@ -216,11 +216,16 @@ public class Order850Mapper {
         return jdbc.query("SELECT * FROM edi_850_job WHERE source_id=? ORDER BY id", (r, n) -> job(r), sourceId);
     }
 
-    private String where(String partner, String status, String query, List<Object> args) {
+    private String where(String partner, String status, String query, List<Object> args, java.util.Set<String> allowedPartners) {
         String w = " WHERE 1=1";
         if (partner != null && !partner.isBlank()) {
             w += " AND partner_code=?";
             args.add(partner);
+        }
+        if (allowedPartners != null && !allowedPartners.contains("*")) {
+            String placeholders = String.join(",", java.util.Collections.nCopies(allowedPartners.size(), "?"));
+            w += " AND partner_code IN (" + placeholders + ")";
+            args.addAll(allowedPartners);
         }
         if (status != null && !status.isBlank()) {
             if ("PENDING".equals(status))
@@ -238,16 +243,23 @@ public class Order850Mapper {
     }
 
     public Page<Order850Models.Job> jobs(String partner, String status, String query, int page, int size) {
+        return jobs(partner, status, query, page, size, null);
+    }
+
+    public Page<Order850Models.Job> jobs(String partner, String status, String query, int page, int size, java.util.Set<String> allowedPartners) {
         validatePage(page, size);
+        if (allowedPartners != null && allowedPartners.isEmpty()) {
+            return new Page<>(List.of(), 0L, page, size, Map.of());
+        }
         var args = new ArrayList<Object>();
-        String w = where(partner, status, query, args);
+        String w = where(partner, status, query, args, allowedPartners);
         long total = jdbc.queryForObject("SELECT COUNT(*) FROM edi_850_job" + w, Long.class, args.toArray());
         var values = new ArrayList<>(args);
         values.add(size);
         values.add((long) (page - 1) * size);
         var items = jdbc.query("SELECT * FROM edi_850_job" + w + " ORDER BY updated_at DESC,id DESC LIMIT ? OFFSET ?", (r, n) -> job(r), values.toArray());
         var countArgs = new ArrayList<Object>();
-        String cw = where(partner, null, query, countArgs);
+        String cw = where(partner, null, query, countArgs, allowedPartners);
         Map<String, Long> counts = new HashMap<>();
         jdbc.query("SELECT status,COUNT(*) AS n FROM edi_850_job" + cw + " GROUP BY status", r -> {
             counts.put(r.getString(1), r.getLong(2));
@@ -260,7 +272,7 @@ public class Order850Mapper {
         if (start < 0 || end < start || end - start > 31L * 86400000)
             throw new IllegalArgumentException("订单接收时间范围须为31天以内");
         var args = new ArrayList<Object>();
-        String w = where(partner, status, null, args);
+        String w = where(partner, status, null, args, null);
         w += " AND EXISTS (SELECT 1 FROM edi_event_order_link l JOIN edi_as2_event_index e ON e.id=l.event_id WHERE l.order_id=edi_850_job.order_id AND e.partner_code=edi_850_job.partner_code AND e.direction='IN' AND e.event_time>=? AND e.event_time<=?)";
         args.add(start);
         args.add(end);
@@ -276,9 +288,16 @@ public class Order850Mapper {
     }
 
     public Page<Order850Models.Source> sources(String partner, int page, int size) {
+        return sources(partner, page, size, null);
+    }
+
+    public Page<Order850Models.Source> sources(String partner, int page, int size, java.util.Set<String> allowedPartners) {
         validatePage(page, size);
+        if (allowedPartners != null && allowedPartners.isEmpty()) {
+            return new Page<>(List.of(), 0L, page, size, Map.of());
+        }
         var args = new ArrayList<Object>();
-        String w = where(partner, null, null, args);
+        String w = where(partner, null, null, args, allowedPartners);
         long total = jdbc.queryForObject("SELECT COUNT(*) FROM edi_850_source" + w, Long.class, args.toArray());
         args.add(size);
         args.add((long) (page - 1) * size);

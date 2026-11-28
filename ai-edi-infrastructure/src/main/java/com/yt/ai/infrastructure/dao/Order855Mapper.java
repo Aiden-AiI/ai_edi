@@ -83,9 +83,20 @@ public class Order855Mapper {
         return browse(partner, page, size, purchaseOrder, status, null);
     }
     public Page browse(String partner, int page, int size, String purchaseOrder, String status, String environment) {
+        return browse(partner, page, size, purchaseOrder, status, environment, null);
+    }
+    public Page browse(String partner, int page, int size, String purchaseOrder, String status, String environment, java.util.Set<String> allowedPartners) {
+        if (allowedPartners != null && allowedPartners.isEmpty()) {
+            return new Page(List.of(), 0L, page, size);
+        }
         var clauses = new ArrayList<String>();
         var args = new ArrayList<Object>();
         if (partner != null && !partner.isBlank()) { clauses.add("partner_code=?"); args.add(partner); }
+        if (allowedPartners != null && !allowedPartners.contains("*")) {
+            String placeholders = String.join(",", java.util.Collections.nCopies(allowedPartners.size(), "?"));
+            clauses.add("partner_code IN (" + placeholders + ")");
+            args.addAll(allowedPartners);
+        }
         if (purchaseOrder != null && !purchaseOrder.isBlank()) { clauses.add("purchase_order=?"); args.add(purchaseOrder); }
         if (status != null && !status.isBlank()) { clauses.add("status=?"); args.add(status); }
         if (environment != null && !environment.isBlank()) { clauses.add("environment=?"); args.add(environment); }

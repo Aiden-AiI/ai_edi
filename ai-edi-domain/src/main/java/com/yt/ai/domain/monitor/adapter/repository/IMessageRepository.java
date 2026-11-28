@@ -22,6 +22,10 @@ public interface IMessageRepository {
 
     List<MessageEntity> list(String partnerCode, EdiEnum.DocType docType, EdiEnum.MessageStatus status, int limit);
 
+    default List<MessageEntity> listScoped(String partnerCode, java.util.Set<String> allowedPartners, int limit) {
+        return list(partnerCode, null, null, limit);
+    }
+
     Long saveInterchange(InterchangeEntity interchange);
 
     List<InterchangeEntity> listInterchanges(Long messageId);

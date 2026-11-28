@@ -41,6 +41,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.LongAdder;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.regex.Pattern;
 import java.util.stream.IntStream;
 import lombok.extern.slf4j.Slf4j;
@@ -317,12 +318,24 @@ public class As2Runtime {
         return (X509Certificate) keys(identity).getCertificate("self");
     }
 
-    public synchronized SelfView self() throws Exception {
-        Identity value = store.read("identity.json", Identity.class);
-        if (value == null)
-            return new SelfView(false, password.length() >= 16, null, null, null, null, null);
-        var cert = certificate(value);
-        return new SelfView(true, true, value.as2Id(), value.receiveUrl().substring(0, value.receiveUrl().length() - RECEIVE_PATH.length()), value.receiveUrl(), As2FileStore.hash(cert.getEncoded()), cert.getNotAfter().toInstant().toString());
+    private final ReentrantReadWriteLock policyLock = new ReentrantReadWriteLock();
+    private final Object[] eventLocks = IntStream.range(0, 16).mapToObj(i -> new Object()).toArray();
+
+    private static final class ConcurrentInboundException extends RuntimeException {
+        ConcurrentInboundException(String message) { super(message); }
+    }
+
+    public SelfView self() throws Exception {
+        policyLock.readLock().lock();
+        try {
+            Identity value = store.read("identity.json", Identity.class);
+            if (value == null)
+                return new SelfView(false, password.length() >= 16, null, null, null, null, null);
+            var cert = certificate(value);
+            return new SelfView(true, true, value.as2Id(), value.receiveUrl().substring(0, value.receiveUrl().length() - RECEIVE_PATH.length()), value.receiveUrl(), As2FileStore.hash(cert.getEncoded()), cert.getNotAfter().toInstant().toString());
+        } finally {
+            policyLock.readLock().unlock();
+        }
     }
 
     public static String receiveUrlFromPublicBase(String publicBaseUrl) {
@@ -337,16 +350,23 @@ public class As2Runtime {
         return uri.getScheme().toLowerCase(Locale.ROOT) + "://" + uri.getRawAuthority() + RECEIVE_PATH;
     }
 
-    public synchronized SelfView updatePublicAddress(String publicBaseUrl) throws Exception {
-        String receiveUrl = receiveUrlFromPublicBase(publicBaseUrl);
-        Identity current = identity();
-        // Verify the existing identity can be read before writing.
-        certificate(current);
-        store.write("identity.json", new Identity(current.as2Id(), receiveUrl, current.encryptedKeyStore()));
-        return self();
+    public SelfView updatePublicAddress(String publicBaseUrl) throws Exception {
+        policyLock.writeLock().lock();
+        try {
+            String receiveUrl = receiveUrlFromPublicBase(publicBaseUrl);
+            Identity current = identity();
+            // Verify the existing identity can be read before writing.
+            certificate(current);
+            store.write("identity.json", new Identity(current.as2Id(), receiveUrl, current.encryptedKeyStore()));
+            return self();
+        } finally {
+            policyLock.writeLock().unlock();
+        }
     }
 
-    public synchronized SelfView create(String id, String publicBaseUrl, byte[] imported, String importPassword) throws Exception {
+    public SelfView create(String id, String publicBaseUrl, byte[] imported, String importPassword) throws Exception {
+        policyLock.writeLock().lock();
+        try {
         requirePassword();
         if (store.read("identity.json", Identity.class) != null)
             throw new IllegalStateException("本方身份已存在；当前联调阶段不支持覆盖或轮换，请保留原证书");
@@ -406,18 +426,26 @@ public class As2Runtime {
         output.store(bytes, password.toCharArray());
         store.write("identity.json", new Identity(id, receiveUrl, Base64.getEncoder().encodeToString(bytes.toByteArray())));
         return self();
+        } finally {
+            policyLock.writeLock().unlock();
+        }
     }
 
     public byte[] publicCertificate() throws Exception {
         return ("-----BEGIN CERTIFICATE-----\n" + Base64.getMimeEncoder(64, new byte[] { 10 }).encodeToString(certificate(identity()).getEncoded()) + "\n-----END CERTIFICATE-----\n").getBytes(StandardCharsets.US_ASCII);
     }
 
-    private synchronized Policy rawPolicy(String code) throws Exception {
+    private Policy rawPolicy(String code) throws Exception {
         partners.get(code);
-        return store.read("policies/" + code + ".json", Policy.class);
+        policyLock.readLock().lock();
+        try {
+            return store.read("policies/" + code + ".json", Policy.class);
+        } finally {
+            policyLock.readLock().unlock();
+        }
     }
 
-    public synchronized Policy policy(String code) throws Exception {
+    public Policy policy(String code) throws Exception {
         Policy p = rawPolicy(code);
         if (p == null) return null;
         return new Policy(
@@ -434,19 +462,24 @@ public class As2Runtime {
             return new HttpAuth("NONE", "", "");
         }
         String raw = norm.secret();
-        if ((raw == null || raw.isBlank() || "[REDACTED]".equals(raw)) && existing != null) {
-            return new HttpAuth(norm.type(), norm.username(), existing.secret());
+        if ((raw == null || raw.isBlank() || "[REDACTED]".equals(raw))) {
+            if (existing != null && existing.secret() != null && !existing.secret().isBlank()) {
+                return new HttpAuth(norm.type(), norm.username(), existing.secret());
+            }
+            throw new IllegalArgumentException("启用 HTTP 鉴权时必须填写有效凭据");
         }
-        String stored = (vault != null && raw != null && !raw.isBlank()) ? vault.seal(raw) : (raw == null ? "" : raw);
-        return new HttpAuth(norm.type(), norm.username(), stored);
+        if (vault == null) {
+            throw new IllegalStateException("未配置密钥库密码（EDI_AS2_KEYSTORE_PASSWORD），禁止明文保存 HTTP 凭据");
+        }
+        return new HttpAuth(norm.type(), norm.username(), vault.seal(raw));
     }
 
     private String unprotectSecret(String stored) {
         if (stored == null || stored.isBlank()) return "";
-        if (vault != null) {
-            try { return vault.open(stored); } catch (Exception ignored) {}
+        if (vault == null) {
+            throw new IllegalStateException("未配置密钥库密码，无法解密伙伴 HTTP 凭据");
         }
-        return stored;
+        return vault.open(stored);
     }
 
     private void verifyInboundHttpAuth(Policy p, Map<String, List<String>> headers) {
@@ -471,7 +504,20 @@ public class As2Runtime {
         }
     }
 
-    public synchronized Policy savePolicy(String code, Policy p) throws Exception {
+    private String outboundAuthorizationHeader(Policy p) {
+        if (p == null || p.outboundHttpAuth() == null || "NONE".equals(p.outboundHttpAuth().type())) return null;
+        HttpAuth auth = p.outboundHttpAuth();
+        String secret = unprotectSecret(auth.secret());
+        if (secret.isBlank()) return null;
+        return switch (auth.type()) {
+            case "BEARER" -> "Bearer " + secret;
+            case "BASIC" -> "Basic " + Base64.getEncoder().encodeToString(
+                    (auth.username() + ":" + secret).getBytes(StandardCharsets.UTF_8));
+            default -> null;
+        };
+    }
+
+    public Policy savePolicy(String code, Policy p) throws Exception {
         partners.get(code);
         if (p == null || p.compressBeforeSigning() == null || p.sendSigned() == null || p.sendEncrypted() == null || p.requireSigned() == null || p.requireEncrypted() == null || p.allowedCidrs() == null)
             throw new IllegalArgumentException("压缩顺序、收发安全策略和白名单必须明确提供");
@@ -489,15 +535,20 @@ public class As2Runtime {
             throw new IllegalArgumentException("伙伴入站字节上限须在 1KiB 至 2GiB 之间");
         if (partners.certificates(code).stream().noneMatch(c -> c.getStatus() == EdiEnum.CertStatus.ACTIVE && Objects.equals(c.getFingerprintSha256(), p.certificateFingerprint())))
             throw new IllegalArgumentException("请选择一张 ACTIVE 伙伴公钥证书");
-        Policy prev = rawPolicy(code);
-        Policy toStore = new Policy(
-                p.compressBeforeSigning(), p.sendSigned(), p.sendEncrypted(),
-                p.requireSigned(), p.requireEncrypted(), p.certificateFingerprint(),
-                p.allowedCidrs(), p.allowedAsyncMdnUrls(), p.maxInboundBytes(),
-                protectAuth(p.outboundHttpAuth(), prev == null ? null : prev.outboundHttpAuth()),
-                protectAuth(p.inboundHttpAuth(), prev == null ? null : prev.inboundHttpAuth()));
-        store.write("policies/" + code + ".json", toStore);
-        return policy(code);
+        policyLock.writeLock().lock();
+        try {
+            Policy prev = store.read("policies/" + code + ".json", Policy.class);
+            Policy toStore = new Policy(
+                    p.compressBeforeSigning(), p.sendSigned(), p.sendEncrypted(),
+                    p.requireSigned(), p.requireEncrypted(), p.certificateFingerprint(),
+                    p.allowedCidrs(), p.allowedAsyncMdnUrls(), p.maxInboundBytes(),
+                    protectAuth(p.outboundHttpAuth(), prev == null ? null : prev.outboundHttpAuth()),
+                    protectAuth(p.inboundHttpAuth(), prev == null ? null : prev.inboundHttpAuth()));
+            store.write("policies/" + code + ".json", toStore);
+            return policy(code);
+        } finally {
+            policyLock.writeLock().unlock();
+        }
     }
 
     static boolean matchesCidr(String address, String cidr) throws Exception {
@@ -544,7 +595,7 @@ public class As2Runtime {
             }
         }
         var keys = keys(self);
-        return new SynchronousAs2Channel(new SynchronousAs2Channel.Settings(self.as2Id(), partner.getAs2Id(), (PrivateKey) keys.getKey("self", password.toCharArray()), certificate(self), peer, partner.getSignAlgorithm(), partner.getEncryptAlgorithm(), partner.isCompress(), p.compressBeforeSigning(), p.sendSigned(), p.sendEncrypted(), p.requireSigned() || !allowUnsignedInbound, p.requireEncrypted() || !allowUnencryptedInbound, partner.isMdnSigned(), partner.getConnectTimeoutMs(), partner.getReadTimeoutMs(), verifyCerts));
+        return new SynchronousAs2Channel(new SynchronousAs2Channel.Settings(self.as2Id(), partner.getAs2Id(), (PrivateKey) keys.getKey("self", password.toCharArray()), certificate(self), peer, partner.getSignAlgorithm(), partner.getEncryptAlgorithm(), partner.isCompress(), p.compressBeforeSigning(), p.sendSigned(), p.sendEncrypted(), p.requireSigned() || !allowUnsignedInbound, p.requireEncrypted() || !allowUnencryptedInbound, partner.isMdnSigned(), partner.getConnectTimeoutMs(), partner.getReadTimeoutMs(), verifyCerts, outboundAuthorizationHeader(p)));
     }
 
     private StreamingAs2Channel streamingChannel(PartnerEntity partner) throws Exception {
@@ -612,7 +663,8 @@ public class As2Runtime {
                 partner.getConnectTimeoutMs(),
                 partner.getReadTimeoutMs(),
                 inboundCap,
-                maxDecompressedBytes));
+                maxDecompressedBytes,
+                outboundAuthorizationHeader(p)));
     }
 
     private long effectiveMaxInboundBytes(Policy p) {
@@ -671,30 +723,52 @@ public class As2Runtime {
         this.platformRepo = platformRepo;
     }
 
-    private synchronized boolean saveReceived(String code, SynchronousAs2Channel.Received r) throws Exception {
-        String key = receivedKey(code, r.messageId()), file = "inbox/" + key + ".json";
-        String hash = As2FileStore.hash(r.payload());
+    private boolean checkAndAcquireInboundDedup(String code, String messageId, String key, String hash) {
+        var repo = this.platformRepo;
+        if (repo == null) return false;
+        long now = System.currentTimeMillis();
+        var existing = repo.findAs2Inbound(code, messageId);
+        if (existing.isPresent()) {
+            return handleExistingDedup(existing.get(), hash, now);
+        }
+        if (!repo.tryAcquireAs2Inbound(new com.yt.ai.domain.platform.adapter.repository.IP1PlatformRepository.As2DedupRecord(
+                code, messageId, key, hash, "PROCESSING", "", now, now))) {
+            var raced = repo.findAs2Inbound(code, messageId);
+            if (raced.isPresent()) {
+                return handleExistingDedup(raced.get(), hash, now);
+            }
+        }
+        return false;
+    }
+
+    private boolean handleExistingDedup(
+            com.yt.ai.domain.platform.adapter.repository.IP1PlatformRepository.As2DedupRecord rec,
+            String hash,
+            long now) {
+        if (!rec.payloadHash().equals(hash)) {
+            throw new IllegalArgumentException("相同 Message-ID 的内容不同");
+        }
+        if ("COMPLETED".equals(rec.status())) {
+            return true;
+        }
+        if ("PROCESSING".equals(rec.status()) && now - rec.updatedAt() < 120_000L) {
+            throw new ConcurrentInboundException("相同报文正由其他节点处理；返回HTTP 503，可稍后重试");
+        }
+        return false;
+    }
+
+    private void completeInboundDedup(String code, String messageId, String blobKey) {
         var repo = this.platformRepo;
         if (repo != null) {
-            long now = System.currentTimeMillis();
-            var existing = repo.findAs2Inbound(code, r.messageId());
-            if (existing.isPresent()) {
-                if (!existing.get().payloadHash().equals(hash))
-                    throw new IllegalArgumentException("相同 Message-ID 的内容不同");
-                if ("COMPLETED".equals(existing.get().status())) {
-                    return true;
-                }
-            } else if (!repo.tryAcquireAs2Inbound(new com.yt.ai.domain.platform.adapter.repository.IP1PlatformRepository.As2DedupRecord(
-                    code, r.messageId(), key, hash, "PROCESSING", "", now, now))) {
-                var raced = repo.findAs2Inbound(code, r.messageId());
-                if (raced.isPresent()) {
-                    if (!raced.get().payloadHash().equals(hash))
-                        throw new IllegalArgumentException("相同 Message-ID 的内容不同");
-                    if ("COMPLETED".equals(raced.get().status())) {
-                        return true;
-                    }
-                }
-            }
+            repo.completeAs2Inbound(code, messageId, "COMPLETED", blobKey, System.currentTimeMillis());
+        }
+    }
+
+    private boolean saveReceived(String code, SynchronousAs2Channel.Received r) throws Exception {
+        String key = receivedKey(code, r.messageId()), file = "inbox/" + key + ".json";
+        String hash = As2FileStore.hash(r.payload());
+        if (checkAndAcquireInboundDedup(code, r.messageId(), key, hash)) {
+            return true;
         }
         var old = store.read(file, StoredPayload.class);
         if (old != null && !old.hash().equals(hash))
@@ -707,9 +781,7 @@ public class As2Runtime {
             event(code, "IN", r.messageId(), "RECEIVED", "已验证签名/解密并持久化；850由订单队列处理，997按X12配置处理", hash, r.payload().length, key);
         if (x12 != null)
             x12.inbound(code, key, r.payload());
-        if (repo != null) {
-            repo.completeAs2Inbound(code, r.messageId(), "COMPLETED", file, System.currentTimeMillis());
-        }
+        completeInboundDedup(code, r.messageId(), file);
         return old != null;
     }
 
@@ -746,6 +818,10 @@ public class As2Runtime {
             synchronized (receiveLocks[Math.floorMod(key.hashCode(), receiveLocks.length)]) {
                 return receiveAcceptedStream(headers, wireFile, wireBytes, remote);
             }
+        } catch (ConcurrentInboundException busy) {
+            rejectedCount.increment();
+            recordReceiveFailure(headers, "RECEIVE_REJECTED", busy.getMessage(), wireBytes);
+            return new SynchronousAs2Channel.HttpReply(503, Map.of("Retry-After", List.of("2")), new byte[0]);
         } catch (BoundedInputStream.PayloadTooLargeException tooLarge) {
             rejectedCount.increment();
             recordReceiveFailure(headers, "RECEIVE_REJECTED", "AS2报文或解压后内容超出安全大小上限；已流式熔断拦截", wireBytes);
@@ -775,7 +851,7 @@ public class As2Runtime {
         }
     }
 
-    private synchronized boolean saveReceivedStream(String code, StreamingAs2Channel.StreamReceived r) throws Exception {
+    private boolean saveReceivedStream(String code, StreamingAs2Channel.StreamReceived r) throws Exception {
         if (r.payloadBytes() <= SynchronousAs2Channel.MAX_BYTES) {
             byte[] payload = Files.readAllBytes(r.payloadFile());
             return saveReceived(code, new SynchronousAs2Channel.Received(r.messageId(), payload, r.signed(), r.encrypted()));
@@ -783,6 +859,9 @@ public class As2Runtime {
         String key = receivedKey(code, r.messageId());
         String file = "inbox/" + key + ".json";
         String hash = sha256File(r.payloadFile());
+        if (checkAndAcquireInboundDedup(code, r.messageId(), key, hash)) {
+            return true;
+        }
         var old = store.read(file, StoredPayload.class);
         if (old != null && !old.hash().equals(hash)) {
             throw new IllegalArgumentException("相同 Message-ID 的内容不同");
@@ -806,6 +885,7 @@ public class As2Runtime {
         if (store.read("events/" + key + ".json", Event.class) == null) {
             event(code, "IN", r.messageId(), "RECEIVED", "大文件流式验签/解密并落盘完成（" + r.payloadBytes() + " bytes）", hash, reportedBytes, key);
         }
+        completeInboundDedup(code, r.messageId(), file);
         return old != null;
     }
 
@@ -1504,9 +1584,12 @@ public class As2Runtime {
         log.warn("EDI_FAILURE stage={} partner={} event={} evidence={}", stage, partner, event, TechnicalFailure.capture(failure));
     }
 
-    private synchronized Event event(String code, String direction, String msg, String status, String detail, String hash, int bytes, String id) throws Exception {
-        Event value = new Event(id == null ? UUID.randomUUID().toString() : id, code, direction, msg, status, Instant.now().toString(), detail, hash, bytes);
-        store.write("events/" + value.id() + ".json", value);
+    private Event event(String code, String direction, String msg, String status, String detail, String hash, int bytes, String id) throws Exception {
+        String eventId = id == null ? UUID.randomUUID().toString() : id;
+        Event value = new Event(eventId, code, direction, msg, status, Instant.now().toString(), detail, hash, bytes);
+        synchronized (eventLocks[Math.floorMod(eventId.hashCode(), eventLocks.length)]) {
+            store.write("events/" + value.id() + ".json", value);
+        }
         if(portArchive!=null && !"SENDING".equals(status)) capturePortCommunication(value);
         if (aiEvidence != null)
             try {
@@ -1535,7 +1618,7 @@ public class As2Runtime {
         if (value == null) throw new NoSuchElementException("通信记录不存在");
         return value;
     }
-    public synchronized List<Event> events(String code) throws Exception {
+    public List<Event> events(String code) throws Exception {
         if (aiEvidence != null)
             return eventsPage(code, null, null, null, null, 1, 100).items().stream().map(EventView::event).toList();
         return allEvents(code).stream().limit(100).toList();

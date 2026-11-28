@@ -95,16 +95,25 @@ public class Order856Mapper {
     }
     public Page page(String partner, int page, int size) { return page(partner,page,size,"",""); }
     public Page page(String partner, int page, int size, String po, String status) {
-        return queryPage(partner,page,size,po,status,false,null);
+        return queryPage(partner,page,size,po,status,false,null,null);
     }
     public Page browse(String partner, int page, int size, String po, String status) {
-        return queryPage(partner,page,size,po,status,true,null);
+        return queryPage(partner,page,size,po,status,true,null,null);
     }
-    public Page browse(String partner,int page,int size,String po,String status,String environment) { return queryPage(partner,page,size,po,status,true,environment); }
-    private Page queryPage(String partner, int page, int size, String po, String status, boolean allowAll, String environment) {
+    public Page browse(String partner,int page,int size,String po,String status,String environment) { return queryPage(partner,page,size,po,status,true,environment,null); }
+    public Page browse(String partner,int page,int size,String po,String status,String environment,java.util.Set<String> allowedPartners) { return queryPage(partner,page,size,po,status,true,environment,allowedPartners); }
+    private Page queryPage(String partner, int page, int size, String po, String status, boolean allowAll, String environment, java.util.Set<String> allowedPartners) {
+        if (allowedPartners != null && allowedPartners.isEmpty()) {
+            return new Page(List.of(), 0L, page, size);
+        }
         String where=" WHERE 1=1";
         var args=new ArrayList<Object>();
         if(!allowAll || (partner!=null&&!partner.isBlank())) { where+=" AND partner_code=?";args.add(partner); }
+        if (allowedPartners != null && !allowedPartners.contains("*")) {
+            String placeholders = String.join(",", java.util.Collections.nCopies(allowedPartners.size(), "?"));
+            where += " AND partner_code IN (" + placeholders + ")";
+            args.addAll(allowedPartners);
+        }
         if(po!=null&&!po.isBlank()){where+=" AND purchase_order=?";args.add(po);}
         if(status!=null&&!status.isBlank()){where+=" AND status=?";args.add(status);}
         if(environment!=null&&!environment.isBlank()){where+=" AND environment=?";args.add(environment);}

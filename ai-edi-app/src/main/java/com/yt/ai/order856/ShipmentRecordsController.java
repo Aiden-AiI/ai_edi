@@ -16,13 +16,9 @@ public class ShipmentRecordsController {
             @RequestParam(required=false) String purchaseOrder, @RequestParam(required=false) String status,
             @RequestParam(required=false) String environment) {
         com.yt.ai.governance.PartnerScopeFilter.requirePartner(partner);
-        if (com.yt.ai.governance.PartnerScopeFilter.isEmptyDenied()) {
-            return new Response<>("0000", "成功", new Order856Controller.Page(java.util.List.of(), 0, page, pageSize));
-        }
-        var res = service.browse(partner, page, pageSize, purchaseOrder, status, environment);
-        var scoped = com.yt.ai.governance.PartnerScopeFilter.filter(res.items(), r -> r.partnerCode());
-        var filteredPage = new com.yt.ai.domain.order856.adapter.repository.IOrder856Repository.Page(scoped, scoped.size() == res.items().size() ? res.total() : scoped.size(), res.page(), res.pageSize());
-        return new Response<>("0000","成功",Order856Controller.summarize(service,filteredPage));
+        var res = service.browse(partner, page, pageSize, purchaseOrder, status, environment,
+                com.yt.ai.governance.PartnerScopeFilter.allowedPartners());
+        return new Response<>("0000","成功",Order856Controller.summarize(service,res));
     }
     public Response<Order856Controller.Page> page(String partner,int page,int pageSize,String purchaseOrder,String status) { return page(partner,page,pageSize,purchaseOrder,status,null); }
     @ExceptionHandler(IllegalArgumentException.class)

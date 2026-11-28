@@ -43,6 +43,11 @@ public class Inventory846Repository implements IInventory846Repository {
         return mapper.page(p, search, page, size);
     }
 
+    @Override
+    public Page page(String p, String search, int page, int size, java.util.Set<String> allowedPartners) {
+        return mapper.page(p, search, page, size, allowedPartners);
+    }
+
     public List<Job> pending() {
         return mapper.pending();
     }

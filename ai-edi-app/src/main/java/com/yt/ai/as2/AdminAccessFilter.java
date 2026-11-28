@@ -40,6 +40,7 @@ public class AdminAccessFilter extends OncePerRequestFilter {
     private final AdminSessionStore sessions;
     private final boolean oaConfigured;
     private volatile RbacService rbac;
+    private volatile com.yt.ai.auth.LocalAuthService localAuth;
 
     @Autowired
     public AdminAccessFilter(As2Settings settings, AdminAuthSettings auth, AdminSessionStore sessions,
@@ -68,12 +69,25 @@ public class AdminAccessFilter extends OncePerRequestFilter {
         this.rbac = rbac;
     }
 
+    @Autowired(required = false)
+    public void attachLocalAuth(com.yt.ai.auth.LocalAuthService localAuth) {
+        this.localAuth = localAuth;
+    }
+
     @Override
     protected boolean shouldNotFilter(HttpServletRequest r) {
         String uri = r.getRequestURI();
         String context = r.getContextPath();
-        // 登录/登出/自查身份必须能匿名访问，否则永远登不进来。
-        if (uri.startsWith(context + "/api/admin/auth/")) return true;
+        // 仅匿名放行登录/注册/登出/自查身份，修改密码等操作仍须经过同源与会话校验。
+        if (uri.equals(context + "/api/admin/auth/login")
+                || uri.equals(context + "/api/admin/auth/logout")
+                || uri.equals(context + "/api/admin/auth/me")
+                || uri.startsWith(context + "/api/admin/auth/dingtalk/")
+                || uri.equals(context + "/api/admin/auth/local/login")
+                || uri.equals(context + "/api/admin/auth/local/register")
+                || uri.equals(context + "/api/admin/auth/local/register-invite")) {
+            return true;
+        }
         return !uri.startsWith(context + "/api/admin/");
     }
 
@@ -82,6 +96,17 @@ public class AdminAccessFilter extends OncePerRequestFilter {
         if (sameOrigin(r)) {
             AdminPrincipal principal = authenticate(r);
             if (principal != null) {
+                String uri = r.getRequestURI();
+                String context = r.getContextPath();
+                if (sessionValid(r) != null
+                        && localAuth != null
+                        && localAuth.mustChangePassword(principal.account())
+                        && !uri.equals(context + "/api/admin/auth/local/change-password")) {
+                    response.setStatus(403);
+                    response.setContentType("application/json;charset=UTF-8");
+                    response.getWriter().write("{\"code\":\"8006\",\"info\":\"首次登录或密码已重置，请先修改密码\",\"data\":null}");
+                    return;
+                }
                 AdminPrincipalContext.set(principal);
                 try {
                     chain.doFilter(r, response);

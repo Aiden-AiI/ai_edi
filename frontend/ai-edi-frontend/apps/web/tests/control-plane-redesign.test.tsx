@@ -183,9 +183,11 @@ describe("Precision Control Plane frontend redesign", () => {
 
     // Reopen and dismiss via Escape
     await user.click(screen.getByRole("button", { name: "打开快捷命令" }))
-    expect(screen.getByRole("dialog", { name: "全局快捷命令" })).toBeTruthy()
+    await screen.findByRole("searchbox", { name: "搜索命令或页面" })
     await user.keyboard("{Escape}")
-    expect(screen.queryByRole("dialog", { name: "全局快捷命令" })).toBeNull()
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "全局快捷命令" })).toBeNull()
+    })
   })
 
   it("renders Phase 1 OpsGuardrailsStrip on dashboard and degrades gracefully when optional ops APIs fail", async () => {

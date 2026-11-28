@@ -10,6 +10,7 @@ export type AdminSession = {
   role?: string
   partnerScopes?: string[]
   permissions?: string[]
+  mustChangePassword?: boolean
 }
 
 export type SessionState =

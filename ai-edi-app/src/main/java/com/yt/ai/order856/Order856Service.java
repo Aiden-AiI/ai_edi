@@ -195,11 +195,13 @@ public class Order856Service {
         return repository.browse(code,page,size,po==null?"":po.trim(),status);
     }
     public Page browse(String code,int page,int size,String po,String status,String environment) {
-        if(environment==null||environment.isBlank()) return browse(code,page,size,po,status);
-        if(!Set.of("T","P").contains(environment)) throw new IllegalArgumentException("环境必须为T或P");
+        return browse(code,page,size,po,status,environment,null);
+    }
+    public Page browse(String code,int page,int size,String po,String status,String environment,java.util.Set<String> allowedPartners) {
+        if(environment!=null&&!environment.isBlank()&&!Set.of("T","P").contains(environment)) throw new IllegalArgumentException("环境必须为T或P");
         if(code!=null&&!code.isBlank()) partners.get(code);
         validatePage(page,size,po,status);
-        return repository.browse(code,page,size,po==null?"":po.trim(),status,environment);
+        return repository.browse(code,page,size,po==null?"":po.trim(),status,(environment==null||environment.isBlank())?null:environment,allowedPartners);
     }
     private static void validatePage(int page,int size,String po,String status) {
         if(page<1||page>100000||size<1||size>100) throw new IllegalArgumentException("分页参数无效");

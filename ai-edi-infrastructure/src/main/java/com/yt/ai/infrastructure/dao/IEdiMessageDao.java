@@ -25,4 +25,8 @@ public interface IEdiMessageDao {
                             @Param("docType") String docType,
                             @Param("status") String status,
                             @Param("limit") int limit);
+
+    List<EdiMessagePO> listScoped(@Param("partnerCode") String partnerCode,
+                                  @Param("allowedPartners") java.util.Set<String> allowedPartners,
+                                  @Param("limit") int limit);
 }

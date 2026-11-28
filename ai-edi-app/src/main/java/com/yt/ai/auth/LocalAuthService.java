@@ -205,6 +205,15 @@ public class LocalAuthService {
         return repo.listInvites(RbacModels.DEFAULT_ORG_ID);
     }
 
+    public boolean mustChangePassword(String account) {
+        if (account == null || account.isBlank()) return false;
+        String clean = account.trim().toLowerCase(Locale.ROOT);
+        if (!clean.matches("[a-z0-9._@-]{3,64}")) return false;
+        return repo.findUserByAccount(RbacModels.DEFAULT_ORG_ID, AUTH_SOURCE_LOCAL, clean)
+                .map(AuthUserRecord::mustChangePassword)
+                .orElse(false);
+    }
+
     private static String normalizeAccount(String account) {
         String clean = account == null ? "" : account.trim().toLowerCase(Locale.ROOT);
         if (!clean.matches("[a-z0-9._@-]{3,64}")) {

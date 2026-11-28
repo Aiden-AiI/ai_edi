@@ -11,9 +11,18 @@ import {
   DialogFooter,
 } from "@workspace/ui/components/dialog"
 import { Choice, Field } from "@/components/common/Controls"
-import { DemoNotice } from "@/pages/Demo/DemoPages"
 import { downloadBlob } from "@/services/api"
 import { demo } from "@/data/demo"
+
+function DemoNotice() {
+  return (
+    <div className="demo-notice">
+      交互演示 · 本页使用原型数据，不调用模型、不改变生产配置。真实数据请查看{" "}
+      <a href="#/order-sync">订单同步</a>、<a href="#/partners">伙伴通信</a> 和{" "}
+      <a href="#/flows">工作流</a>。
+    </div>
+  )
+}
 const fields: [string, string, string | string[]][] = [
   ["name", "伙伴名称", "ABC Distribution"],
   ["as2Id", "伙伴 AS2 ID", "ABCDIST"],

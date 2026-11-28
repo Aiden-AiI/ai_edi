@@ -90,5 +90,54 @@ class P1AuthAndScopeTest {
         // Single-use invite exhausted
         assertThrows(IllegalArgumentException.class,
                 () -> service.registerWithInvite("carol.local", "Secret999", "Carol", "", createdInvite.rawCode()));
+
+        // Reset password sets mustChangePassword and changePassword clears it
+        service.resetPassword(invitedUser.id(), "TempPass999");
+        assertTrue(service.mustChangePassword("bob.local"));
+        service.changePassword("bob.local", "TempPass999", "NewPassw0rd1");
+        assertFalse(service.mustChangePassword("bob.local"));
+    }
+
+    @Test
+    void sqlPushdownPaginationReturnsPartnerBRowsBehind25PartnerARows() {
+        JdbcDataSource ds = new JdbcDataSource();
+        ds.setURL("jdbc:h2:mem:p1_scope_page_" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
+        var mapper855 = new com.yt.ai.infrastructure.dao.Order855Mapper(ds, true);
+        long now = System.currentTimeMillis();
+        for (int i = 0; i < 25; i++) {
+            mapper855.createOrGet(new com.yt.ai.domain.order855.adapter.repository.IOrder855Repository.Job(
+                    "a-" + i, "PARTNER_A", "ORD-A-" + i, "PO-A-" + i, "hash-a-" + i, "{}", "ISA*", "SENT", "ev-a-" + i, "ok", now + 1000 + i, now + 1000 + i));
+        }
+        for (int i = 0; i < 3; i++) {
+            mapper855.createOrGet(new com.yt.ai.domain.order855.adapter.repository.IOrder855Repository.Job(
+                    "b-" + i, "PARTNER_B", "ORD-B-" + i, "PO-B-" + i, "hash-b-" + i, "{}", "ISA*", "SENT", "ev-b-" + i, "ok", now + i, now + i));
+        }
+        var page = mapper855.browse(null, 1, 20, null, null, null, Set.of("PARTNER_B"));
+        assertEquals(3L, page.total());
+        assertEquals(3, page.items().size());
+        assertTrue(page.items().stream().allMatch(j -> "PARTNER_B".equals(j.partnerCode())));
+        assertEquals(0L, mapper855.browse(null, 1, 20, null, null, null, Set.of()).total());
+    }
+
+    @Test
+    void adminMessageControllerEnforcesPartnerScopes() throws Exception {
+        var msgRepo = org.mockito.Mockito.mock(com.yt.ai.domain.monitor.adapter.repository.IMessageRepository.class);
+        var msgB = new com.yt.ai.domain.monitor.model.entity.MessageEntity();
+        msgB.setId(2L);
+        msgB.setMessageNo("MSG-B-1");
+        msgB.setPartnerCode("PARTNER_B");
+        org.mockito.Mockito.when(msgRepo.findByMessageNo("MSG-B-1")).thenReturn(java.util.Optional.of(msgB));
+        var controller = new com.yt.ai.trigger.http.AdminMessageController(
+                new com.yt.ai.cases.admin.AdminQueryService(
+                        org.mockito.Mockito.mock(com.yt.ai.domain.partner.adapter.repository.IPartnerRepository.class),
+                        msgRepo));
+        try {
+            AdminPrincipalContext.set(new AdminPrincipal(
+                    "default", "op1", "Op1", RbacRole.OPERATOR, Set.of("PARTNER_A"), "LOCAL"));
+            assertEquals(403, controller.list("PARTNER_B", 20).getStatusCode().value());
+            assertEquals(403, controller.get("MSG-B-1").getStatusCode().value());
+        } finally {
+            AdminPrincipalContext.clear();
+        }
     }
 }

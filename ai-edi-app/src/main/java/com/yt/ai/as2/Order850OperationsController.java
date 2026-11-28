@@ -61,15 +61,11 @@ public class Order850OperationsController {
     public Response<IOrder850Repository.Page<ObjectNode>> jobs(@RequestParam(required = false) String partner, @RequestParam(required = false) String status, @RequestParam(required = false) String query, @RequestParam(defaultValue = "1") int page, @RequestParam(defaultValue = "20") int size) {
         partner(partner);
         com.yt.ai.governance.PartnerScopeFilter.requirePartner(partner);
-        if (com.yt.ai.governance.PartnerScopeFilter.isEmptyDenied()) {
-            return ok(new IOrder850Repository.Page<>(java.util.List.of(), 0, page, size, Map.of()));
-        }
-        var result = db.jobs(partner, status, query, page, size);
-        var scopedJobs = com.yt.ai.governance.PartnerScopeFilter.filter(result.items(), j -> j.partnerCode());
-        var states = confirmations.currentStates(scopedJobs);
-        var shipmentStates=shipments.currentStates(scopedJobs);
-        var badges = reconcile == null ? Map.<String, Object>of() : reconcile.badgesForOrders(scopedJobs);
-        var items = scopedJobs.stream().map(job -> {
+        var result = db.jobs(partner, status, query, page, size, com.yt.ai.governance.PartnerScopeFilter.allowedPartners());
+        var states = confirmations.currentStates(result.items());
+        var shipmentStates=shipments.currentStates(result.items());
+        var badges = reconcile == null ? Map.<String, Object>of() : reconcile.badgesForOrders(result.items());
+        var items = result.items().stream().map(job -> {
             ObjectNode value = json.valueToTree(job);
             value.set("shipmentState",json.valueToTree(shipmentStates.get(job.id())));
             value.set("currentState", json.valueToTree(states.get(job.id())));
@@ -78,19 +74,14 @@ public class Order850OperationsController {
             }
             return value;
         }).toList();
-        return ok(new IOrder850Repository.Page<>(items, scopedJobs.size() == result.items().size() ? result.total() : scopedJobs.size(), result.page(), result.size(), result.counts()));
+        return ok(new IOrder850Repository.Page<>(items, result.total(), result.page(), result.size(), result.counts()));
     }
 
     @GetMapping("/sources")
     public Response<IOrder850Repository.Page<Order850Runtime.Source>> sources(@RequestParam(required = false) String partner, @RequestParam(defaultValue = "1") int page, @RequestParam(defaultValue = "10") int size) {
         partner(partner);
         com.yt.ai.governance.PartnerScopeFilter.requirePartner(partner);
-        if (com.yt.ai.governance.PartnerScopeFilter.isEmptyDenied()) {
-            return ok(new IOrder850Repository.Page<>(java.util.List.of(), 0, page, size, Map.of()));
-        }
-        var res = db.sources(partner, page, size);
-        var scoped = com.yt.ai.governance.PartnerScopeFilter.filter(res.items(), s -> s.partnerCode());
-        return ok(new IOrder850Repository.Page<>(scoped, scoped.size() == res.items().size() ? res.total() : scoped.size(), res.page(), res.size(), res.counts()));
+        return ok(db.sources(partner, page, size, com.yt.ai.governance.PartnerScopeFilter.allowedPartners()));
     }
 
     @GetMapping("/runs/{id}")
@@ -101,6 +92,7 @@ public class Order850OperationsController {
 
     @GetMapping("/jobs/{id}/trace")
     public Response<Order850Runtime.OrderTrace> trace(@PathVariable String id, @RequestParam String partner) throws Exception {
+        com.yt.ai.governance.PartnerScopeFilter.requirePartner(partner);
         return ok(runtime.orderTrace(partner, id));
     }
 
@@ -110,6 +102,7 @@ public class Order850OperationsController {
     @PostMapping("/jobs/{id}/reconcile")
     public Response<Order850Runtime.Job> reconcile(@PathVariable String id, @RequestParam String partner, @RequestBody Reconcile request) {
         partner(partner);
+        com.yt.ai.governance.PartnerScopeFilter.requirePartner(partner);
         if (!request.confirmed() || request.evidence() == null || request.evidence().trim().length() < 5 || request.evidence().length() > 1024)
             throw new IllegalArgumentException("请确认已核对内部系统并填写5至1024字核对依据");
         return ok(db.resolve(partner, id, OrderResolution.fromConfirmedDelivery(request.delivered()), request.evidence().trim()));
@@ -118,6 +111,7 @@ public class Order850OperationsController {
     @PostMapping("/jobs/{id}/refresh-result")
     public Response<Order850Runtime.Job> refreshResult(@PathVariable String id, @RequestParam String partner, @RequestBody Reconcile request) throws Exception {
         partner(partner);
+        com.yt.ai.governance.PartnerScopeFilter.requirePartner(partner);
         if (!request.confirmed())
             throw new IllegalArgumentException("请确认按已保存接口响应重新判定");
         return ok(runtime.refreshResponse(partner, id));

@@ -21,16 +21,30 @@ public class AdminMessageController {
     }
 
     @GetMapping("/api/admin/messages")
-    public Response<List<MessageDTO>> list(@RequestParam(value = "partnerCode", required = false) String partnerCode,
-                                           @RequestParam(value = "limit", required = false, defaultValue = "50") Integer limit) {
-        List<MessageDTO> messages = adminQueryService.listMessages(partnerCode, limit).stream()
+    public org.springframework.http.ResponseEntity<Response<List<MessageDTO>>> list(
+            @RequestParam(value = "partnerCode", required = false) String partnerCode,
+            @RequestParam(value = "limit", required = false, defaultValue = "50") Integer limit) {
+        var principal = com.yt.ai.domain.governance.service.AdminPrincipalContext.current().orElse(null);
+        java.util.Set<String> allowed = principal == null ? null : principal.partnerScopes();
+        if (allowed != null && !allowed.contains("*") && partnerCode != null && !partnerCode.isBlank() && !allowed.contains(partnerCode)) {
+            return org.springframework.http.ResponseEntity.status(403)
+                    .body(new Response<>("8005", "无权访问伙伴 " + partnerCode, null));
+        }
+        List<MessageDTO> messages = adminQueryService.listMessages(partnerCode, limit, allowed).stream()
                 .map(AdminDtos::toMessage)
                 .toList();
-        return Responses.ok(messages);
+        return org.springframework.http.ResponseEntity.ok(Responses.ok(messages));
     }
 
     @GetMapping("/api/admin/messages/{messageNo}")
-    public Response<MessageDetailDTO> get(@PathVariable("messageNo") String messageNo) {
-        return Responses.ok(AdminDtos.toDetail(adminQueryService.requireMessage(messageNo)));
+    public org.springframework.http.ResponseEntity<Response<MessageDetailDTO>> get(@PathVariable("messageNo") String messageNo) {
+        var detail = adminQueryService.requireMessage(messageNo);
+        var principal = com.yt.ai.domain.governance.service.AdminPrincipalContext.current().orElse(null);
+        if (principal != null && !principal.partnerScopes().contains("*")
+                && (detail.message().getPartnerCode() == null || !principal.partnerScopes().contains(detail.message().getPartnerCode()))) {
+            return org.springframework.http.ResponseEntity.status(403)
+                    .body(new Response<>("8005", "无权访问伙伴 " + detail.message().getPartnerCode(), null));
+        }
+        return org.springframework.http.ResponseEntity.ok(Responses.ok(AdminDtos.toDetail(detail)));
     }
 }

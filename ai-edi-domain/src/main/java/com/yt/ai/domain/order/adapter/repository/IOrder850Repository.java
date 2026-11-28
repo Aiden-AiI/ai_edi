@@ -26,8 +26,14 @@ public interface IOrder850Repository {
     List<Order850Models.Run> runs(String code);
     List<Order850Models.Job> related(String sourceId);
     Page<Order850Models.Job> jobs(String partner, String status, String query, int page, int size);
+    default Page<Order850Models.Job> jobs(String partner, String status, String query, int page, int size, java.util.Set<String> allowedPartners) {
+        return jobs(partner, status, query, page, size);
+    }
     Page<Order850Models.Job> receivedJobs(String partner, long start, long end, String status, int page, int size);
     Page<Order850Models.Source> sources(String partner, int page, int size);
+    default Page<Order850Models.Source> sources(String partner, int page, int size, java.util.Set<String> allowedPartners) {
+        return sources(partner, page, size);
+    }
     void enqueue(String id, String partner, String message);
     List<Inbox> inboxCandidates(int limit);
     void wake(String partner);

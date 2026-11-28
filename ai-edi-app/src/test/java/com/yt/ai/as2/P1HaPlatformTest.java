@@ -10,9 +10,6 @@ import com.yt.ai.domain.platform.adapter.repository.IP1PlatformRepository.As2Ded
 import com.yt.ai.domain.platform.adapter.repository.IP1PlatformRepository.IncidentPlaybookRecord;
 import com.yt.ai.infrastructure.adapter.repository.P1PlatformRepository;
 import com.yt.ai.infrastructure.dao.P1PlatformMapper;
-import com.yt.ai.infrastructure.storage.LocalFsBlobStore;
-import java.io.ByteArrayInputStream;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.UUID;
 import org.h2.jdbcx.JdbcDataSource;
@@ -28,19 +25,25 @@ class P1HaPlatformTest {
     }
 
     @Test
-    void localFsBlobStoreRoundTripAndPathGuard(@TempDir Path dir) throws Exception {
-        var store = new LocalFsBlobStore(dir);
-        byte[] content = "hello-as2-blob".getBytes(StandardCharsets.UTF_8);
-        var meta = store.put("as2/inbox/msg-1.json", new ByteArrayInputStream(content), content.length);
-        assertEquals(content.length, meta.bytes());
-        assertTrue(store.exists("as2/inbox/msg-1.json"));
-        try (var in = store.open("as2/inbox/msg-1.json")) {
-            assertArrayEquals(content, in.readAllBytes());
-        }
-        assertTrue(store.stat("as2/inbox/msg-1.json").isPresent());
-        store.delete("as2/inbox/msg-1.json");
-        assertFalse(store.exists("as2/inbox/msg-1.json"));
-        assertThrows(IllegalArgumentException.class, () -> store.exists("../escape.txt"));
+    void incidentAiServiceReloadsStateAcrossInstances(@TempDir Path dir) throws Exception {
+        var repo = h2PlatformRepo();
+        var mapper = new ObjectMapper();
+        var instanceA = new IncidentAiService(null, null, null, null, mapper, dir.toString());
+        instanceA.attachPlatformRepository(repo);
+        var instanceB = new IncidentAiService(null, null, null, null, mapper, dir.toString());
+        instanceB.attachPlatformRepository(repo);
+
+        instanceA.configure(false);
+        assertFalse(instanceB.view(null).automatic());
+
+        repo.saveIncidentState(new IncidentPlaybookRecord(
+                "default",
+                "default",
+                true,
+                mapper.writeValueAsString(java.util.List.of(new IncidentAiService.Playbook(
+                        "fp-1", "NETWORK", "rule", 1, "ok", "2026-11-28T00:00:00Z"))),
+                System.currentTimeMillis()));
+        assertTrue(instanceB.view(null).automatic());
     }
 
     @Test
@@ -62,6 +65,18 @@ class P1HaPlatformTest {
 
         instanceB.revokeAccount("alice");
         assertTrue(instanceA.find(token).isEmpty());
+
+        // R-06: eviction must order by created_at across JVMs rather than JVM-local sequence_no
+        long now = System.currentTimeMillis();
+        repo.createSession(new com.yt.ai.domain.platform.adapter.repository.IP1PlatformRepository.SessionRecord(
+                "hash-old", "default", "old-user", "LOCAL", "Old", now - 5000, now + 600_000, 999L), 2);
+        repo.createSession(new com.yt.ai.domain.platform.adapter.repository.IP1PlatformRepository.SessionRecord(
+                "hash-new-jvm", "default", "new-user", "LOCAL", "New", now - 1000, now + 600_000, 1L), 2);
+        repo.createSession(new com.yt.ai.domain.platform.adapter.repository.IP1PlatformRepository.SessionRecord(
+                "hash-newest", "default", "newest-user", "LOCAL", "Newest", now, now + 600_000, 2L), 2);
+        assertTrue(repo.findSession("hash-old", now).isEmpty());
+        assertTrue(repo.findSession("hash-new-jvm", now).isPresent());
+        assertTrue(repo.findSession("hash-newest", now).isPresent());
     }
 
     @Test

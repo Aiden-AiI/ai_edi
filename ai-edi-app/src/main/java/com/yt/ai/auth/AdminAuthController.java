@@ -47,9 +47,16 @@ public class AdminAuthController {
         this.settings = settings;
     }
 
+    private volatile LocalAuthService localAuth;
+
     @Autowired(required = false)
     public void attachRbac(RbacService rbac) {
         this.rbac = rbac;
+    }
+
+    @Autowired(required = false)
+    public void attachLocalAuth(LocalAuthService localAuth) {
+        this.localAuth = localAuth;
     }
 
     public record Login(String account, String password) {}
@@ -60,9 +67,19 @@ public class AdminAuthController {
             Instant expiresAt,
             @JsonInclude(JsonInclude.Include.NON_NULL) String role,
             @JsonInclude(JsonInclude.Include.NON_NULL) List<String> partnerScopes,
-            @JsonInclude(JsonInclude.Include.NON_NULL) List<String> permissions) {
+            @JsonInclude(JsonInclude.Include.NON_NULL) List<String> permissions,
+            boolean mustChangePassword) {
         public View(String account, String displayName, Instant expiresAt) {
-            this(account, displayName, expiresAt, null, null, null);
+            this(account, displayName, expiresAt, null, null, null, false);
+        }
+        public View(
+                String account,
+                String displayName,
+                Instant expiresAt,
+                String role,
+                List<String> partnerScopes,
+                List<String> permissions) {
+            this(account, displayName, expiresAt, role, partnerScopes, permissions, false);
         }
     }
 
@@ -155,8 +172,9 @@ public class AdminAuthController {
     }
 
     private View viewOf(String account, String displayName, Instant expiresAt) {
+        boolean mustChange = localAuth != null && localAuth.mustChangePassword(account);
         if (rbac == null) {
-            return new View(account, displayName, expiresAt);
+            return new View(account, displayName, expiresAt, null, null, null, mustChange);
         }
         var principal = rbac.resolveOaPrincipal(account, displayName);
         return new View(
@@ -165,7 +183,8 @@ public class AdminAuthController {
                 expiresAt,
                 principal.role().name(),
                 principal.partnerScopes().stream().sorted().toList(),
-                rbac.permissions(principal.role()));
+                rbac.permissions(principal.role()),
+                mustChange);
     }
 
     public static String readToken(HttpServletRequest request) {

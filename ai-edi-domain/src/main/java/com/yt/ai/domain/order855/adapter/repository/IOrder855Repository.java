@@ -22,6 +22,9 @@ public interface IOrder855Repository {
     Page page(String partner, int page, int size);
     Page browse(String partner, int page, int size, String purchaseOrder, String status);
     Page browse(String partner, int page, int size, String purchaseOrder, String status, String environment);
+    default Page browse(String partner, int page, int size, String purchaseOrder, String status, String environment, java.util.Set<String> allowedPartners) {
+        return browse(partner, page, size, purchaseOrder, status, environment);
+    }
     List<String> x12ForEvent(String partner, String eventId);
     List<Attempt> attempts(String partner, String id);
     List<Job> candidates(int limit);

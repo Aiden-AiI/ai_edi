@@ -47,20 +47,23 @@ public class LocalAuthController {
     public record InviteRequest(RbacRole role, List<String> partnerScopes, int maxUses, int ttlHours) {}
 
     @PostMapping("/api/admin/auth/local/register")
-    public Response<AuthUserRecord> register(@RequestBody RegisterRequest body) {
-        return ok(service.register(body.account(), body.password(), body.displayName(), body.email()));
+    public Response<AuthUserRecord> register(@RequestBody(required = false) RegisterRequest body) {
+        RegisterRequest req = requireBody(body);
+        return ok(service.register(req.account(), req.password(), req.displayName(), req.email()));
     }
 
     @PostMapping("/api/admin/auth/local/register-invite")
-    public Response<AuthUserRecord> registerWithInvite(@RequestBody RegisterRequest body) {
+    public Response<AuthUserRecord> registerWithInvite(@RequestBody(required = false) RegisterRequest body) {
+        RegisterRequest req = requireBody(body);
         return ok(service.registerWithInvite(
-                body.account(), body.password(), body.displayName(), body.email(), body.inviteCode()));
+                req.account(), req.password(), req.displayName(), req.email(), req.inviteCode()));
     }
 
     @PostMapping("/api/admin/auth/local/login")
     public ResponseEntity<Response<AdminAuthController.View>> login(
-            @RequestBody LoginRequest body, HttpServletResponse response) {
-        AuthUserRecord user = service.login(body.account(), body.password());
+            @RequestBody(required = false) LoginRequest body, HttpServletResponse response) {
+        LoginRequest req = requireBody(body);
+        AuthUserRecord user = service.login(req.account(), req.password());
         String token = sessions.create(user.account(), user.displayName(), LocalAuthService.AUTH_SOURCE_LOCAL);
         ResponseCookie cookie = ResponseCookie.from(AdminAuthController.COOKIE_NAME, token)
                 .httpOnly(true)
@@ -77,15 +80,17 @@ public class LocalAuthController {
                 Instant.now().plus(sessions.ttl()),
                 principal.role().name(),
                 principal.partnerScopes().stream().sorted().toList(),
-                rbac.permissions(principal.role()));
+                rbac.permissions(principal.role()),
+                user.mustChangePassword());
         return ResponseEntity.ok(ok(view));
     }
 
     @PostMapping("/api/admin/auth/local/change-password")
-    public Response<Void> changePassword(@RequestBody ChangePasswordRequest body, HttpServletRequest request) {
+    public Response<Void> changePassword(@RequestBody(required = false) ChangePasswordRequest body, HttpServletRequest request) {
+        ChangePasswordRequest req = requireBody(body);
         var session = sessions.find(AdminAuthController.readToken(request))
                 .orElseThrow(() -> new IllegalArgumentException("请先登录"));
-        service.changePassword(session.account(), body.oldPassword(), body.newPassword());
+        service.changePassword(session.account(), req.oldPassword(), req.newPassword());
         return ok(null);
     }
 
@@ -97,24 +102,27 @@ public class LocalAuthController {
 
     @PostMapping("/api/admin/governance/local-users/{id}/approve")
     @RequirePermission(PermissionCode.SYSTEM_ADMIN)
-    public Response<Void> approve(@PathVariable String id, @RequestBody ApproveRequest body) {
+    public Response<Void> approve(@PathVariable String id, @RequestBody(required = false) ApproveRequest body) {
+        ApproveRequest req = requireBody(body);
         var actor = AdminPrincipalContext.current().orElse(null);
-        service.approveUser(id, actor == null ? "admin" : actor.account(), body.role(), body.partnerScopes());
+        service.approveUser(id, actor == null ? "admin" : actor.account(), req.role(), req.partnerScopes());
         return ok(null);
     }
 
     @PostMapping("/api/admin/governance/local-users/{id}/status")
     @RequirePermission(PermissionCode.SYSTEM_ADMIN)
-    public Response<Void> updateStatus(@PathVariable String id, @RequestBody StatusRequest body) {
+    public Response<Void> updateStatus(@PathVariable String id, @RequestBody(required = false) StatusRequest body) {
+        StatusRequest req = requireBody(body);
         var actor = AdminPrincipalContext.current().orElse(null);
-        service.updateUserStatus(id, body.status(), actor == null ? "admin" : actor.account());
+        service.updateUserStatus(id, req.status(), actor == null ? "admin" : actor.account());
         return ok(null);
     }
 
     @PostMapping("/api/admin/governance/local-users/{id}/reset-password")
     @RequirePermission(PermissionCode.SYSTEM_ADMIN)
-    public Response<Void> resetPassword(@PathVariable String id, @RequestBody ResetPasswordRequest body) {
-        service.resetPassword(id, body.temporaryPassword());
+    public Response<Void> resetPassword(@PathVariable String id, @RequestBody(required = false) ResetPasswordRequest body) {
+        ResetPasswordRequest req = requireBody(body);
+        service.resetPassword(id, req.temporaryPassword());
         return ok(null);
     }
 
@@ -126,11 +134,19 @@ public class LocalAuthController {
 
     @PostMapping("/api/admin/governance/invites")
     @RequirePermission(PermissionCode.SYSTEM_ADMIN)
-    public Response<LocalAuthService.CreatedInvite> createInvite(@RequestBody InviteRequest body) {
+    public Response<LocalAuthService.CreatedInvite> createInvite(@RequestBody(required = false) InviteRequest body) {
+        InviteRequest req = requireBody(body);
         var actor = AdminPrincipalContext.current().orElse(null);
         return ok(service.createInvite(
-                body.role(), body.partnerScopes(), body.maxUses(), body.ttlHours(),
+                req.role(), req.partnerScopes(), req.maxUses(), req.ttlHours(),
                 actor == null ? "admin" : actor.account()));
+    }
+
+    private static <T> T requireBody(T body) {
+        if (body == null) {
+            throw new IllegalArgumentException("请求体不能为空");
+        }
+        return body;
     }
 
     @ExceptionHandler(IllegalArgumentException.class)

@@ -82,6 +82,11 @@ public class Order850Repository implements IOrder850Repository {
     }
 
     @Override
+    public Page<Order850Models.Job> jobs(String partner, String status, String query, int page, int size, java.util.Set<String> allowedPartners) {
+        return mapper.jobs(partner, status, query, page, size, allowedPartners);
+    }
+
+    @Override
     public Page<Order850Models.Job> receivedJobs(String partner, long start, long end, String status, int page, int size) {
         return mapper.receivedJobs(partner, start, end, status, page, size);
     }
@@ -89,6 +94,11 @@ public class Order850Repository implements IOrder850Repository {
     @Override
     public Page<Order850Models.Source> sources(String partner, int page, int size) {
         return mapper.sources(partner, page, size);
+    }
+
+    @Override
+    public Page<Order850Models.Source> sources(String partner, int page, int size, java.util.Set<String> allowedPartners) {
+        return mapper.sources(partner, page, size, allowedPartners);
     }
 
     @Override

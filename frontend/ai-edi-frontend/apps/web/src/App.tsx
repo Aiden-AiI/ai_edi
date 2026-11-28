@@ -1,6 +1,6 @@
 import { SaveFeedbackToast } from "@/components/common/SaveFeedbackToast"
 import { ThemeProvider } from "@/components/theme-provider"
-import { Suspense, lazy } from "react"
+import { Suspense, lazy, useState } from "react"
 import { useRoute } from "@/hooks/useRoute"
 import { useAdminGate } from "@/hooks/useAdminGate"
 import { Loading } from "@/components/common/Controls"
@@ -27,6 +27,10 @@ const GovernancePage = lazy(pageModules["governance"])
 export function App() {
   const route = useRoute()
   const gate = useAdminGate()
+  const [oldPw, setOldPw] = useState("")
+  const [newPw, setNewPw] = useState("")
+  const [pwError, setPwError] = useState("")
+  const [pwBusy, setPwBusy] = useState(false)
   const path = route.path === "orders" ? "order-sync" : route.path
   if (gate.state.status === "checking")
     return (
@@ -43,6 +47,69 @@ export function App() {
       </ThemeProvider>
     )
   const session = gate.state.session
+  if (session?.mustChangePassword) {
+    return (
+      <ThemeProvider defaultTheme="light" storageKey="edi-ui-theme">
+        <div className="flex min-h-screen items-center justify-center p-6">
+          <form
+            className="w-full max-w-md space-y-4 rounded-xl border bg-background p-6 shadow-sm"
+            onSubmit={async (e) => {
+              e.preventDefault()
+              setPwError("")
+              setPwBusy(true)
+              try {
+                const res = await fetch("/api/admin/auth/local/change-password", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  credentials: "same-origin",
+                  body: JSON.stringify({ oldPassword: oldPw, newPassword: newPw }),
+                })
+                const body = await res.json()
+                if (!res.ok || body.code !== "0000") {
+                  setPwError(body.info || "修改密码失败")
+                } else {
+                  setOldPw("")
+                  setNewPw("")
+                  gate.signedIn({ ...session, mustChangePassword: false })
+                }
+              } catch {
+                setPwError("网络请求失败")
+              } finally {
+                setPwBusy(false)
+              }
+            }}
+          >
+            <h1 className="text-lg font-semibold">首次登录或密码已重置，请修改密码</h1>
+            <p className="text-xs text-muted-foreground">当前账号：{session.account}</p>
+            <input
+              className="w-full rounded border px-3 py-2 text-sm"
+              type="password"
+              value={oldPw}
+              onChange={(e) => setOldPw(e.target.value)}
+              placeholder="当前密码 / 临时密码"
+              required
+            />
+            <input
+              className="w-full rounded border px-3 py-2 text-sm"
+              type="password"
+              value={newPw}
+              onChange={(e) => setNewPw(e.target.value)}
+              placeholder="新密码（至少8位且含字母和数字）"
+              required
+            />
+            {pwError && <p className="text-xs text-rose-600">{pwError}</p>}
+            <button
+              className="w-full rounded bg-primary px-4 py-2 text-sm text-primary-foreground"
+              type="submit"
+              disabled={pwBusy}
+            >
+              {pwBusy ? "提交中…" : "确认修改并进入系统"}
+            </button>
+          </form>
+        </div>
+      </ThemeProvider>
+    )
+  }
   const handleLogout = async () => {
     await logout()
     gate.requireLogin()

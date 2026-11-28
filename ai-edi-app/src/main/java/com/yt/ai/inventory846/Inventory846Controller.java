@@ -162,6 +162,7 @@ public class Inventory846Controller {
             consumes = {"text/csv", "application/octet-stream"})
     public ResponseEntity<Response<View>> upload(
             @PathVariable String partner, HttpServletRequest request) throws Exception {
+        com.yt.ai.governance.PartnerScopeFilter.requirePartner(partner);
         var job =
                 service.receive(
                         partner,
@@ -220,22 +221,18 @@ public class Inventory846Controller {
             @RequestParam(defaultValue = "1") int page,
             @RequestParam(defaultValue = "20") int size) {
         com.yt.ai.governance.PartnerScopeFilter.requirePartner(partner);
-        if (com.yt.ai.governance.PartnerScopeFilter.isEmptyDenied()) {
-            return ok(new PageView(List.of(), 0, page, size));
-        }
-        var jobs = service.page(partner, search, page, size);
-        var scoped = com.yt.ai.governance.PartnerScopeFilter.filter(jobs.items(), Job::partner);
-        var ack = acks.events(eventIds(scoped));
+        var jobs = service.page(partner, search, page, size, com.yt.ai.governance.PartnerScopeFilter.allowedPartners());
+        var ack = acks.events(eventIds(jobs.items()));
         var gates =
                 gateService == null
                         ? Map.<String, GateRecord>of()
-                        : gateService.mapByBatchIds(scoped.stream().map(Job::id).toList());
+                        : gateService.mapByBatchIds(jobs.items().stream().map(Job::id).toList());
         return ok(
                 new PageView(
-                        scoped.stream()
+                        jobs.items().stream()
                                 .map(j -> view(j, ack, gates.get(j.id())))
                                 .toList(),
-                        scoped.size() == jobs.items().size() ? jobs.total() : scoped.size(),
+                        jobs.total(),
                         page,
                         size));
     }
@@ -331,6 +328,7 @@ public class Inventory846Controller {
     public Response<FileView> raw(
             @PathVariable String partner, @PathVariable String id, @PathVariable String stage)
             throws Exception {
+        com.yt.ai.governance.PartnerScopeFilter.requirePartner(partner);
         var a = service.artifact(partner, id, stage);
         return ok(
                 new FileView(

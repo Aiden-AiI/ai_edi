@@ -41,8 +41,18 @@ public class AdminQueryService {
     }
 
     public List<MessageEntity> listMessages(String partnerCode, Integer limit) {
+        return listMessages(partnerCode, limit, null);
+    }
+
+    public List<MessageEntity> listMessages(String partnerCode, Integer limit, java.util.Set<String> allowedPartners) {
         int capped = limit == null ? DEFAULT_LIMIT : Math.min(Math.max(limit, 1), MAX_LIMIT);
-        return messageRepository.list(partnerCode, null, null, capped);
+        if (allowedPartners == null || allowedPartners.contains("*")) {
+            return messageRepository.list(partnerCode, null, null, capped);
+        }
+        if (allowedPartners.isEmpty()) {
+            return List.of();
+        }
+        return messageRepository.listScoped(partnerCode, allowedPartners, capped);
     }
 
     public MessageDetail requireMessage(String messageNo) {

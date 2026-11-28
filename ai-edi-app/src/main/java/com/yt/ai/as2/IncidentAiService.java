@@ -97,8 +97,13 @@ public class IncidentAiService {
     public synchronized void attachPlatformRepository(
             com.yt.ai.domain.platform.adapter.repository.IP1PlatformRepository platformRepo) {
         this.platformRepo = platformRepo;
-        if (platformRepo == null) return;
-        platformRepo.loadIncidentState("default").ifPresent(rec -> {
+        reloadFromRepo();
+    }
+
+    private synchronized State reloadFromRepo() {
+        var repo = this.platformRepo;
+        if (repo == null) return state;
+        repo.loadIncidentState("default").ifPresent(rec -> {
             try {
                 List<Playbook> list = jsonMapper.readValue(
                         rec.playbooksJson(),
@@ -106,21 +111,23 @@ public class IncidentAiService {
                 state = new State(rec.automatic(), list == null ? List.of() : List.copyOf(list));
             } catch (Exception ignored) {}
         });
+        return state;
     }
 
     public View view(String partner) {
-        var s = state;
+        var s = reloadFromRepo();
         return new View(s.automatic(), running.get(), lastScan, error, incidents.stream().filter(i -> partner == null || partner.isBlank() || partner.equals(i.partner())).limit(20).map(i -> new Finding(i, s.playbooks().stream().filter(p -> Objects.equals(p.fingerprint(), fingerprint(i))).findFirst().orElse(null))).toList());
     }
 
     public synchronized View configure(boolean enabled) throws Exception {
-        persist(new State(enabled, state.playbooks()));
+        State current = reloadFromRepo();
+        persist(new State(enabled, current.playbooks()));
         return view(null);
     }
 
     @Scheduled(initialDelay = 15000, fixedDelayString = "${edi.ai.incidents.poll-ms:60000}")
     public void poll() {
-        if (state.automatic())
+        if (reloadFromRepo().automatic())
             scan();
     }
 
@@ -330,10 +337,11 @@ public class IncidentAiService {
     }
 
     private synchronized void save(Playbook p) throws Exception {
+        State current = reloadFromRepo();
         var next = new ArrayList<Playbook>();
         next.add(p);
-        state.playbooks().stream().filter(old -> old.fingerprint() != null && !old.fingerprint().equals(p.fingerprint())).limit(199).forEach(next::add);
-        persist(new State(state.automatic(), List.copyOf(next)));
+        current.playbooks().stream().filter(old -> old.fingerprint() != null && !old.fingerprint().equals(p.fingerprint())).limit(199).forEach(next::add);
+        persist(new State(current.automatic(), List.copyOf(next)));
     }
 
     private void persist(State s) throws Exception {

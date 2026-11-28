@@ -43,7 +43,7 @@ public class P1PlatformMapper {
         jdbc.update("DELETE FROM edi_auth_session WHERE expires_at <= ?", s.createdAt());
         if (maxSessionsPerOrg > 0) {
             List<String> existing = jdbc.queryForList(
-                    "SELECT token_hash FROM edi_auth_session WHERE org_id=? ORDER BY sequence_no ASC, created_at ASC",
+                    "SELECT token_hash FROM edi_auth_session WHERE org_id=? ORDER BY created_at ASC, token_hash ASC",
                     String.class,
                     s.orgId());
             int overflow = existing.size() - maxSessionsPerOrg + 1;

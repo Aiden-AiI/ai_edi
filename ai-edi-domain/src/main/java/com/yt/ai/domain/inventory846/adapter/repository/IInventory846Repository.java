@@ -58,6 +58,10 @@ public interface IInventory846Repository {
 
     Page page(String partner, String search, int page, int size);
 
+    default Page page(String partner, String search, int page, int size, java.util.Set<String> allowedPartners) {
+        return page(partner, search, page, size);
+    }
+
     List<Job> pending();
 
     boolean transition(String id, String from, String to, long items, String detail, String event);

@@ -45,6 +45,13 @@ public class CertificateExpiryScanner {
     private final AlertDispatchService alerts;
     private final OpsSettings settings;
     private final Clock clock;
+    private final String instanceOwner = "ops-cert-" + java.util.UUID.randomUUID();
+    private volatile com.yt.ai.as2.Order850Database orderQueue;
+
+    @Autowired(required = false)
+    void attachOrderQueue(com.yt.ai.as2.Order850Database orderQueue) {
+        this.orderQueue = orderQueue;
+    }
 
     @Autowired
     public CertificateExpiryScanner(
@@ -70,6 +77,10 @@ public class CertificateExpiryScanner {
 
     @Scheduled(cron = "${edi.ops.cert-scan-cron:0 0 8 * * ?}")
     public void scheduledScan() {
+        var queue = this.orderQueue;
+        if (queue != null && !queue.acquireReceive("ops:cert-scan", instanceOwner, 120_000L)) {
+            return;
+        }
         try {
             ScanResult result = scan(true);
             log.info(
@@ -82,6 +93,8 @@ public class CertificateExpiryScanner {
                     result.alertsTriggered());
         } catch (Exception ex) {
             log.warn("定时证书巡检失败: {}", ex.getMessage());
+        } finally {
+            if (queue != null) queue.releaseSlots(instanceOwner);
         }
     }
 

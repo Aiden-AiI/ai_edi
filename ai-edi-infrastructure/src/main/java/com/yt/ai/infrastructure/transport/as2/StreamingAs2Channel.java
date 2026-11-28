@@ -108,7 +108,36 @@ public final class StreamingAs2Channel {
             int connectTimeoutMs,
             int responseTimeoutMs,
             long maxInboundBytes,
-            long maxDecompressedBytes) {}
+            long maxDecompressedBytes,
+            String authorizationHeader) {
+        public Settings(
+                String selfId,
+                String partnerId,
+                PrivateKey selfKey,
+                X509Certificate selfCertificate,
+                X509Certificate partnerCertificate,
+                List<X509Certificate> verifyCertificates,
+                String signAlgorithm,
+                String encryptAlgorithm,
+                boolean compress,
+                boolean compressBeforeSigning,
+                boolean sendSigned,
+                boolean sendEncrypted,
+                boolean requireSigned,
+                boolean requireEncrypted,
+                EdiEnum.MdnMode mdnMode,
+                boolean signedMdn,
+                String asyncMdnCallbackUrl,
+                int connectTimeoutMs,
+                int responseTimeoutMs,
+                long maxInboundBytes,
+                long maxDecompressedBytes) {
+            this(selfId, partnerId, selfKey, selfCertificate, partnerCertificate, verifyCertificates,
+                    signAlgorithm, encryptAlgorithm, compress, compressBeforeSigning, sendSigned, sendEncrypted,
+                    requireSigned, requireEncrypted, mdnMode, signedMdn, asyncMdnCallbackUrl, connectTimeoutMs,
+                    responseTimeoutMs, maxInboundBytes, maxDecompressedBytes, null);
+        }
+    }
 
     public record StreamReceived(
             String messageId,
@@ -669,6 +698,9 @@ public final class StreamingAs2Channel {
 
         clientSettings.customHeaders().setHeader(
                 "Date", DateTimeFormatter.RFC_1123_DATE_TIME.format(ZonedDateTime.now(ZoneOffset.UTC)));
+        if (settings.authorizationHeader() != null && !settings.authorizationHeader().isBlank()) {
+            clientSettings.customHeaders().setHeader("Authorization", settings.authorizationHeader());
+        }
         AS2ClientResponse response = client.sendSynchronous(clientSettings, request);
         if (response.hasException()) {
             throw new AS2Exception("AS2 send or MDN validation failed", response.getException());

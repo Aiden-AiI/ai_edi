@@ -200,10 +200,16 @@ public class Order855Service {
         return repository.browse(code, page, size, purchaseOrder == null ? "" : purchaseOrder.trim(), status);
     }
     public Page browse(String code, int page, int size, String purchaseOrder, String status, String environment) {
-        if (environment == null || environment.isBlank()) return browse(code,page,size,purchaseOrder,status);
+        return browse(code, page, size, purchaseOrder, status, environment, null);
+    }
+    public Page browse(String code, int page, int size, String purchaseOrder, String status, String environment, java.util.Set<String> allowedPartners) {
+        if (environment == null || environment.isBlank()) {
+            browseValidation(code, page, size, purchaseOrder, status);
+            return repository.browse(code, page, size, purchaseOrder == null ? "" : purchaseOrder.trim(), status, null, allowedPartners);
+        }
         if (!Set.of("T","P").contains(environment)) throw new IllegalArgumentException("环境必须为T或P");
         browseValidation(code,page,size,purchaseOrder,status);
-        return repository.browse(code,page,size,purchaseOrder,status,environment);
+        return repository.browse(code,page,size,purchaseOrder,status,environment,allowedPartners);
     }
     private void browseValidation(String code,int page,int size,String purchaseOrder,String status) {
         // The existing browse contract owns validation; no records are mutated by this read.

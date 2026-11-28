@@ -64,6 +64,16 @@ public class MessageRepository implements IMessageRepository {
     }
 
     @Override
+    public List<MessageEntity> listScoped(String partnerCode, java.util.Set<String> allowedPartners, int limit) {
+        if (allowedPartners != null && allowedPartners.isEmpty()) {
+            return List.of();
+        }
+        return messageDao.listScoped(partnerCode, allowedPartners, limit).stream()
+                .map(this::toMessageEntity)
+                .collect(Collectors.toList());
+    }
+
+    @Override
     public Long saveInterchange(InterchangeEntity interchange) {
         EdiInterchangePO po = toInterchangePO(interchange);
         interchangeDao.insert(po);

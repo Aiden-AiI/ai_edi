@@ -56,9 +56,12 @@ public final class SynchronousAs2Channel {
 
     private final List<String> peerAliases;
 
-    public record Settings(String selfId, String partnerId, PrivateKey selfKey, X509Certificate selfCertificate, X509Certificate partnerCertificate, String signAlgorithm, String encryptAlgorithm, boolean compress, boolean compressBeforeSigning, boolean sendSigned, boolean sendEncrypted, boolean requireSigned, boolean requireEncrypted, boolean signedMdn, int connectTimeoutMs, int responseTimeoutMs, List<X509Certificate> verifyCertificates) {
+    public record Settings(String selfId, String partnerId, PrivateKey selfKey, X509Certificate selfCertificate, X509Certificate partnerCertificate, String signAlgorithm, String encryptAlgorithm, boolean compress, boolean compressBeforeSigning, boolean sendSigned, boolean sendEncrypted, boolean requireSigned, boolean requireEncrypted, boolean signedMdn, int connectTimeoutMs, int responseTimeoutMs, List<X509Certificate> verifyCertificates, String authorizationHeader) {
+        public Settings(String selfId, String partnerId, PrivateKey selfKey, X509Certificate selfCertificate, X509Certificate partnerCertificate, String signAlgorithm, String encryptAlgorithm, boolean compress, boolean compressBeforeSigning, boolean sendSigned, boolean sendEncrypted, boolean requireSigned, boolean requireEncrypted, boolean signedMdn, int connectTimeoutMs, int responseTimeoutMs, List<X509Certificate> verifyCertificates) {
+            this(selfId, partnerId, selfKey, selfCertificate, partnerCertificate, signAlgorithm, encryptAlgorithm, compress, compressBeforeSigning, sendSigned, sendEncrypted, requireSigned, requireEncrypted, signedMdn, connectTimeoutMs, responseTimeoutMs, verifyCertificates, null);
+        }
         public Settings(String selfId, String partnerId, PrivateKey selfKey, X509Certificate selfCertificate, X509Certificate partnerCertificate, String signAlgorithm, String encryptAlgorithm, boolean compress, boolean compressBeforeSigning, boolean sendSigned, boolean sendEncrypted, boolean requireSigned, boolean requireEncrypted, boolean signedMdn, int connectTimeoutMs, int responseTimeoutMs) {
-            this(selfId, partnerId, selfKey, selfCertificate, partnerCertificate, signAlgorithm, encryptAlgorithm, compress, compressBeforeSigning, sendSigned, sendEncrypted, requireSigned, requireEncrypted, signedMdn, connectTimeoutMs, responseTimeoutMs, List.of(partnerCertificate));
+            this(selfId, partnerId, selfKey, selfCertificate, partnerCertificate, signAlgorithm, encryptAlgorithm, compress, compressBeforeSigning, sendSigned, sendEncrypted, requireSigned, requireEncrypted, signedMdn, connectTimeoutMs, responseTimeoutMs, List.of(partnerCertificate), null);
         }
     }
 
@@ -173,20 +176,28 @@ public final class SynchronousAs2Channel {
         header(headers, "Content-Type");
         if (headers.keySet().stream().anyMatch(k -> k.equalsIgnoreCase("Receipt-Delivery-Option")))
             throw new UnsupportedOperationException("Async MDN is not implemented by this adapter");
+        HttpReply lastReply = null;
         Exception lastError = null;
         for (String alias : peerAliases) {
             AtomicBoolean persisted = new AtomicBoolean();
             try {
-                return receiveWithAlias(headers, wireData, received -> {
+                HttpReply reply = receiveWithAlias(headers, wireData, received -> {
                     sink.persist(received);
                     persisted.set(true);
                 }, alias, messageId);
+                if (persisted.get()) {
+                    return reply;
+                }
+                lastReply = reply;
             } catch (Exception ex) {
                 if (persisted.get()) {
                     throw ex;
                 }
                 lastError = ex;
             }
+        }
+        if (lastReply != null) {
+            return lastReply;
         }
         if (lastError != null) {
             throw lastError;
@@ -362,6 +373,9 @@ public final class SynchronousAs2Channel {
             }
         });
         clientSettings.customHeaders().setHeader("Date", DateTimeFormatter.RFC_1123_DATE_TIME.format(ZonedDateTime.now(ZoneOffset.UTC)));
+        if (settings.authorizationHeader() != null && !settings.authorizationHeader().isBlank()) {
+            clientSettings.customHeaders().setHeader("Authorization", settings.authorizationHeader());
+        }
         AS2ClientResponse response = client.sendSynchronous(clientSettings, request);
         if (response.hasException())
             throw new AS2Exception("AS2 send or MDN validation failed", response.getException());

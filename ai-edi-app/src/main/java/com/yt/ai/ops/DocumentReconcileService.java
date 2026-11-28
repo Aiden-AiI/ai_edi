@@ -73,6 +73,13 @@ public class DocumentReconcileService {
     private final AlertDispatchService alerts;
     private final ObjectMapper json;
     private final Clock clock;
+    private final String instanceOwner = "ops-reconcile-" + java.util.UUID.randomUUID();
+    private volatile com.yt.ai.as2.Order850Database orderQueue;
+
+    @Autowired(required = false)
+    void attachOrderQueue(com.yt.ai.as2.Order850Database orderQueue) {
+        this.orderQueue = orderQueue;
+    }
 
     @Autowired
     public DocumentReconcileService(
@@ -113,19 +120,31 @@ public class DocumentReconcileService {
 
     @Scheduled(fixedDelayString = "${edi.ops.reconcile-scan-ms:300000}")
     public void scheduledScan() {
+        var queue = this.orderQueue;
+        if (queue != null && !queue.acquireReceive("ops:reconcile-scan", instanceOwner, 120_000L)) {
+            return;
+        }
         try {
             runScan();
         } catch (Exception ex) {
             log.warn("定时全链路对账扫描失败: {}", ex.getMessage());
+        } finally {
+            if (queue != null) queue.releaseSlots(instanceOwner);
         }
     }
 
     @Scheduled(cron = "${edi.ops.reconcile-report-cron:0 30 8 * * ?}")
     public void scheduledDailyReport() {
+        var queue = this.orderQueue;
+        if (queue != null && !queue.acquireReceive("ops:reconcile-daily", instanceOwner, 120_000L)) {
+            return;
+        }
         try {
             generateDailyReport();
         } catch (Exception ex) {
             log.warn("定时生成日终对账报告失败: {}", ex.getMessage());
+        } finally {
+            if (queue != null) queue.releaseSlots(instanceOwner);
         }
     }
 

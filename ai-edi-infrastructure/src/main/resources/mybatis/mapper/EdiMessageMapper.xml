@@ -83,4 +83,22 @@
         LIMIT #{limit}
     </select>
 
+    <select id="listScoped" resultType="com.yt.ai.infrastructure.dao.po.EdiMessagePO">
+        SELECT <include refid="cols"/>
+        FROM edi_message m
+        <where>
+            <if test="partnerCode != null and partnerCode != ''">
+                AND m.partner_code = #{partnerCode}
+            </if>
+            <if test="allowedPartners != null and !allowedPartners.isEmpty() and !allowedPartners.contains('*')">
+                AND m.partner_code IN
+                <foreach collection="allowedPartners" item="p" open="(" separator="," close=")">
+                    #{p}
+                </foreach>
+            </if>
+        </where>
+        ORDER BY m.id DESC
+        LIMIT #{limit}
+    </select>
+
 </mapper>

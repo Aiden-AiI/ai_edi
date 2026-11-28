@@ -221,10 +221,14 @@ public class Inventory846Service {
     }
 
     public Page page(String p, String search, int page, int size) {
+        return page(p, search, page, size, null);
+    }
+
+    public Page page(String p, String search, int page, int size, java.util.Set<String> allowedPartners) {
         if (p != null && !p.isBlank()) partners.get(p);
         if (page < 1 || page > 100000 || size < 1 || size > 100 || search.length() > 128)
             throw new IllegalArgumentException("库存分页参数无效");
-        return repository.page(p == null ? "" : p, search, page, size);
+        return repository.page(p == null ? "" : p, search, page, size, allowedPartners);
     }
 
     public Job queue(String p, String id, boolean confirmed) {

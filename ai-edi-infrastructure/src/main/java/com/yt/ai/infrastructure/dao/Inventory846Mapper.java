@@ -152,32 +152,41 @@ public class Inventory846Mapper {
     }
 
     public Page page(String p, String search, int page, int size) {
-        String where =
-                " WHERE (?='' OR partner_code=?) AND (filename LIKE ? ESCAPE '!' OR request_key"
-                    + " LIKE ? ESCAPE '!' OR id LIKE ? ESCAPE '!')";
+        return page(p, search, page, size, null);
+    }
+
+    public Page page(String p, String search, int page, int size, java.util.Set<String> allowedPartners) {
+        if (allowedPartners != null && allowedPartners.isEmpty()) {
+            return new Page(List.of(), 0L, page, size);
+        }
+        var args = new ArrayList<Object>();
+        StringBuilder where = new StringBuilder(
+                " WHERE (filename LIKE ? ESCAPE '!' OR request_key LIKE ? ESCAPE '!' OR id LIKE ? ESCAPE '!')");
         String term = "%" + search.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%";
-        long count =
-                jdbc.queryForObject(
-                        "SELECT COUNT(*) FROM edi_inventory846_job" + where,
-                        Long.class,
-                        p,
-                        p,
-                        term,
-                        term,
-                        term);
+        args.add(term);
+        args.add(term);
+        args.add(term);
+        if (p != null && !p.isBlank()) {
+            where.append(" AND partner_code=?");
+            args.add(p);
+        }
+        if (allowedPartners != null && !allowedPartners.contains("*")) {
+            String placeholders = String.join(",", java.util.Collections.nCopies(allowedPartners.size(), "?"));
+            where.append(" AND partner_code IN (").append(placeholders).append(")");
+            args.addAll(allowedPartners);
+        }
+        long count = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM edi_inventory846_job" + where, Long.class, args.toArray());
+        var rowArgs = new ArrayList<>(args);
+        rowArgs.add(size);
+        rowArgs.add((page - 1) * size);
         return new Page(
                 jdbc.query(
                         "SELECT * FROM edi_inventory846_job"
                                 + where
                                 + " ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?",
                         this::job,
-                        p,
-                        p,
-                        term,
-                        term,
-                        term,
-                        size,
-                        (page - 1) * size),
+                        rowArgs.toArray()),
                 count,
                 page,
                 size);

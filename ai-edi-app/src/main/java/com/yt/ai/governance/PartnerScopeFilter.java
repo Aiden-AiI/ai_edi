@@ -30,6 +30,12 @@ public final class PartnerScopeFilter {
         return partner != null && (p.partnerScopes().contains("*") || p.partnerScopes().contains(partner));
     }
 
+    public static java.util.Set<String> allowedPartners() {
+        AdminPrincipal p = AdminPrincipalContext.current().orElse(null);
+        if (p == null || p.partnerScopes().contains("*")) return null;
+        return p.partnerScopes();
+    }
+
     public static <T> List<T> filter(List<T> items, Function<T, String> partnerOf) {
         AdminPrincipal p = AdminPrincipalContext.current().orElse(null);
         if (p == null || p.partnerScopes().contains("*")) return items;
