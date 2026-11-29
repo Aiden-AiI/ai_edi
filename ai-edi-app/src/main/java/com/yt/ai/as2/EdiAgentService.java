@@ -21,11 +21,28 @@ import com.yt.ai.domain.ai.model.IntentType;
 import com.yt.ai.domain.ai.model.ConversationTaskState;
 import com.yt.ai.domain.ai.model.ToolOutcome;
 import com.yt.ai.domain.ai.service.AgentActionCardPolicy;
+import com.yt.ai.domain.governance.model.RbacModels.AdminPrincipal;
+import com.yt.ai.domain.governance.service.AdminPrincipalContext;
+import com.yt.ai.domain.governance.service.RbacPolicy;
+import com.yt.ai.domain.inventory846.adapter.repository.IInventory846Repository;
+import com.yt.ai.domain.ops.model.OpsModels.ExceptionStatus;
+import com.yt.ai.domain.reconcile.model.ReconcileModels.IssueStatus;
 import com.yt.ai.domain.order.adapter.repository.IOrder850Repository;
 import com.yt.ai.domain.partner.model.entity.PartnerEntity;
 import com.yt.ai.domain.partner.service.PartnerConfigurationService;
 import com.yt.ai.governance.DataGovernanceService;
+import com.yt.ai.governance.PartnerScopeFilter;
+import com.yt.ai.governance.RbacService;
+import com.yt.ai.inventory846.Inventory846GateService;
+import com.yt.ai.inventory846.Inventory846Service;
+import com.yt.ai.ops.CertificateExpiryScanner;
+import com.yt.ai.ops.DocumentReconcileService;
+import com.yt.ai.ops.ExceptionHubService;
+import com.yt.ai.ops.OpsForbiddenException;
+import com.yt.ai.order855.Order855Service;
+import com.yt.ai.order856.Order856Service;
 import com.yt.ai.types.enums.EdiEnum;
+import com.yt.ai.types.enums.PermissionCode;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import java.net.URLEncoder;
@@ -153,6 +170,35 @@ public class EdiAgentService {
     @Autowired(required = false)
     void attachLiveText(com.yt.ai.as2.runtime.AgentLiveText live) { this.live = live; }
     public com.yt.ai.as2.runtime.AgentLiveText.Snapshot liveText(String messageId) { return live == null ? null : live.snapshot(messageId); }
+
+    private volatile ExceptionHubService exceptionHub;
+    private volatile CertificateExpiryScanner certScanner;
+    private volatile Order855Service order855;
+    private volatile Order856Service order856;
+    private volatile Inventory846Service inventory846;
+    private volatile Inventory846GateService gate846;
+    private volatile DocumentReconcileService reconcileService;
+    private volatile RbacService rbacService;
+
+    @Autowired(required = false)
+    void attachOpsAndDomainServices(
+            ExceptionHubService exceptionHub,
+            CertificateExpiryScanner certScanner,
+            Order855Service order855,
+            Order856Service order856,
+            Inventory846Service inventory846,
+            Inventory846GateService gate846,
+            DocumentReconcileService reconcileService,
+            RbacService rbacService) {
+        this.exceptionHub = exceptionHub;
+        this.certScanner = certScanner;
+        this.order855 = order855;
+        this.order856 = order856;
+        this.inventory846 = inventory846;
+        this.gate846 = gate846;
+        this.reconcileService = reconcileService;
+        this.rbacService = rbacService;
+    }
 
     @Autowired
     void attachGateway(McpReadToolsService gateway) {
@@ -369,8 +415,17 @@ public class EdiAgentService {
     }
 
     private void enqueue(Message pending,Runnable work) {
+        final AdminPrincipal caller = AdminPrincipalContext.current().orElse(null);
         try {
-            var task = new FutureTask<Void>(() -> { work.run(); return null; }) {
+            var task = new FutureTask<Void>(() -> {
+                if (caller != null) AdminPrincipalContext.set(caller);
+                try {
+                    work.run();
+                } finally {
+                    AdminPrincipalContext.clear();
+                }
+                return null;
+            }) {
                 @Override protected void done() { tasks.remove(pending.id(), this); }
             };
             if (tasks.putIfAbsent(pending.id(), task) != null) return;
@@ -859,6 +914,13 @@ public class EdiAgentService {
             var result=name.equals("search_orders") ? searchOrdersByTime(c,args,scope) : searchOrderWithEvidence(args,scope);
             return new AgentRuntimeService.Result(result.text(),"",result.references(),false,result.outcome());
         }
+        if(name.equals("list_exceptions")) return listExceptionsTool(args, scope);
+        if(name.equals("list_cert_expiry")) return listCertExpiryTool(scope);
+        if(name.equals("search_confirmations")) return searchConfirmationsTool(args, scope);
+        if(name.equals("search_shipments")) return searchShipmentsTool(args, scope);
+        if(name.equals("get_inventory_batch")) return getInventoryBatchTool(args, scope);
+        if(name.equals("get_reconcile_issues")) return getReconcileIssuesTool(args, scope);
+        if(name.equals("prepare_846_gate_decision")) return prepare846GateDecisionTool(c, args, scope);
         if (definition.effect()!=EdiAgentToolCatalog.Effect.DRAFT
                 || !Set.of("prepare_partner","prepare_workflow").contains(name))
             throw new IllegalStateException("内置工具尚无执行实现："+name);
@@ -1009,12 +1071,170 @@ public class EdiAgentService {
         Map<String, Object> fields = new LinkedHashMap<>();
         if (scope.isBlank())
             throw new IllegalArgumentException("创建工作流请先选择交易伙伴");
-        if (!intent.path("template").asText("inbound_850_to_http").equals("inbound_850_to_http"))
-            throw new IllegalArgumentException("目前只支持850接收工作流模板");
+        String template = intent.path("template").asText("inbound_850_to_http");
+        if (!Set.of("inbound_850_to_http", "outbound_855", "outbound_856", "outbound_846", "outbound_810").contains(template))
+            throw new IllegalArgumentException("不支持的工作流模板：" + template);
         fields.put("partnerCode", scope);
-        fields.put("template", "inbound_850_to_http");
-        fields.put("workflowRevision", orders.workflow(scope).revision());
+        fields.put("template", template);
+        if ("inbound_850_to_http".equals(template)) {
+            fields.put("workflowRevision", orders.workflow(scope).revision());
+        } else {
+            fields.put("workflowRevision", 1);
+        }
         return fields;
+    }
+
+    private AdminPrincipal currentPrincipalOrFallback() {
+        return AdminPrincipalContext.current()
+                .orElseGet(() -> rbacService != null ? rbacService.localDevPrincipal() : null);
+    }
+
+    private AgentRuntimeService.Result listExceptionsTool(JsonNode args, String scope) {
+        if (exceptionHub == null) throw new IllegalStateException("异常中心服务未装配");
+        AdminPrincipal actor = currentPrincipalOrFallback();
+        if (actor == null) throw new OpsForbiddenException("未认证主体无权查询异常中心");
+        String statusRaw = args.path("status").asText("");
+        ExceptionStatus st = statusRaw.isBlank() ? null : ExceptionStatus.valueOf(statusRaw.toUpperCase(Locale.ROOT));
+        int limit = Math.min(Math.max(1, args.path("limit").asInt(10)), 50);
+        var page = exceptionHub.list(actor, scope, null, st, args.path("errorCode").asText(""), 1, limit);
+        var refs = new ArrayList<Map<String, String>>();
+        var sb = new StringBuilder("异常中心待办共 " + page.total() + " 条：\n");
+        for (var it : page.items()) {
+            sb.append("- ").append(it.partnerCode()).append(" · ").append(it.docType()).append(" · ")
+                    .append(it.errorCode()).append(" [").append(it.status()).append("] ")
+                    .append(AgentRuntimeService.brief(it.summary())).append("\n");
+            refs.add(Map.of("label", "异常 " + it.errorCode() + " (" + it.partnerCode() + ")", "url", "#/exceptions?id=" + it.id()));
+        }
+        return new AgentRuntimeService.Result(page.items().isEmpty() ? "当前无匹配的异常记录。" : sb.toString().strip(), "", refs, false,
+                new ToolOutcome(page.items().isEmpty() ? ToolOutcome.Status.EMPTY : ToolOutcome.Status.SUCCESS, "NOT_APPLICABLE", "", false,
+                        json.createObjectNode().put("total", page.total())));
+    }
+
+    private AgentRuntimeService.Result listCertExpiryTool(String scope) {
+        if (certScanner == null) throw new IllegalStateException("证书巡检服务未装配");
+        PartnerScopeFilter.requirePartner(scope);
+        var res = certScanner.scan(false);
+        var items = PartnerScopeFilter.filter(res.items(), it -> it.partnerCode());
+        if (!scope.isBlank()) items = items.stream().filter(it -> scope.equals(it.partnerCode())).toList();
+        var sb = new StringBuilder("证书巡检共 " + items.size() + " 项：\n");
+        for (var it : items.stream().limit(20).toList()) {
+            sb.append("- ").append(it.partnerCode()).append(" (").append(it.ownerType()).append(") · 状态=")
+                    .append(it.alertBucket()).append(" · 剩余 ").append(it.daysRemaining()).append(" 天\n");
+        }
+        var refs = List.of(Map.of("label", "查看证书到期预警", "url", "#/alerts"));
+        return new AgentRuntimeService.Result(items.isEmpty() ? "未发现可访问的证书记录。" : sb.toString().strip(), "", refs, false,
+                new ToolOutcome(items.isEmpty() ? ToolOutcome.Status.EMPTY : ToolOutcome.Status.SUCCESS, "NOT_APPLICABLE", "", false,
+                        json.createObjectNode().put("count", items.size())));
+    }
+
+    private AgentRuntimeService.Result searchConfirmationsTool(JsonNode args, String scope) {
+        if (order855 == null) throw new IllegalStateException("855 服务未装配");
+        PartnerScopeFilter.requirePartner(scope);
+        int pageNum = Math.max(1, args.path("page").asInt(1));
+        var page = order855.browse(scope.isBlank() ? null : scope, pageNum, 20,
+                args.path("purchaseOrder").asText(""), args.path("status").asText(""), null, PartnerScopeFilter.allowedPartners());
+        var sb = new StringBuilder("855 订单确认共 " + page.total() + " 条：\n");
+        for (var j : page.items()) {
+            sb.append("- ").append(j.partnerCode()).append(" · PO=").append(j.purchaseOrder())
+                    .append(" · ").append(j.status()).append("\n");
+        }
+        var refs = List.of(Map.of("label", "查看 855 确认台账", "url", scope.isBlank() ? "#/confirmations" : "#/confirmations?partner=" + url(scope)));
+        return new AgentRuntimeService.Result(page.items().isEmpty() ? "暂无匹配的 855 记录。" : sb.toString().strip(), "", refs, false,
+                new ToolOutcome(page.items().isEmpty() ? ToolOutcome.Status.EMPTY : ToolOutcome.Status.SUCCESS, "NOT_APPLICABLE", "", false,
+                        json.createObjectNode().put("total", page.total())));
+    }
+
+    private AgentRuntimeService.Result searchShipmentsTool(JsonNode args, String scope) {
+        if (order856 == null) throw new IllegalStateException("856 服务未装配");
+        PartnerScopeFilter.requirePartner(scope);
+        int pageNum = Math.max(1, args.path("page").asInt(1));
+        var page = order856.browse(scope.isBlank() ? null : scope, pageNum, 20,
+                args.path("purchaseOrder").asText(""), args.path("status").asText(""), null, PartnerScopeFilter.allowedPartners());
+        var sb = new StringBuilder("856 发货通知共 " + page.total() + " 条：\n");
+        for (var j : page.items()) {
+            sb.append("- ").append(j.partnerCode()).append(" · PO=").append(j.purchaseOrder())
+                    .append(" · ").append(j.status()).append("\n");
+        }
+        var refs = List.of(Map.of("label", "查看 856 发货台账", "url", scope.isBlank() ? "#/shipments" : "#/shipments?partner=" + url(scope)));
+        return new AgentRuntimeService.Result(page.items().isEmpty() ? "暂无匹配的 856 记录。" : sb.toString().strip(), "", refs, false,
+                new ToolOutcome(page.items().isEmpty() ? ToolOutcome.Status.EMPTY : ToolOutcome.Status.SUCCESS, "NOT_APPLICABLE", "", false,
+                        json.createObjectNode().put("total", page.total())));
+    }
+
+    private AgentRuntimeService.Result getInventoryBatchTool(JsonNode args, String scope) {
+        if (inventory846 == null) throw new IllegalStateException("846 库存服务未装配");
+        PartnerScopeFilter.requirePartner(scope);
+        String batchId = args.path("batchId").asText("");
+        int limit = Math.min(Math.max(1, args.path("limit").asInt(10)), 50);
+        var page = inventory846.page(scope, batchId, 1, limit, PartnerScopeFilter.allowedPartners());
+        var gates = gate846 == null ? Map.<String, com.yt.ai.domain.inventory846.model.Inventory846GateModels.GateRecord>of()
+                : gate846.mapByBatchIds(page.items().stream().map(IInventory846Repository.Job::id).toList());
+        var sb = new StringBuilder("846 库存批次共 " + page.total() + " 条：\n");
+        for (var j : page.items()) {
+            var g = gates.get(j.id());
+            sb.append("- ").append(j.partner()).append(" · 批次=").append(j.id())
+                    .append(" · 状态=").append(j.status())
+                    .append(g == null ? "" : " · 闸门=" + g.status()).append("\n");
+        }
+        var refs = List.of(Map.of("label", "打开 846 库存与闸门", "url", scope.isBlank() ? "#/inventory" : "#/inventory?partner=" + url(scope)));
+        return new AgentRuntimeService.Result(page.items().isEmpty() ? "暂无匹配的 846 库存批次。" : sb.toString().strip(), "", refs, false,
+                new ToolOutcome(page.items().isEmpty() ? ToolOutcome.Status.EMPTY : ToolOutcome.Status.SUCCESS, "NOT_APPLICABLE", "", false,
+                        json.createObjectNode().put("total", page.total())));
+    }
+
+    private AgentRuntimeService.Result getReconcileIssuesTool(JsonNode args, String scope) {
+        if (reconcileService == null) throw new IllegalStateException("全链路对账服务未装配");
+        AdminPrincipal actor = currentPrincipalOrFallback();
+        String statusRaw = args.path("status").asText("");
+        IssueStatus st = statusRaw.isBlank() ? null : IssueStatus.valueOf(statusRaw.toUpperCase(Locale.ROOT));
+        int limit = Math.min(Math.max(1, args.path("limit").asInt(10)), 50);
+        var page = reconcileService.pageIssues(actor, scope, "", null, st, 1, limit);
+        var sb = new StringBuilder("全链路对账差异共 " + page.total() + " 条：\n");
+        for (var it : page.items()) {
+            sb.append("- ").append(it.partnerCode()).append(" · PO=").append(it.poNumber())
+                    .append(" · ").append(it.ruleCode()).append(" [").append(it.status()).append("]\n");
+        }
+        var refs = List.of(Map.of("label", "前往对账核销", "url", "#/exceptions?tab=reconcile"));
+        return new AgentRuntimeService.Result(page.items().isEmpty() ? "当前无匹配的跨单据对账差异。" : sb.toString().strip(), "", refs, false,
+                new ToolOutcome(page.items().isEmpty() ? ToolOutcome.Status.EMPTY : ToolOutcome.Status.SUCCESS, "NOT_APPLICABLE", "", false,
+                        json.createObjectNode().put("total", page.total())));
+    }
+
+    private AgentRuntimeService.Result prepare846GateDecisionTool(Conversation c, JsonNode args, String scope) {
+        if (gate846 == null) throw new IllegalStateException("846 质量闸门服务未装配");
+        String batchId = args.path("batchId").asText("").trim();
+        String decision = args.path("decision").asText("").trim().toUpperCase(Locale.ROOT);
+        String reason = args.path("reason").asText("").trim();
+        if (!Set.of("APPROVE", "REJECT").contains(decision)) throw new IllegalArgumentException("decision 必须为 APPROVE 或 REJECT");
+        AdminPrincipal actor = currentPrincipalOrFallback();
+        var detail = gate846.detail(actor, batchId);
+        String targetPartner = scope.isBlank() ? detail.record().partnerCode() : scope;
+        if (!detail.record().partnerCode().equals(targetPartner)) {
+            throw new IllegalArgumentException("批次所属伙伴与指定伙伴不一致");
+        }
+        var fields = Map.<String, Object>of(
+                "partnerCode", targetPartner,
+                "batchId", batchId,
+                "decision", decision,
+                "reason", reason);
+        var plan = new Plan(
+                UUID.randomUUID().toString(),
+                c.id(),
+                "GATE846_DECISION",
+                "DRAFT",
+                fields,
+                List.of(),
+                "仅生成 846 闸门审批草稿（" + decision + "），需具备 EXCEPTION_HANDLE 权限的操作员确认应用后才执行。",
+                Instant.now().toString(),
+                null);
+        taskWrite(() -> { store.put("PLAN", plan.id(), c.id(), plan); return plan; });
+        return new AgentRuntimeService.Result(
+                "已生成 846 质量闸门审批草稿（批次 " + batchId + " · " + decision + "），请在下方核对后人工确认执行。",
+                plan.id(),
+                List.of(Map.of("label", "查看 846 闸门详情", "url", "#/inventory?partner=" + url(targetPartner))),
+                true,
+                new ToolOutcome(ToolOutcome.Status.SUCCESS, "DRAFT_ONLY", "", false,
+                        json.createObjectNode().put("draftId", plan.id()).put("batchId", batchId)));
     }
 
     private static String draftReply(Plan plan) {
@@ -1251,6 +1471,8 @@ public class EdiAgentService {
             return plan;
         if (plan.kind().equals("AS2_TEST"))
             return applyConnectivityTest(id, plan);
+        if (plan.kind().equals("GATE846_DECISION"))
+            return applyGate846Decision(id, plan);
         var application = validateDraftForApplication(plan);
         var applying = claimDraftForApplication(id, plan);
         try {
@@ -1293,8 +1515,43 @@ public class EdiAgentService {
         String certificate = Objects.toString(plan.fields().get("certificate"), "");
         if (!certificate.isBlank())
             partners.uploadCertificate(application.partnerCode(), certificate.getBytes(StandardCharsets.US_ASCII), EdiEnum.CertStatus.ACTIVE);
-        var flow = orders.workflow(application.partnerCode());
-        orders.configureWorkflow(application.partnerCode(), false, flow.revision());
+        String partnerCode = application.partnerCode();
+        String template = Objects.toString(plan.fields().get("template"), "inbound_850_to_http");
+        if (!plan.kind().equals("WORKFLOW") || "inbound_850_to_http".equals(template)) {
+            var flow = orders.workflow(partnerCode);
+            orders.configureWorkflow(partnerCode, false, flow.revision());
+        }
+    }
+
+    private Plan applyGate846Decision(String id, Plan plan) {
+        if (gate846 == null) throw new IllegalStateException("846 质量闸门服务未装配");
+        if (!plan.status().equals("DRAFT")) throw new IllegalStateException("草稿状态已变更，请刷新");
+        AdminPrincipal actor = currentPrincipalOrFallback();
+        String batchId = string(plan.fields(), "batchId");
+        String decision = string(plan.fields(), "decision");
+        String reason = string(plan.fields(), "reason");
+        String partnerCode = string(plan.fields(), "partnerCode");
+        if (!RbacPolicy.canAccess(actor, PermissionCode.EXCEPTION_HANDLE, partnerCode)) {
+            throw new OpsForbiddenException("执行 846 闸门放行/驳回需要 EXCEPTION_HANDLE 权限及对应伙伴范围");
+        }
+        var applying = claimDraftForApplication(id, plan);
+        try {
+            if ("APPROVE".equals(decision)) {
+                gate846.approve(actor, batchId, reason);
+            } else {
+                gate846.reject(actor, batchId, reason);
+            }
+            var done = new Plan(
+                    plan.id(), plan.conversationId(), plan.kind(), "APPLIED", plan.fields(), List.of(),
+                    "已执行 846 质量闸门审批（" + decision + "）：" + reason, plan.timestamp(), plan.parentPlanId());
+            if (!store.replace("PLAN", id, applying, done)) {
+                throw new IllegalStateException("草稿状态已变更");
+            }
+            return done;
+        } catch (RuntimeException ex) {
+            markDraftForReview(id, plan);
+            throw ex;
+        }
     }
 
     private Plan completeDraftApplication(String id, Plan plan, Plan applying) {

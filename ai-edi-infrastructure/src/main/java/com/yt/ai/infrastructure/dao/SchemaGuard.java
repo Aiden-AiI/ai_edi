@@ -23,7 +23,8 @@ public final class SchemaGuard {
             "edi_doc_reconcile_issue", "edi_doc_reconcile_report",
             "edi_auth_user", "edi_auth_invite", "edi_auth_session",
             "edi_as2_inbound_dedup", "edi_ai_incident_playbook",
-            "edi_metrics_rollup");
+            "edi_metrics_rollup",
+            "edi_sku_mapping", "edi_order850_risk_gate");
 
     public SchemaGuard(DataSource source, boolean enabled) {
         if (enabled)

@@ -2,6 +2,7 @@ import { useState } from "react"
 import { useAction, useRemote } from "@/hooks/useRemote"
 import {
   partnerGuidesApi,
+  type PartnerGuideDiffView,
   type PartnerGuideElementRule,
   type PartnerGuideSpec,
   type X12ReadableDocument,
@@ -60,12 +61,14 @@ export function PartnerGuideTab({ code }: { code: string }) {
   )
   const saveAction = useAction()
   const dryRunAction = useAction()
+  const diffAction = useAction()
 
   const [draftKey, setDraftKey] = useState("")
   const [draft, setDraft] = useState<PartnerGuideSpec | null>(null)
   const [newReqSeg, setNewReqSeg] = useState("")
   const [sampleX12, setSampleX12] = useState(SAMPLE_X12_BY_DOC["850"] || "")
   const [dryRunResult, setDryRunResult] = useState<X12ReadableDocument | null>(null)
+  const [diffResult, setDiffResult] = useState<PartnerGuideDiffView | null>(null)
 
   const currentKey = `${code}:${docType}:${direction}`
   const effective =
@@ -82,6 +85,7 @@ export function PartnerGuideTab({ code }: { code: string }) {
     setDirection(nextDir)
     setDraft(null)
     setDryRunResult(null)
+    setDiffResult(null)
     if (SAMPLE_X12_BY_DOC[nextDoc]) {
       setSampleX12(SAMPLE_X12_BY_DOC[nextDoc])
     }
@@ -167,6 +171,25 @@ export function PartnerGuideTab({ code }: { code: string }) {
       })
       setDryRunResult(res)
     }, "干跑校验已完成")
+  }
+
+  const runDiff = () => {
+    if (!effective) return
+    void diffAction.run(async () => {
+      const res = await partnerGuidesApi.diff(code, docType, {
+        direction,
+        candidateGuide: {
+          version: effective.version,
+          locked: effective.locked,
+          onViolation: effective.onViolation,
+          requiredSegments: effective.requiredSegments,
+          elementRules: effective.elementRules,
+          direction,
+        },
+        sampleX12,
+      })
+      setDiffResult(res)
+    }, "实施指南差异比对已完成")
   }
 
   if (remote.loading && !effective) return <Loading />
@@ -415,15 +438,26 @@ export function PartnerGuideTab({ code }: { code: string }) {
                   使用上方当前草稿规则即时验证样例 X12（无任何落库或发送副作用）
                 </p>
               </div>
-              <Button
-                type="button"
-                variant="outline"
-                disabled={dryRunAction.busy}
-                onClick={runDryRun}
-              >
-                {dryRunAction.busy ? "校验中..." : "执行干跑校验"}
-              </Button>
+              <div className="flex gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={dryRunAction.busy}
+                  onClick={runDryRun}
+                >
+                  {dryRunAction.busy ? "校验中..." : "执行干跑校验"}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={diffAction.busy}
+                  onClick={runDiff}
+                >
+                  {diffAction.busy ? "比对中..." : "版本/样本差异分析 & MAP 辅助"}
+                </Button>
+              </div>
             </div>
+            <Feedback error={diffAction.error || dryRunAction.error} notice={diffAction.notice} />
             <Textarea
               rows={7}
               className="font-mono text-xs"
@@ -431,6 +465,23 @@ export function PartnerGuideTab({ code }: { code: string }) {
               value={sampleX12}
               onChange={(e) => setSampleX12(e.target.value)}
             />
+            {diffResult && (
+              <div className="rounded border bg-muted/20 p-3 text-xs space-y-1">
+                <strong>
+                  差异分析结果（基线 v{diffResult.baselineVersion} · {diffResult.aiAssisted ? "AI MAP 辅助草稿" : "确定性规则差异"}）
+                </strong>
+                {diffResult.diff.addedRequiredSegments.length > 0 && (
+                  <div>新增必填段：{diffResult.diff.addedRequiredSegments.join("、")}</div>
+                )}
+                {diffResult.diff.observedNewSegmentsInSample.length > 0 && (
+                  <div>样本新发现段：{diffResult.diff.observedNewSegmentsInSample.join("、")}</div>
+                )}
+                {diffResult.diff.missingRequiredInSample.length > 0 && (
+                  <div>样本缺失必填段：{diffResult.diff.missingRequiredInSample.join("、")}</div>
+                )}
+                <pre className="whitespace-pre-wrap font-sans pt-1">{diffResult.mappingDraftAdvice}</pre>
+              </div>
+            )}
             {dryRunResult && <ReadableX12View document={dryRunResult} />}
           </div>
         </>

@@ -208,11 +208,16 @@ class EdiAgentDraftGenerationTest {
         noConfigurationWrites();
     }
 
-    @Test void unsupportedWorkflowTemplateIsRejected() throws Exception {
-        var reply = send("P", "{\"action\":\"prepare_workflow\",\"template\":\"outbound_856\"}");
-        assertEquals("ERROR", reply.status());
-        assertEquals("目前只支持850接收工作流模板", reply.text());
-        assertEquals("", reply.planId());
+    @Test void outboundWorkflowTemplateDraftSucceedsAndUnknownTemplateIsRejected() throws Exception {
+        var okReply = send("P", "{\"action\":\"prepare_workflow\",\"template\":\"outbound_856\"}");
+        assertEquals("COMPLETED", okReply.status());
+        assertEquals("outbound_856", agent.plan(okReply.planId()).fields().get("template"));
+        noConfigurationWrites();
+
+        var badReply = send("P", "{\"action\":\"prepare_workflow\",\"template\":\"outbound_999\"}");
+        assertEquals("ERROR", badReply.status());
+        assertTrue(badReply.text().contains("不支持"));
+        assertEquals("", badReply.planId());
         verifyNoInteractions(orders);
         noConfigurationWrites();
     }

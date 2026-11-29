@@ -283,6 +283,23 @@ export interface As2EventIndexStatus {
   querySource: string
 }
 
+export interface PartnerGuideDiffView {
+  partnerCode: string
+  docType: string
+  direction: string
+  baselineVersion: number
+  diff: {
+    addedRequiredSegments: string[]
+    removedRequiredSegments: string[]
+    observedNewSegmentsInSample: string[]
+    missingRequiredInSample: string[]
+    ruleChanges: { target: string; changeType: string; detail: string }[]
+    mappingActionHints: string[]
+  }
+  aiAssisted: boolean
+  mappingDraftAdvice: string
+}
+
 export const partnerGuidesApi = {
   list: (code: string) =>
     api<PartnerGuideSpec[]>(
@@ -339,6 +356,30 @@ export const partnerGuidesApi = {
         "/guides/" +
         encodeURIComponent(docType) +
         "/dry-run",
+      jsonRequest("POST", body)
+    ),
+  diff: (
+    code: string,
+    docType: string,
+    body: {
+      direction?: string
+      candidateGuide?: {
+        version?: number
+        locked?: boolean
+        onViolation?: "REJECT" | "WARN"
+        requiredSegments?: string[]
+        elementRules?: PartnerGuideElementRule[]
+        direction?: string
+      }
+      sampleX12?: string
+    }
+  ) =>
+    api<PartnerGuideDiffView>(
+      "/partners/" +
+        encodeURIComponent(code) +
+        "/guides/" +
+        encodeURIComponent(docType) +
+        "/diff",
       jsonRequest("POST", body)
     ),
 }

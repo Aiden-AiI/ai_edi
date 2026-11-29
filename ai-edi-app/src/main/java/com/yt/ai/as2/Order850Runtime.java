@@ -184,10 +184,16 @@ public class Order850Runtime extends Order850Models {
         this.portArchive=archive; inboxProcessor.attachPortArchive(archive);
     }
     private volatile com.yt.ai.ops.ExceptionHubService exceptionHub;
+    private volatile com.yt.ai.ops.Order850RiskService riskService;
     @Autowired(required = false)
     void attachExceptionHub(com.yt.ai.ops.ExceptionHubService hub) {
         this.exceptionHub = hub;
         inboxProcessor.attachExceptionHub(hub);
+    }
+    @Autowired(required = false)
+    void attachRiskService(com.yt.ai.ops.Order850RiskService riskService) {
+        this.riskService = riskService;
+        inboxProcessor.attachRiskService(riskService);
     }
     private void reportFailure(String partner, String stage, String refId, String orderId, String statusOrCode, String detail) {
         var hub = this.exceptionHub;
@@ -397,6 +403,9 @@ public class Order850Runtime extends Order850Models {
                 if (!n.enabled() || !n.autoPush())
                     continue;
                 for (var j : database.candidates(p.getPartnerCode(), workers.perPartner * 2)) schedule("job:" + j.id(), () -> {
+                    if (riskService != null && riskService.isBlocked(j.id())) {
+                        return;
+                    }
                     try {
                         dispatch(j, AUTOMATIC_SINGLE);
                     } catch (IllegalStateException deferred) {
@@ -548,6 +557,9 @@ public class Order850Runtime extends Order850Models {
                 throw new IllegalStateException("此前推送状态不确定或已完成，请先核对内部系统");
             if (!Objects.equals(p.getUsageIndicator(), j.usageIndicator()))
                 throw new IllegalStateException("订单测试/生产标识与当前伙伴不匹配");
+            if (riskService != null) {
+                riskService.assertDispatchAllowed(j);
+            }
             var snapshot = store.read("order850/maps/" + j.sourceId() + ".json", MappingSnapshot.class);
             body.add(snapshot != null && snapshot.exactBody() ? j.body().deepCopy() : omsBody(j.body()));
         }

@@ -182,6 +182,42 @@ public final class AgentActionCardPolicy {
                                     cleanPartner,
                                     "",
                                     cleanPartner));
+                } else if ("list_exceptions".equals(tool)) {
+                    raw.add(new AgentActionCard(
+                            "card-tool-exc-" + cleanPartner,
+                            "NAVIGATE_EXCEPTIONS",
+                            "查看异常中心待办",
+                            "核实错误码手册并执行安全排查。",
+                            "打开异常中心 →",
+                            cleanPartner.isEmpty() ? "#/exceptions" : "#/exceptions?partner=" + urlEncode(cleanPartner),
+                            "ACTION",
+                            cleanPartner,
+                            "",
+                            ""));
+                } else if ("list_cert_expiry".equals(tool)) {
+                    raw.add(new AgentActionCard(
+                            "card-tool-cert",
+                            "NAVIGATE_ALERTS",
+                            "查看证书到期预警",
+                            "检查 30/7/1 天及已过期证书列表。",
+                            "打开告警与证书 →",
+                            "#/alerts",
+                            "WARN",
+                            cleanPartner,
+                            "CERT",
+                            ""));
+                } else if ("get_reconcile_issues".equals(tool)) {
+                    raw.add(new AgentActionCard(
+                            "card-tool-reconcile",
+                            "NAVIGATE_RECONCILE",
+                            "前往跨单据对账核销",
+                            "核实超时未回与量价偏差差异。",
+                            "前往对账核销 →",
+                            "#/exceptions?tab=reconcile",
+                            "ACTION",
+                            cleanPartner,
+                            "",
+                            ""));
                 }
             }
         }

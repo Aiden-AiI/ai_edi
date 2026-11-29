@@ -68,6 +68,65 @@ export type ReplayResult = {
   deduplicated: boolean
 }
 
+export type ContextualDiagnosisView = {
+  exceptionId: string
+  aiUsed: boolean
+  modeLabel: string
+  extractedHints: string[]
+  partnerGuideSummary: string
+  diagnosisText: string
+  actionCards: {
+    id: string
+    type: string
+    title: string
+    summary: string
+    actionLabel: string
+    targetHash: string
+  }[]
+}
+
+export type Order850RiskViolation = {
+  errorCode: string
+  severity: string
+  message: string
+  lineRef: string
+}
+
+export type Order850RiskRecord = {
+  id: string
+  jobId: string
+  partnerCode: string
+  orderId: string
+  status: "PASSED" | "WARNED" | "BLOCKED" | "APPROVED" | "REJECTED"
+  violations: Order850RiskViolation[]
+  aiExplanation: string
+  decidedBy: string
+  decidedNote: string
+  createdAt: number
+  decidedAt: number | null
+}
+
+export type SkuMapping = {
+  partnerCode: string
+  externalSku: string
+  upc: string
+  internalSku: string
+  itemName: string
+  status: "SUGGESTED" | "CONFIRMED"
+  confidence: number
+  confirmedBy: string
+  updatedAt: number
+}
+
+export type SkuSuggestion = {
+  externalSku: string
+  upc: string
+  internalSku: string
+  itemName: string
+  confidence: number
+  reason: string
+}
+
 export type AlertChannelType = "DINGTALK_ROBOT"
 
 export type AlertChannelView = {
@@ -216,6 +275,46 @@ export const opsApi = {
       `/ops/exceptions/${encodeURIComponent(id)}/replay`,
       jsonRequest("POST", body)
     ),
+  diagnoseException: (id: string) =>
+    api<ContextualDiagnosisView>(
+      `/ops/exceptions/${encodeURIComponent(id)}/diagnose`,
+      jsonRequest("POST", {})
+    ),
+  order850Risks: (partner = "", status = "") => {
+    const q = new URLSearchParams()
+    if (partner) q.set("partner", partner)
+    if (status) q.set("status", status)
+    return api<Order850RiskRecord[]>(`/order850/risks?${q.toString()}`)
+  },
+  approveOrder850Risk: (jobId: string, note: string) =>
+    api<Order850RiskRecord>(
+      `/order850/risks/${encodeURIComponent(jobId)}/approve`,
+      jsonRequest("POST", { note })
+    ),
+  rejectOrder850Risk: (jobId: string, note: string) =>
+    api<Order850RiskRecord>(
+      `/order850/risks/${encodeURIComponent(jobId)}/reject`,
+      jsonRequest("POST", { note })
+    ),
+  skuMappings: (partner = "", status = "") => {
+    const q = new URLSearchParams()
+    if (partner) q.set("partner", partner)
+    if (status) q.set("status", status)
+    return api<SkuMapping[]>(`/sku-mappings?${q.toString()}`)
+  },
+  suggestSkuMappings: (body: {
+    partnerCode: string
+    externalSku: string
+    upc?: string
+    itemName?: string
+  }) => api<SkuSuggestion[]>("/sku-mappings/suggest", jsonRequest("POST", body)),
+  confirmSkuMapping: (body: {
+    partnerCode: string
+    externalSku: string
+    upc?: string
+    internalSku: string
+    itemName?: string
+  }) => api<SkuMapping>("/sku-mappings/confirm", jsonRequest("POST", body)),
   playbooks: () => api<ErrorCodePlaybook[]>("/ops/playbooks"),
 
   alertChannels: () => api<AlertChannelView[]>("/ops/alert-channels"),

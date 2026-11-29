@@ -42,9 +42,6 @@ final class OrderInboxProcessor {
     private record PreparedJob(Job job, String bodyJson) {
     }
 
-    private record PreparedInbound(Source source, Run run, List<PreparedJob> jobs, MappingSnapshot snapshot) {
-    }
-
     OrderInboxProcessor(As2FileStore store, ObjectMapper json, PartnerConfigurationService partners, Order850Database database, Order850Workers workers, OrderConfigurationStore configuration) {
         this.store = store;
         this.json = json;
@@ -104,7 +101,7 @@ final class OrderInboxProcessor {
 
     private PreparedInbound prepared(String id, String code, String message, int revision, List<Step> steps, String status, String detail, String xml, List<PreparedJob> jobs, MappingSnapshot snapshot) {
         String now = Instant.now().toString();
-        return new PreparedInbound(new Source(id, code, message, status, detail, xml, now), new Run(id, code, message, revision, List.copyOf(steps), now), List.copyOf(jobs), snapshot);
+        return new PreparedInbound(new Source(id, code, message, status, detail, xml, now), new Run(id, code, message, revision, List.copyOf(steps), now), List.copyOf(jobs), snapshot, List.of());
     }
 
     private PreparedInbound prepareInbound(String id, String code, String messageId, Order850Translator translator) throws Exception {
@@ -178,14 +175,28 @@ final class OrderInboxProcessor {
         }
         List<PreparedJob> jobs = new ArrayList<>();
         int outputIndex=0;
+        var evaluatedRisks = new ArrayList<com.yt.ai.domain.ops.model.P2AiModels.RiskGateRecord>();
         for (var order : result.orders()) {
             byte[] body = json.writeValueAsBytes(order.json());
             json.readTree(body);
             if(portArchive!=null) portArchive.capture(portContext,"MAP","OUTPUT",(outputIndex++)+":"+order.orderId()+":r"+snapshot.revision(),"JSON","SUCCESS",new String(body,StandardCharsets.UTF_8),"映射规则 v"+snapshot.revision()+"；单订单输出");
             String jobId = As2FileStore.hash((code + "\n" + result.usageIndicator() + "\n" + order.orderId()).getBytes(StandardCharsets.UTF_8));
-            jobs.add(new PreparedJob(new Job(jobId, id, code, order.orderId(), result.usageIndicator(), As2FileStore.hash(body), order.json(), configuration.enabled() ? "READY" : "PAUSED", "已转换；等待启用推送或手动联调", Instant.now().toString()), new String(body, StandardCharsets.UTF_8)));
+            Job candidate = new Job(jobId, id, code, order.orderId(), result.usageIndicator(), As2FileStore.hash(body), order.json(), configuration.enabled() ? "READY" : "PAUSED", "已转换；等待启用推送或手动联调", Instant.now().toString());
+            if (riskService != null) {
+                var risk = riskService.evaluate(candidate);
+                if (risk.status() == com.yt.ai.domain.ops.model.P2AiModels.RiskStatus.BLOCKED) {
+                    candidate = new Job(jobId, id, code, order.orderId(), result.usageIndicator(), candidate.payloadHash(), candidate.body(), "PAUSED", "触发850智能风控拦截，待人工确认放行", candidate.timestamp());
+                }
+                if (risk.status() != com.yt.ai.domain.ops.model.P2AiModels.RiskStatus.PASSED) {
+                    evaluatedRisks.add(risk);
+                }
+            }
+            jobs.add(new PreparedJob(candidate, new String(body, StandardCharsets.UTF_8)));
         }
-        return prepared(id, code, messageId, workflow.revision(), steps, "PARSED", "850已校验并转换；997由独立X12回执队列按配置处理", result.xml(), jobs, snapshot);
+        return new PreparedInbound(new Source(id, code, messageId, "PARSED", "850已校验并转换；997由独立X12回执队列按配置处理", result.xml(), Instant.now().toString()), new Run(id, code, messageId, workflow.revision(), List.copyOf(steps), Instant.now().toString()), List.copyOf(jobs), snapshot, List.copyOf(evaluatedRisks));
+    }
+
+    private record PreparedInbound(Source source, Run run, List<PreparedJob> jobs, MappingSnapshot snapshot, List<com.yt.ai.domain.ops.model.P2AiModels.RiskGateRecord> risks) {
     }
 
     private void commitInbound(PreparedInbound prepared) {
@@ -220,6 +231,13 @@ final class OrderInboxProcessor {
         }
         database.run(run);
         database.source(source);
+        if (riskService != null && prepared.risks() != null) {
+            for (var j : prepared.jobs()) {
+                if (prepared.risks().stream().anyMatch(r -> r.jobId().equals(j.job().id()))) {
+                    riskService.evaluateAndPersist(j.job());
+                }
+            }
+        }
     }
 
     private void source(String id, String code, String message, String status, String detail, String xml) throws Exception {
@@ -231,9 +249,14 @@ final class OrderInboxProcessor {
     }
 
     private volatile com.yt.ai.ops.ExceptionHubService exceptionHub;
+    private volatile com.yt.ai.ops.Order850RiskService riskService;
 
     void attachExceptionHub(com.yt.ai.ops.ExceptionHubService hub) {
         this.exceptionHub = hub;
+    }
+
+    void attachRiskService(com.yt.ai.ops.Order850RiskService riskService) {
+        this.riskService = riskService;
     }
 
     private void reportFailure(String partner, String stage, String refId, String statusOrCode, String detail) {

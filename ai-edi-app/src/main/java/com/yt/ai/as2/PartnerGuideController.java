@@ -1,6 +1,7 @@
 package com.yt.ai.as2;
 
 import com.yt.ai.api.response.Response;
+import com.yt.ai.as2.PartnerGuideService.GuideDiffView;
 import com.yt.ai.as2.PartnerGuideService.PartnerGuideView;
 import com.yt.ai.as2.PartnerGuideService.SavePartnerGuideRequest;
 import com.yt.ai.domain.governance.model.RbacModels.AdminPrincipal;
@@ -36,6 +37,11 @@ public class PartnerGuideController {
             String direction,
             SavePartnerGuideRequest guide,
             Integer maxSegments) {}
+
+    public record DiffRequest(
+            String direction,
+            SavePartnerGuideRequest candidateGuide,
+            String sampleX12) {}
 
     private final PartnerGuideService service;
     private final RbacService rbac;
@@ -90,6 +96,19 @@ public class PartnerGuideController {
         Integer maxSegments = request == null ? null : request.maxSegments();
         return new Response<>(
                 "0000", "成功", service.dryRun(actor, code, docType, dir, x12, guide, maxSegments));
+    }
+
+    @PostMapping("/{docType}/diff")
+    @RequirePermission(PermissionCode.PARTNER_CONFIG)
+    public Response<GuideDiffView> diff(
+            @PathVariable String code,
+            @PathVariable String docType,
+            @RequestBody(required = false) DiffRequest request) {
+        AdminPrincipal actor = AdminPrincipalContext.current().orElseGet(rbac::localDevPrincipal);
+        String dir = request == null ? "INBOUND" : request.direction();
+        SavePartnerGuideRequest cand = request == null ? null : request.candidateGuide();
+        String sample = request == null ? "" : request.sampleX12();
+        return new Response<>("0000", "成功", service.diffAndAssist(actor, code, docType, dir, cand, sample));
     }
 
     @ExceptionHandler(IllegalArgumentException.class)

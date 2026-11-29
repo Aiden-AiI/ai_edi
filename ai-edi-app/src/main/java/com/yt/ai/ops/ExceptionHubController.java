@@ -11,6 +11,7 @@ import com.yt.ai.domain.ops.service.ErrorCodePlaybookCatalog;
 import com.yt.ai.governance.AuditLogService;
 import com.yt.ai.governance.RbacInterceptor;
 import com.yt.ai.governance.RbacService;
+import com.yt.ai.ops.ExceptionHubService.ContextualDiagnosisView;
 import com.yt.ai.ops.ExceptionHubService.ExceptionDetailView;
 import com.yt.ai.ops.SafeReplayService.ReplayResult;
 import com.yt.ai.types.enums.PermissionCode;
@@ -67,6 +68,12 @@ public class ExceptionHubController {
     @RequirePermission(PermissionCode.VIEW)
     public Response<ExceptionDetailView> detail(@PathVariable String id) {
         return ok(hub.detail(currentActor(), id));
+    }
+
+    @PostMapping("/exceptions/{id}/diagnose")
+    @RequirePermission(PermissionCode.EXCEPTION_HANDLE)
+    public Response<ContextualDiagnosisView> diagnose(@PathVariable String id) {
+        return ok(hub.diagnose(currentActor(), id));
     }
 
     @PutMapping("/exceptions/{id}")

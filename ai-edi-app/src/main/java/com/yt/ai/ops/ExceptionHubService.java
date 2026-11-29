@@ -2,11 +2,16 @@ package com.yt.ai.ops;
 
 import com.yt.ai.as2.AiCapabilityRegistry;
 import com.yt.ai.as2.AiGatewayService;
+import com.yt.ai.as2.PartnerGuideService;
+import com.yt.ai.domain.ai.model.AgentActionCard;
+import com.yt.ai.domain.ai.service.AgentActionCardPolicy;
 import com.yt.ai.domain.alert.model.AlertModels.AlertCategory;
 import com.yt.ai.domain.alert.model.AlertModels.AlertMessage;
 import com.yt.ai.domain.alert.model.AlertModels.AlertSeverity;
+import com.yt.ai.domain.governance.model.DataGovernanceModels.DataGovernancePolicy;
 import com.yt.ai.domain.governance.model.RbacModels;
 import com.yt.ai.domain.governance.model.RbacModels.AdminPrincipal;
+import com.yt.ai.domain.governance.service.DataGovernanceRedactor;
 import com.yt.ai.domain.ops.adapter.repository.IExceptionHubRepository;
 import com.yt.ai.domain.ops.model.OpsModels.ErrorCodePlaybook;
 import com.yt.ai.domain.ops.model.OpsModels.ExceptionCase;
@@ -16,12 +21,17 @@ import com.yt.ai.domain.ops.model.OpsModels.ExceptionStatus;
 import com.yt.ai.domain.ops.model.OpsModels.ReplayAudit;
 import com.yt.ai.domain.ops.model.OpsModels.UpsertOutcome;
 import com.yt.ai.domain.ops.service.ErrorCodePlaybookCatalog;
+import com.yt.ai.domain.translation.model.valobj.PartnerGuideSpec;
 import java.time.Clock;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.NoSuchElementException;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
@@ -37,10 +47,23 @@ public class ExceptionHubService {
             List<ReplayAudit> replays,
             boolean aiDiagnosisAvailable) {}
 
+    public record ContextualDiagnosisView(
+            String exceptionId,
+            boolean aiUsed,
+            String modeLabel,
+            List<String> extractedHints,
+            String partnerGuideSummary,
+            String diagnosisText,
+            List<AgentActionCard> actionCards) {}
+
+    private static final Pattern AK_HINT_PATTERN =
+            Pattern.compile("(?i)(?:AK3|AK4|BEG|N1|PO1|CTT|BAK|BSN|HL|BIA|LIN|QTY|BIG|IT1|TDS)(?:\\d{2})?");
+
     private final IExceptionHubRepository repository;
     private final AlertDispatchService alerts;
     private final Clock clock;
     private volatile AiGatewayService aiGateway;
+    private volatile PartnerGuideService partnerGuides;
 
     @Autowired
     public ExceptionHubService(IExceptionHubRepository repository, AlertDispatchService alerts) {
@@ -56,6 +79,11 @@ public class ExceptionHubService {
     @Autowired(required = false)
     void attachAiGateway(AiGatewayService aiGateway) {
         this.aiGateway = aiGateway;
+    }
+
+    @Autowired(required = false)
+    void attachPartnerGuides(PartnerGuideService partnerGuides) {
+        this.partnerGuides = partnerGuides;
     }
 
     /** 幂等写入/聚拢异常单；若为首次触发或已关闭后复发，则派发运维告警（绝不向主链路抛错）。 */
@@ -171,6 +199,130 @@ public class ExceptionHubService {
         List<ReplayAudit> replays = repository.listReplays(RbacModels.DEFAULT_ORG_ID, item.id());
         boolean aiAvail = aiGateway != null && aiGateway.isCapabilityAvailable(AiCapabilityRegistry.CAP_INCIDENT_ANALYSIS);
         return new ExceptionDetailView(item, playbook, replays, aiAvail);
+    }
+
+    /** P2-3 上下文感知根因诊断：融合错误码手册、AK3/AK4/段号结构提示与伙伴 IG 强制约束，严格脱敏并支持 AI_OFF 确定性回退。 */
+    public ContextualDiagnosisView diagnose(AdminPrincipal principal, String id) {
+        ExceptionCase item = requireAccessibleCase(principal, id);
+        ErrorCodePlaybook playbook = ErrorCodePlaybookCatalog.get(item.errorCode());
+        String redactedSummary =
+                DataGovernanceRedactor.redact(
+                                item.summary(), DataGovernancePolicy.defaults(RbacModels.DEFAULT_ORG_ID))
+                        .sanitizedText();
+        List<String> hints = extractSegmentHints(redactedSummary);
+        Optional<PartnerGuideSpec> guideOpt =
+                partnerGuides == null
+                        ? Optional.empty()
+                        : partnerGuides.findActiveGuide(item.partnerCode(), item.docType(), "INBOUND")
+                                .or(() -> partnerGuides.findActiveGuide(item.partnerCode(), item.docType(), "OUTBOUND"));
+        String guideSummary =
+                guideOpt.map(
+                                g ->
+                                        "v"
+                                                + g.version()
+                                                + " · 违规动作="
+                                                + g.onViolation()
+                                                + " · 必填段=["
+                                                + String.join(",", g.requiredSegments())
+                                                + "] · 字段规则数="
+                                                + g.elementRules().size())
+                        .orElse("未配置伙伴实施指南（使用系统默认 X12 约束）");
+
+        List<AgentActionCard> cards =
+                AgentActionCardPolicy.sanitize(
+                        List.of(
+                                new AgentActionCard(
+                                        "diag-guide-" + item.id(),
+                                        "PARTNER_GUIDE",
+                                        "查看伙伴实施指南与规则",
+                                        "核对强制段与元素码表约定。",
+                                        "打开伙伴档案 →",
+                                        "#/partners?partner=" + item.partnerCode(),
+                                        "ACTION",
+                                        item.partnerCode(),
+                                        item.docType(),
+                                        item.id()),
+                                new AgentActionCard(
+                                        "diag-flow-" + item.id(),
+                                        "WORKFLOW_MAP",
+                                        "前往工作流与 MAP 规则核对",
+                                        "检查字段映射与转换逻辑。",
+                                        "打开工作流 →",
+                                        "#/flows?partner=" + item.partnerCode(),
+                                        "ACTION",
+                                        item.partnerCode(),
+                                        item.docType(),
+                                        item.id()),
+                                new AgentActionCard(
+                                        "diag-msg-" + item.id(),
+                                        "MESSAGES",
+                                        "在统一报文中心检索关联流水",
+                                        "定位原始 AS2 Event 与 997 详情。",
+                                        "打开报文中心 →",
+                                        "#/messages?partner=" + item.partnerCode(),
+                                        "INFO",
+                                        item.partnerCode(),
+                                        item.docType(),
+                                        item.id())));
+
+        String fallbackText =
+                "【确定性根因与处置建议】\n"
+                        + "- 错误归类：" + playbook.title() + "（" + item.errorCode() + "）\n"
+                        + "- 提取段/位置线索：" + (hints.isEmpty() ? "摘要未包含具体 AK3/AK4 或段编号" : String.join("、", hints)) + "\n"
+                        + "- 伙伴实施指南：" + guideSummary + "\n"
+                        + "- 首要排查：" + String.join("；", playbook.checkSteps()) + "\n"
+                        + "- 重放边界：" + playbook.replayHint();
+
+        if (aiGateway != null && aiGateway.isCapabilityAvailable(AiCapabilityRegistry.CAP_INCIDENT_ANALYSIS)) {
+            String prompt =
+                    "伙伴=" + item.partnerCode()
+                            + "\n单据类型=" + item.docType()
+                            + "\n阶段=" + item.sourceStage()
+                            + "\n错误码=" + item.errorCode() + "（" + playbook.title() + "）"
+                            + "\n提取到的段/AK3/AK4线索=" + (hints.isEmpty() ? "无" : String.join(", ", hints))
+                            + "\n伙伴实施指南基线=" + guideSummary
+                            + "\n脱敏异常摘要=" + redactedSummary
+                            + "\n请结合指南基线与段线索给出精确到段/元素的根因分析与手工核对步骤（不超过350字，严禁声称自动重发）。";
+            var reply =
+                    aiGateway.invoke(
+                            new AiGatewayService.GatewayRequest(
+                                    AiCapabilityRegistry.CAP_INCIDENT_ANALYSIS,
+                                    "INCIDENT_CONTEXTUAL",
+                                    "你是 EDI 上下文故障诊断助手。依据错误码手册、伙伴实施指南强制段要求和脱敏段位置线索给出精准修复方案，不直接改库或触发重发。",
+                                    prompt,
+                                    1024,
+                                    0,
+                                    "exc-diag:" + item.id() + ":" + item.updatedAt()));
+            if (reply.isPresent() && !reply.get().content().isBlank()) {
+                return new ContextualDiagnosisView(
+                        item.id(),
+                        true,
+                        "AI 上下文增强诊断",
+                        hints,
+                        guideSummary,
+                        reply.get().content().trim(),
+                        cards);
+            }
+        }
+        return new ContextualDiagnosisView(
+                item.id(),
+                false,
+                "确定性规则与实施指南基线诊断（AI 未启用或降级）",
+                hints,
+                guideSummary,
+                fallbackText,
+                cards);
+    }
+
+    private static List<String> extractSegmentHints(String text) {
+        if (text == null || text.isBlank()) return List.of();
+        List<String> found = new ArrayList<>();
+        Matcher m = AK_HINT_PATTERN.matcher(text);
+        while (m.find() && found.size() < 12) {
+            String tok = m.group().toUpperCase(Locale.ROOT);
+            if (!found.contains(tok)) found.add(tok);
+        }
+        return List.copyOf(found);
     }
 
     public ExceptionCase updateCase(

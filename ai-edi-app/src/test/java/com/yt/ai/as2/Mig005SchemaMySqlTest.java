@@ -53,9 +53,9 @@ class Mig005SchemaMySqlTest {
             try(var paths=Files.list(dir)) {for(Path path:paths.filter(p->p.toString().endsWith(".sql")).toList()) {
                 var matches=CREATE.matcher(Files.readString(path));while(matches.find())allowed.add(matches.group(1));
             }}
-        // 守卫值跟随 schema 演进：P2 加入 edi_metrics_rollup 共 1 张表，合计 92 张。
+        // 守卫值跟随 schema 演进：P2 加入 edi_metrics_rollup/edi_sku_mapping/edi_order850_risk_gate 合计 94 张。
         // 此断言是"漂移报警"，schema 变更时同步更新，防止未知表混入被装饰。
-        assertEquals(92,allowed.size());
+        assertEquals(94,allowed.size());
     }
     void assertEmptySchema() {
         for(var pair:Map.of("tables","table_schema","routines","routine_schema","triggers","trigger_schema","events","event_schema").entrySet())
@@ -96,7 +96,7 @@ class Mig005SchemaMySqlTest {
         new Order855Mapper(ds,enabled);new Order856Mapper(ds,enabled);
         new WorkflowMapper(ds,json,enabled);new WorkflowMappingMapper(ds,json,enabled);
         new WebhookMapper(ds,json,enabled);new WorkflowPortLogMapper(ds,enabled);
-        new GovernanceMapper(ds,enabled);new AiUsageMapper(ds,enabled);new com.yt.ai.infrastructure.dao.AlertMapper(ds,enabled);new com.yt.ai.infrastructure.dao.ExceptionHubMapper(ds,enabled);new Inventory846GateMapper(ds,json,enabled);new DataGovernanceMapper(ds,json,enabled);new com.yt.ai.infrastructure.dao.PartnerGuideMapper(ds,json,enabled);new As2AsyncMdnMapper(ds,json,enabled);new Invoice810Mapper(ds,enabled);new Inventory846ImapMapper(ds,json,enabled);new DocumentReconcileMapper(ds,json,enabled);new P1PlatformMapper(ds,enabled);new MetricsRollupMapper(ds,enabled);
+        new GovernanceMapper(ds,enabled);new AiUsageMapper(ds,enabled);new com.yt.ai.infrastructure.dao.AlertMapper(ds,enabled);new com.yt.ai.infrastructure.dao.ExceptionHubMapper(ds,enabled);new Inventory846GateMapper(ds,json,enabled);new DataGovernanceMapper(ds,json,enabled);new com.yt.ai.infrastructure.dao.PartnerGuideMapper(ds,json,enabled);new As2AsyncMdnMapper(ds,json,enabled);new Invoice810Mapper(ds,enabled);new Inventory846ImapMapper(ds,json,enabled);new DocumentReconcileMapper(ds,json,enabled);new P1PlatformMapper(ds,enabled);new MetricsRollupMapper(ds,enabled);new P2AiMapper(ds,json,enabled);
     }
     void nativeScript(String file) throws Exception {
         for(String table:tables())assertEquals(owner,jdbc.queryForObject("SELECT table_comment FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name=?",String.class,table));
@@ -170,15 +170,15 @@ class Mig005SchemaMySqlTest {
         for(String table:allowed)jdbc.queryForList("SELECT * FROM `"+table+"` LIMIT 0");
     }
     @Test void applicationAloneCreatesAddonTablesButNotLegacyBase() {
-        // 守卫值跟随 schema 演进（P2 增量加入 1 张表后 71→72）；核心基线表必须仍由 SQL 脚本建。
-        app(true);assertEquals(72,tables().size());assertTrue(tables().containsAll(MISSING));assertFalse(tables().contains("edi_partner"));
+        // 守卫值跟随 schema 演进（P2 增量加入表后 72→74）；核心基线表必须仍由 SQL 脚本建。
+        app(true);assertEquals(74,tables().size());assertTrue(tables().containsAll(MISSING));assertFalse(tables().contains("edi_partner"));
     }
     @Test void manualAndApplicationDefinitionsProduceIdenticalSchema() throws Exception {
         dockerScripts();assertComplete();var docker=evidence("docker-scripts");cleanup();
         // Explicit controlled manual order, independently checked against all mounted SQL files.
         var manualFiles=List.of("ai_edi.sql","order850.sql","order850_concurrency.sql","order850_inflight_idempotency.sql","x12_ack.sql","order855.sql","order856.sql",
                 "workflow.sql","workflow-mapping.sql","workflow-webhook.sql","workflow-port-log.sql","activity-evidence.sql","inventory846.sql","governance.sql","ops-foundation.sql",
-                "as2-async-mdn.sql","invoice810.sql","inventory846-imap.sql","reconcile.sql","p1-platform.sql","p2-observability.sql");
+                "as2-async-mdn.sql","invoice810.sql","inventory846-imap.sql","reconcile.sql","p1-platform.sql","p2-observability.sql","p2-ai.sql");
         assertEquals(new TreeSet<>(scripts()),new TreeSet<>(manualFiles));
         for(String name:manualFiles)nativeScript(name);
         assertComplete();assertEquals(docker,evidence("manual"));cleanup();
@@ -204,6 +204,6 @@ class Mig005SchemaMySqlTest {
     @Test void interruptedApplicationInitializerResumesItsCommittedDdl() {
         failTable="edi_as2_event_index";assertThrows(IllegalStateException.class,()->app(true));
         // 中断点以 /db/order850.sql 内的表顺序为准：edi_as2_event_index 为第 11 张，中断前已建 10 张。
-        assertEquals(10,tables().size());app(true);assertEquals(72,tables().size());assertTrue(tables().containsAll(MISSING));
+        assertEquals(10,tables().size());app(true);assertEquals(74,tables().size());assertTrue(tables().containsAll(MISSING));
     }
 }

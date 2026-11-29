@@ -15,6 +15,7 @@ import { useAction, useRemote } from "@/hooks/useRemote"
 import { useRoute } from "@/hooks/useRoute"
 import {
   opsApi,
+  type ContextualDiagnosisView,
   type ExceptionCase,
   type ExceptionDetailView,
   type ExceptionStatus,
@@ -86,9 +87,17 @@ function ExceptionDetailDrawer({
   const [replayKey, setReplayKey] = useState(() => createIdempotencyKey(item.id))
   const [replayReason, setReplayReason] = useState("")
   const [replayConfirmed, setReplayConfirmed] = useState(false)
+  const [diagnosis, setDiagnosis] = useState<ContextualDiagnosisView | null>(null)
 
   const statusAction = useAction()
   const replayAction = useAction()
+  const diagAction = useAction()
+
+  const handleDiagnose = () =>
+    void diagAction.run(async () => {
+      const res = await opsApi.diagnoseException(item.id)
+      setDiagnosis(res)
+    }, "上下文根因诊断已生成")
 
   const handleUpdateStatus = () =>
     void statusAction.run(async () => {
@@ -124,7 +133,7 @@ function ExceptionDetailDrawer({
 
   return (
     <section className="surface space-y-5" aria-label="异常详情与处置">
-      <Feedback error={statusAction.error || replayAction.error} />
+      <Feedback error={statusAction.error || replayAction.error || diagAction.error} />
 
       <div className="section-head flex flex-wrap items-center justify-between gap-3">
         <div>
@@ -168,9 +177,43 @@ function ExceptionDetailDrawer({
       </div>
 
       <div className="rounded-lg border p-3 text-xs">
-        <span className="muted block mb-1">原始异常摘要</span>
+        <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+          <span className="muted">原始异常摘要</span>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={diagAction.busy}
+            onClick={handleDiagnose}
+          >
+            {diagAction.busy ? "诊断中..." : "上下文根因诊断（IG + AK3/AK4）"}
+          </Button>
+        </div>
         <p className="font-mono break-words">{item.summary}</p>
       </div>
+
+      {diagnosis && (
+        <div className="rounded-lg border border-indigo-200 bg-indigo-50/40 p-4 space-y-2 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <strong>{diagnosis.modeLabel}</strong>
+            {diagnosis.extractedHints.length > 0 && (
+              <span className="font-mono text-indigo-900">
+                线索：{diagnosis.extractedHints.join(" · ")}
+              </span>
+            )}
+          </div>
+          <div className="muted">实施指南基线：{diagnosis.partnerGuideSummary}</div>
+          <pre className="whitespace-pre-wrap font-sans leading-relaxed">{diagnosis.diagnosisText}</pre>
+          {diagnosis.actionCards.length > 0 && (
+            <div className="flex flex-wrap gap-2 pt-1">
+              {diagnosis.actionCards.map((c) => (
+                <a key={c.id} href={c.targetHash} className="text-link underline">
+                  {c.title} →
+                </a>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       <div className="grid gap-4 md:grid-cols-2">
         <div className="rounded-lg border p-4 space-y-2">

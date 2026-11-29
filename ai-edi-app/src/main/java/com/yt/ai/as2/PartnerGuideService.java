@@ -1,8 +1,10 @@
 package com.yt.ai.as2;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.yt.ai.domain.governance.model.DataGovernanceModels.DataGovernancePolicy;
 import com.yt.ai.domain.governance.model.RbacModels;
 import com.yt.ai.domain.governance.model.RbacModels.AdminPrincipal;
+import com.yt.ai.domain.governance.service.DataGovernanceRedactor;
 import com.yt.ai.domain.partner.service.PartnerConfigurationService;
 import com.yt.ai.domain.translation.adapter.repository.IPartnerGuideRepository;
 import com.yt.ai.domain.translation.model.valobj.PartnerGuideSpec;
@@ -10,6 +12,8 @@ import com.yt.ai.domain.translation.model.valobj.PartnerGuideSpec.ElementRule;
 import com.yt.ai.domain.translation.model.valobj.PartnerGuideSpec.ViolationAction;
 import com.yt.ai.domain.translation.model.valobj.X12ReadableDocument;
 import com.yt.ai.domain.translation.service.ITranslationService;
+import com.yt.ai.domain.translation.service.PartnerGuideDiffPolicy;
+import com.yt.ai.domain.translation.service.PartnerGuideDiffPolicy.DiffSummary;
 import com.yt.ai.governance.AuditLogService;
 import com.yt.ai.ops.ExceptionHubService;
 import com.yt.ai.ops.OpsForbiddenException;
@@ -65,6 +69,22 @@ public class PartnerGuideService {
             List<String> requiredSegments,
             List<ElementRule> elementRules,
             String direction) {}
+
+    public record GuideDiffView(
+            String partnerCode,
+            String docType,
+            String direction,
+            int baselineVersion,
+            DiffSummary diff,
+            boolean aiAssisted,
+            String mappingDraftAdvice) {}
+
+    private volatile AiGatewayService aiGateway;
+
+    @Autowired(required = false)
+    void attachAiGateway(AiGatewayService aiGateway) {
+        this.aiGateway = aiGateway;
+    }
 
     private final IPartnerGuideRepository repository;
     private final PartnerConfigurationService partners;
@@ -271,6 +291,69 @@ public class PartnerGuideService {
         } catch (Exception ex) {
             throw new IllegalArgumentException("X12 报文干跑解析失败: " + ex.getMessage(), ex);
         }
+    }
+
+    public GuideDiffView diffAndAssist(
+            AdminPrincipal actor,
+            String partnerCode,
+            String docType,
+            String direction,
+            SavePartnerGuideRequest candidateReq,
+            String sampleX12) {
+        requirePartnerAccess(actor, partnerCode);
+        partners.get(partnerCode);
+        String dt = PartnerGuideSpec.normalizeDocType(docType);
+        String dir = PartnerGuideSpec.normalizeDirection(direction);
+        PartnerGuideSpec base =
+                repository
+                        .find(RbacModels.DEFAULT_ORG_ID, partnerCode, dt, dir)
+                        .orElseGet(() -> PartnerGuideSpec.defaults(partnerCode, dt, dir));
+        PartnerGuideSpec candidate = null;
+        if (candidateReq != null) {
+            candidate = new PartnerGuideSpec(
+                    RbacModels.DEFAULT_ORG_ID,
+                    partnerCode,
+                    dt,
+                    dir,
+                    base.version() + 1,
+                    Boolean.TRUE.equals(candidateReq.locked()),
+                    candidateReq.onViolation() == null ? base.onViolation() : candidateReq.onViolation(),
+                    candidateReq.requiredSegments() == null ? base.requiredSegments() : candidateReq.requiredSegments(),
+                    candidateReq.elementRules() == null ? base.elementRules() : candidateReq.elementRules(),
+                    base.updatedBy(),
+                    clock.millis());
+        }
+        X12ReadableDocument sampleDoc = null;
+        if (sampleX12 != null && !sampleX12.isBlank()) {
+            sampleDoc = dryRun(actor, partnerCode, dt, dir, sampleX12, candidateReq, 500);
+        }
+        DiffSummary summary = PartnerGuideDiffPolicy.diff(base, candidate, sampleDoc);
+        String advice =
+                summary.mappingActionHints().isEmpty()
+                        ? "未发现需要调整的强制段或字段规则差异，现有 MAP 规则可保持兼容。"
+                        : String.join("\n", summary.mappingActionHints());
+        boolean aiUsed = false;
+        if (aiGateway != null && aiGateway.isCapabilityAvailable(AiCapabilityRegistry.CAP_MAPPING_DRAFT)
+                && !summary.mappingActionHints().isEmpty()) {
+            String safeHints =
+                    DataGovernanceRedactor.redact(advice, DataGovernancePolicy.defaults(RbacModels.DEFAULT_ORG_ID))
+                            .sanitizedText();
+            var reply =
+                    aiGateway.invoke(
+                            new AiGatewayService.GatewayRequest(
+                                    AiCapabilityRegistry.CAP_MAPPING_DRAFT,
+                                    "GUIDE_DIFF",
+                                    "你是 EDI X12 映射辅助工程师。根据实施指南版本/样本结构差异给出 MAP 规则修改草稿建议与测试重点，只返回建议草稿文本，不直接发布。",
+                                    "伙伴=" + partnerCode + " 单据=" + dt + " 方向=" + dir + "\n确定性差异清单:\n" + safeHints,
+                                    1024,
+                                    0,
+                                    "guide-diff:" + partnerCode + ":" + dt + ":" + Integer.toHexString(safeHints.hashCode())));
+            if (reply.isPresent() && !reply.get().content().isBlank()) {
+                advice = reply.get().content().trim();
+                aiUsed = true;
+            }
+        }
+        return new GuideDiffView(partnerCode, dt, dir, base.version(), summary, aiUsed, advice);
     }
 
     private static void requirePartnerAccess(AdminPrincipal actor, String partnerCode) {

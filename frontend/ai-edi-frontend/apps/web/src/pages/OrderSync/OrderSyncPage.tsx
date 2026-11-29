@@ -43,6 +43,7 @@ import { PageHeader } from "@/components/layout/PageHeader"
 import { useRemote, useAction } from "@/hooks/useRemote"
 import { goPartner } from "@/hooks/useRoute"
 import { partnersApi, ordersApi, as2Api } from "@/services/edi"
+import { opsApi } from "@/services/ops"
 import type {
   OrderJob,
   OrderSource,
@@ -89,12 +90,23 @@ export function OrderSyncPage({
     ),
     config = useRemote(view === "config" ? partner : "config:inactive", () =>
       view === "config" && partner ? ordersApi.config(partner) : Promise.resolve(null)
+    ),
+    risks = useRemote(view === "risks" ? `risks:${partner}` : "risks:inactive", () =>
+      view === "risks" ? opsApi.order850Risks(partner) : Promise.resolve(null)
+    ),
+    skus = useRemote(view === "risks" ? `skus:${partner}` : "skus:inactive", () =>
+      view === "risks" ? opsApi.skuMappings(partner) : Promise.resolve(null)
     )
+  const [riskNote, setRiskNote] = useState("人工核对商品、价格与地址无误")
+  const [skuInput, setSkuInput] = useState({ partnerCode: partner, externalSku: "", internalSku: "", upc: "", itemName: "" })
   const action = useAction()
   const refresh = () => {
     if (view === "sources") sources.refresh()
     else if (view === "config") config.refresh()
-    else jobs.refresh()
+    else if (view === "risks") {
+      risks.refresh()
+      skus.refresh()
+    } else jobs.refresh()
     partners.refresh()
   }
   const p = partners.data?.find((p) => p.partnerCode === partner),
@@ -399,6 +411,7 @@ export function OrderSyncPage({
             </TabsTrigger>
             <TabsTrigger value="preview">转换预览</TabsTrigger>
             <TabsTrigger value="config">映射配置</TabsTrigger>
+            <TabsTrigger value="risks">风控与 SKU</TabsTrigger>
           </TabsList>
           <Button variant="outline" onClick={refresh} disabled={action.busy}>
             刷新
@@ -583,6 +596,112 @@ export function OrderSyncPage({
           ) : (
             <ChoosePartner />
           )}
+        </TabsContent>
+        <TabsContent value="risks">
+          <div className="space-y-4">
+            <div className="rounded border p-4 space-y-3">
+              <h3 className="text-sm font-semibold">850 入单前风控拦截与预警队列</h3>
+              <Field label="人工审核说明">
+                <Input value={riskNote} onChange={(e) => setRiskNote(e.target.value)} />
+              </Field>
+              {(risks.data || []).length === 0 ? (
+                <p className="muted text-xs">暂无风控拦截或预警记录</p>
+              ) : (
+                <div className="space-y-2 text-xs">
+                  {(risks.data || []).map((r) => (
+                    <div key={r.id} className="rounded border p-3 flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <strong>{r.partnerCode} · {r.orderId}</strong>{" "}
+                        <EdiStatusBadge status={r.status} />
+                        <div className="muted mt-1">{r.aiExplanation}</div>
+                      </div>
+                      {["BLOCKED", "WARNED"].includes(r.status) && (
+                        <div className="flex gap-2">
+                          <Button
+                            size="sm"
+                            disabled={action.busy}
+                            onClick={() =>
+                              void action.run(async () => {
+                                await opsApi.approveOrder850Risk(r.jobId, riskNote)
+                                risks.refresh()
+                              }, "已放行风险订单")
+                            }
+                          >
+                            确认放行
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={action.busy}
+                            onClick={() =>
+                              void action.run(async () => {
+                                await opsApi.rejectOrder850Risk(r.jobId, riskNote)
+                                risks.refresh()
+                              }, "已驳回风险订单")
+                            }
+                          >
+                            驳回拦截
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+            <div className="rounded border p-4 space-y-3">
+              <h3 className="text-sm font-semibold">SKU / UPC 智能映射台账</h3>
+              <div className="grid gap-2 sm:grid-cols-4">
+                <Input placeholder="伙伴编码" value={skuInput.partnerCode || partner} onChange={(e) => setSkuInput({ ...skuInput, partnerCode: e.target.value })} />
+                <Input placeholder="伙伴 SKU" value={skuInput.externalSku} onChange={(e) => setSkuInput({ ...skuInput, externalSku: e.target.value })} />
+                <Input placeholder="内部 SKU" value={skuInput.internalSku} onChange={(e) => setSkuInput({ ...skuInput, internalSku: e.target.value })} />
+                <Button
+                  size="sm"
+                  disabled={action.busy}
+                  onClick={() =>
+                    void action.run(async () => {
+                      await opsApi.confirmSkuMapping({
+                        ...skuInput,
+                        partnerCode: skuInput.partnerCode || partner,
+                      })
+                      skus.refresh()
+                    }, "SKU 映射已确认入库")
+                  }
+                >
+                  确认写入映射
+                </Button>
+              </div>
+              {(skus.data || []).length > 0 && (
+                <div className="space-y-1 text-xs">
+                  {(skus.data || []).map((s) => (
+                    <div key={`${s.partnerCode}:${s.externalSku}`} className="flex flex-wrap items-center justify-between border-b py-1">
+                      <span className="font-mono">{s.partnerCode} · {s.externalSku} → {s.internalSku || "待确认"} ({s.status} · 置信度 {s.confidence})</span>
+                      {s.status === "SUGGESTED" && s.internalSku && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() =>
+                            void action.run(async () => {
+                              await opsApi.confirmSkuMapping({
+                                partnerCode: s.partnerCode,
+                                externalSku: s.externalSku,
+                                upc: s.upc,
+                                internalSku: s.internalSku,
+                                itemName: s.itemName,
+                              })
+                              skus.refresh()
+                            }, "已采纳推荐映射")
+                          }
+                        >
+                          采纳推荐
+                        </Button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
         </TabsContent>
       </Tabs>
       <Dialog
