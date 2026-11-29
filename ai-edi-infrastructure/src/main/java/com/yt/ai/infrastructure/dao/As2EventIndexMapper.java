@@ -6,12 +6,14 @@ import com.yt.ai.domain.evidence.adapter.repository.IEventIndexRepository.Entry;
 import com.yt.ai.domain.evidence.adapter.repository.IEventIndexRepository.Legacy;
 import com.yt.ai.domain.evidence.adapter.repository.IEventIndexRepository.Page;
 import com.yt.ai.domain.evidence.adapter.repository.IEventIndexRepository.Query;
+import com.yt.ai.domain.evidence.adapter.repository.IEventIndexRepository.UnifiedQuery;
 import com.yt.ai.types.paging.ArchiveCursor;
 import com.yt.ai.types.paging.ArchiveTier;
 import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HexFormat;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -136,6 +138,59 @@ public class As2EventIndexMapper {
             var rows = jdbc.query("SELECT event_json FROM edi_as2_event_index" + filter
                     + " ORDER BY event_time DESC,id DESC LIMIT ? OFFSET ?",
                     (rs, n) -> rs.getString(1), paged.toArray());
+            return new Page(List.copyOf(rows), total, page, size);
+        });
+    }
+
+    public Page unifiedPage(UnifiedQuery q) {
+        int page = Math.max(1, q.page());
+        int size = Math.min(Math.max(1, q.size()), 100);
+        if (q.allowedPartners() != null && q.allowedPartners().isEmpty()) {
+            return new Page(List.of(), 0L, page, size);
+        }
+        var args = new ArrayList<Object>();
+        StringBuilder where = new StringBuilder(" WHERE 1=1");
+        if (q.partner() != null && !q.partner().isBlank()) {
+            where.append(" AND partner_code=?");
+            args.add(q.partner().trim());
+        }
+        if (q.allowedPartners() != null && !q.allowedPartners().contains("*")) {
+            String placeholders = String.join(",", Collections.nCopies(q.allowedPartners().size(), "?"));
+            where.append(" AND partner_code IN (").append(placeholders).append(")");
+            args.addAll(q.allowedPartners());
+        }
+        if (q.direction() != null && !q.direction().isBlank()) {
+            where.append(" AND direction=?");
+            args.add(q.direction().trim().toUpperCase(Locale.ROOT));
+        }
+        if (q.status() != null && !q.status().isBlank()) {
+            where.append(" AND status=?");
+            args.add(q.status().trim());
+        }
+        if (q.docType() != null && !q.docType().isBlank()) {
+            where.append(" AND doc_types LIKE ?");
+            args.add("%," + q.docType().trim() + ",%");
+        }
+        String needle = q.search() == null ? "" : q.search().trim();
+        if (!needle.isEmpty()) {
+            String escaped = "%" + needle.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%";
+            where.append(" AND (message_id LIKE ? ESCAPE '!' OR id LIKE ? ESCAPE '!' OR EXISTS ("
+                    + "SELECT 1 FROM edi_event_order_link l WHERE l.event_id = edi_as2_event_index.id AND l.order_id LIKE ? ESCAPE '!'))");
+            args.add(escaped);
+            args.add(escaped);
+            args.add(escaped);
+        }
+        final String filter = where.toString();
+        return reads.execute(tx -> {
+            long total = jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM edi_as2_event_index" + filter, Long.class, args.toArray());
+            var paged = new ArrayList<>(args);
+            paged.add(size);
+            paged.add((long) (page - 1) * size);
+            var rows = jdbc.query(
+                    "SELECT event_json FROM edi_as2_event_index" + filter + " ORDER BY event_time DESC, id DESC LIMIT ? OFFSET ?",
+                    (rs, n) -> rs.getString(1),
+                    paged.toArray());
             return new Page(List.copyOf(rows), total, page, size);
         });
     }

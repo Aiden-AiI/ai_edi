@@ -15,7 +15,7 @@ import {
   archiveWindow,
   archiveDate,
 } from "@/hooks/useCursorPages"
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import type { ColumnDef } from "@tanstack/react-table"
 import { Button } from "@workspace/ui/components/button"
 import { Input } from "@workspace/ui/components/input"
@@ -47,15 +47,25 @@ import {
   TransactionTypeBadge,
 } from "@/components/edi/EdiStatusBadge"
 import { useRemote } from "@/hooks/useRemote"
+import { clearRememberedPartner } from "@/hooks/useRoute"
 import { partnersApi, as2Api } from "@/services/edi"
 import { monitoringApi } from "@/services/monitoring"
-import type { MessageRecord } from "@/types/monitoring"
+import type { MessageRecord, UnifiedMessageItem } from "@/types/monitoring"
 import type { As2Event } from "@/types/edi"
 export function MessagesPage({ partner = "" }: { partner?: string }) {
   const [autoRefresh, setAutoRefresh] = useState(true)
   const partners = useRemote("message-partners", () => partnersApi.list())
   const [selected, setSelected] = useState(partner),
-    [tab, setTab] = useState("as2")
+    [tab, setTab] = useState(partner ? "as2" : "unified")
+  const missingFromList =
+    !!selected &&
+    !!partners.data &&
+    partners.data.length > 0 &&
+    !partners.data.some((p) => p.partnerCode === selected)
+  const activePartner = missingFromList ? "" : selected
+  useEffect(() => {
+    if (missingFromList) clearRememberedPartner()
+  }, [missingFromList])
   const [query, setQuery] = useState(""),
     [status, setStatus] = useState(""),
     [direction, setDirection] = useState(""),
@@ -67,7 +77,7 @@ export function MessagesPage({ partner = "" }: { partner?: string }) {
   const [tier, setTier] = useState<ArchiveTier>("ACTIVE")
   const [dates, setDates] = useState(defaultArchiveDates)
   const eventNavigation = useCursorPages(
-    `${selected}:${direction}:${docType}:${status}:${tier}:${query}:${size}:${dates.from}:${dates.to}`
+    `${activePartner}:${direction}:${docType}:${status}:${tier}:${query}:${size}:${dates.from}:${dates.to}`
   )
   const eventParams = new URLSearchParams({
     size: String(size),
@@ -79,22 +89,39 @@ export function MessagesPage({ partner = "" }: { partner?: string }) {
   if (docType) eventParams.set("docType", docType)
   if (status) eventParams.set("status", status)
   if (query.trim()) eventParams.set("query", query.trim())
-  const eventKey = "events:" + selected + ":" + eventParams
+  const eventKey = "events:" + activePartner + ":" + eventParams
   const events = useRemote(
     eventKey,
     async () => ({
-      ...(selected
-        ? await as2Api.eventsCursor(selected, eventParams)
+      ...(activePartner
+        ? await as2Api.eventsCursor(activePartner, eventParams)
         : { items: [], nextCursor: null, hasMore: false, since: 0, until: 0 }),
       requestKey: eventKey,
     }),
-    { pollIntervalMs: autoRefresh && tab === "as2" && selected ? 5000 : 0 }
+    { pollIntervalMs: autoRefresh && tab === "as2" && activePartner ? 5000 : 0 }
   )
   const shownDates = { from: dates.from || archiveDate(events.data?.since), to: dates.to || archiveDate(events.data?.until) }
   const messages = useRemote(
-    "messages:" + selected,
-    () => monitoringApi.messages(selected),
+    "messages:" + activePartner,
+    () => monitoringApi.messages(activePartner),
     { pollIntervalMs: autoRefresh && tab === "database" ? 5000 : 0 }
+  )
+  const unifiedParams = new URLSearchParams({
+    page: String(page),
+    size: String(size),
+  })
+  if (activePartner) unifiedParams.set("partner", activePartner)
+  if (direction) unifiedParams.set("direction", direction)
+  if (docType) unifiedParams.set("docType", docType)
+  if (status) unifiedParams.set("status", status)
+  if (query.trim()) unifiedParams.set("query", query.trim())
+  const unified = useRemote(
+    tab === "unified" ? "unified:" + unifiedParams : "unified:skip",
+    () =>
+      tab === "unified"
+        ? monitoringApi.unifiedMessages(unifiedParams)
+        : Promise.resolve({ items: [], total: 0, page: 1, size }),
+    { pollIntervalMs: autoRefresh && tab === "unified" ? 5000 : 0 }
   )
   const filter = (values: string[]) =>
     values.join(" ").toLowerCase().includes(query.trim().toLowerCase())
@@ -136,7 +163,7 @@ export function MessagesPage({ partner = "" }: { partner?: string }) {
       : []
   )
   const statuses =
-    tab === "as2"
+    tab === "as2" || tab === "unified"
       ? [
           "RECEIVED",
           "DUPLICATE_RECEIVED",
@@ -149,6 +176,79 @@ export function MessagesPage({ partner = "" }: { partner?: string }) {
           "SEND_FAILED",
         ]
       : [...new Set((messages.data || []).map((x) => x.status))]
+  const unifiedColumns: ColumnDef<UnifiedMessageItem>[] = [
+    { accessorKey: "partnerCode", header: "伙伴" },
+    {
+      accessorKey: "messageId",
+      header: "AS2 Message-ID",
+      cell: ({ row }) => (
+        <button
+          className="text-left break-all text-primary"
+          onClick={() =>
+            setEvent({
+              id: row.original.id,
+              partnerCode: row.original.partnerCode,
+              direction: row.original.direction,
+              messageId: row.original.messageId,
+              status: row.original.status,
+              detail: row.original.detail,
+              bytes: row.original.bytes,
+              timestamp: row.original.timestamp,
+            })
+          }
+        >
+          {row.original.messageId || "—"}
+        </button>
+      ),
+    },
+    {
+      id: "docType",
+      header: "报文类型",
+      enableSorting: false,
+      cell: ({ row }) => (
+        <div className="flex flex-wrap gap-1">
+          {row.original.docTypes.length ? (
+            row.original.docTypes.map((code) => (
+              <TransactionTypeBadge key={code} code={code} />
+            ))
+          ) : (
+            <span className="muted">未识别</span>
+          )}
+        </div>
+      ),
+    },
+    {
+      accessorKey: "direction",
+      header: "方向",
+      cell: ({ getValue }) => (getValue() === "IN" ? "接收" : "发送"),
+    },
+    {
+      id: "orderNumbers",
+      header: "订单号",
+      cell: ({ row }) => row.original.orderNumbers.join("、") || "—",
+    },
+    {
+      accessorKey: "status",
+      header: "通信结果",
+      cell: ({ row }) => <EdiStatusBadge status={row.original.status} />,
+    },
+    {
+      id: "ackStatus",
+      header: "997回执",
+      cell: ({ row }) =>
+        row.original.direction === "OUT"
+          ? row.original.ackStatus
+            ? <EdiStatusBadge status={row.original.ackStatus} />
+            : "—"
+          : "—",
+    },
+    { accessorKey: "bytes", header: "字节数" },
+    {
+      accessorKey: "timestamp",
+      header: "时间",
+      cell: ({ row }) => formatTime(row.original.timestamp),
+    },
+  ]
   const eventColumns: ColumnDef<
     As2Event & { docTypes: string[]; orderNumbers: string[] }
   >[] = [
@@ -326,6 +426,7 @@ export function MessagesPage({ partner = "" }: { partner?: string }) {
             <Button
               variant="outline"
               onClick={() => {
+                unified.refresh()
                 events.refresh()
                 acks.refresh()
                 messages.refresh()
@@ -347,7 +448,12 @@ export function MessagesPage({ partner = "" }: { partner?: string }) {
       </details>
       <Feedback
         error={
-          partners.error || (tab === "as2" ? events.error : messages.error)
+          partners.error ||
+          (tab === "unified"
+            ? unified.error
+            : tab === "as2"
+              ? events.error
+              : messages.error)
         }
       />
       <Tabs
@@ -359,13 +465,14 @@ export function MessagesPage({ partner = "" }: { partner?: string }) {
         }}
       >
         <TabsList>
+          <TabsTrigger value="unified">统一报文中心</TabsTrigger>
           <TabsTrigger value="as2">AS2 通信事件</TabsTrigger>
           <TabsTrigger value="database">报文处理记录</TabsTrigger>
         </TabsList>
         <div className="toolbar filter-bar mt-5">
           <Choice
             label="交易伙伴"
-            value={selected}
+            value={activePartner}
             options={[
               ["", "全部 / 请选择伙伴"],
               ...(partners.data ?? []).map(
@@ -382,7 +489,7 @@ export function MessagesPage({ partner = "" }: { partner?: string }) {
               resetPage()
             }}
           />
-          {tab === "as2" && (
+          {(tab === "as2" || tab === "unified") && (
             <Choice
               label="报文类型"
               value={docType}
@@ -403,8 +510,8 @@ export function MessagesPage({ partner = "" }: { partner?: string }) {
               type="search"
               value={query}
               placeholder={
-                tab === "as2"
-                  ? "可选：订单号 / Message-ID 前缀"
+                tab === "as2" || tab === "unified"
+                  ? "可选：订单号 / Message-ID"
                   : "可选：订单号 / Message-ID / 错误信息"
               }
               onChange={(e) => {
@@ -433,8 +540,8 @@ export function MessagesPage({ partner = "" }: { partner?: string }) {
             value={direction}
             options={[
               ["", "全部方向"],
-              [tab === "as2" ? "IN" : "INBOUND", "接收"],
-              [tab === "as2" ? "OUT" : "OUTBOUND", "发送"],
+              [tab === "database" ? "INBOUND" : "IN", "接收"],
+              [tab === "database" ? "OUTBOUND" : "OUT", "发送"],
             ]}
             onChange={(v) => {
               setDirection(v)
@@ -454,6 +561,25 @@ export function MessagesPage({ partner = "" }: { partner?: string }) {
             重置筛选
           </Button>
         </div>
+        <TabsContent value="unified">
+          <p className="muted my-4">
+            跨伙伴统一视图：支持按伙伴、报文类型、方向、状态、订单号或 Message-ID 检索全量 AS2 索引事件并展示 997 回执状态。
+          </p>
+          <DataTable
+            rows={unified.data?.items ?? []}
+            columns={unifiedColumns}
+            loading={unified.loading}
+            total={unified.data?.total ?? 0}
+            page={page}
+            size={size}
+            onPage={setPage}
+            onSize={(v) => {
+              setSize(v)
+              resetPage()
+            }}
+            label="统一报文中心（跨伙伴后端分页）"
+          />
+        </TabsContent>
         <TabsContent value="as2">
           <p className="muted my-4">
             按伙伴和日期查询通信事件，每次最多31天；类型按报文ST01识别。
@@ -479,7 +605,7 @@ export function MessagesPage({ partner = "" }: { partner?: string }) {
               />
             </Field>
           </div>
-          {selected ? (
+          {activePartner ? (
             <DataTable
               rows={eventRows}
               columns={eventColumns}

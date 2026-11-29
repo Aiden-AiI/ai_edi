@@ -15,14 +15,22 @@ public final class ManagementErrorResponses {
 
     public static ResponseEntity<Response<Void>> as2(Exception error) {
         int status=error instanceof SecurityException?403:error instanceof NoSuchElementException?404:error instanceof IllegalStateException?409:400;
-        String message=error instanceof IllegalArgumentException||error instanceof IllegalStateException||error instanceof SecurityException
+        String code = (error instanceof NoSuchElementException && error.getMessage() != null && error.getMessage().contains("伙伴"))
+                ? ResponseCode.PARTNER_NOT_FOUND.getCode()
+                : String.valueOf(status);
+        String message=error instanceof IllegalArgumentException||error instanceof IllegalStateException||error instanceof SecurityException||error instanceof NoSuchElementException
                 ?error.getMessage():"AS2处理失败，请检查证书、密码、存储和请求格式";
-        return ResponseEntity.status(status).body(new Response<>(String.valueOf(status),message,null));
+        return ResponseEntity.status(status).body(new Response<>(code,message,null));
     }
 
     public static Response<Void> legacy(Exception error) {
         if(error instanceof AppException business) return new Response<>(business.getCode(),infoOf(business),null);
         if(error instanceof MissingServletRequestParameterException) return new Response<>(ResponseCode.ILLEGAL_PARAMETER.getCode(),error.getMessage(),null);
+        if(error instanceof NoSuchElementException) {
+            String msg = error.getMessage() == null || error.getMessage().isBlank() ? "资源不存在" : error.getMessage();
+            String code = msg.contains("伙伴") ? ResponseCode.PARTNER_NOT_FOUND.getCode() : "404";
+            return new Response<>(code, msg, null);
+        }
         String message=error instanceof IllegalArgumentException||error instanceof IllegalStateException||error instanceof SecurityException
                 ?error.getMessage():ResponseCode.UN_ERROR.getInfo();
         return new Response<>(ResponseCode.UN_ERROR.getCode(),message==null?ResponseCode.UN_ERROR.getInfo():message,null);

@@ -18,7 +18,19 @@ public interface IEventIndexRepository {
     boolean bootstrapped(String archiveKey);
     void bootstrapState(String archiveKey, boolean complete);
     boolean save(Entry entry, List<String> orderNumbers, String expectedJson, boolean historical);
+    record UnifiedQuery(
+            String partner,
+            java.util.Set<String> allowedPartners,
+            String direction,
+            String docType,
+            String status,
+            String search,
+            int page,
+            int size) {}
     Page page(Query query);
+    default Page unifiedPage(UnifiedQuery query) {
+        return new Page(List.of(), 0L, query.page(), query.size());
+    }
     List<String> outboundByPayload(String partner, String payloadHash);
     List<Legacy> legacy(int limit);
     String current(String id);

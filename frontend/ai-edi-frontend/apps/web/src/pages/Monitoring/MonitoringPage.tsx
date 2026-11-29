@@ -58,6 +58,11 @@ export function MonitoringPage({ dashboard = false }: { dashboard?: boolean }) {
     dashboard ? "monitoring-reconcile:skip" : "monitoring-reconcile",
     () => (dashboard ? Promise.resolve(null) : reconcileApi.summary().catch(() => null))
   )
+  const [slaRange, setSlaRange] = useState<"24h" | "7d" | "30d">("24h")
+  const slaTrends = useRemote(
+    dashboard ? "monitoring-sla:skip" : `monitoring-sla:${slaRange}`,
+    () => (dashboard ? Promise.resolve(null) : monitoringApi.slaTrends(slaRange).catch(() => null))
+  )
   const [updated, setUpdated] = useState("")
   const [refreshTick, setRefreshTick] = useState(0)
   const m: RuntimeMetrics = metrics.error ? {} : (metrics.data ?? {})
@@ -69,6 +74,7 @@ export function MonitoringPage({ dashboard = false }: { dashboard?: boolean }) {
     metrics.refresh()
     jobs.refresh()
     reconcileSummary.refresh()
+    slaTrends.refresh()
     setRefreshTick((t) => t + 1)
     setUpdated(new Date().toLocaleTimeString())
   }
@@ -187,6 +193,94 @@ export function MonitoringPage({ dashboard = false }: { dashboard?: boolean }) {
           <a href="#/exceptions?tab=reconcile" className="text-link text-xs">
             前往对账核销 →
           </a>
+        </section>
+      )}
+      {!dashboard &&
+        slaTrends.data &&
+        typeof slaTrends.data.successRatePct === "number" &&
+        Array.isArray(slaTrends.data.buckets) && (
+        <section className="surface space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2>运营 SLA 历史趋势</h2>
+              <p className="muted text-xs">
+                基于聚合表按{slaTrends.data.granularity === "day" ? "天" : "小时"}统计 · 成功率{" "}
+                {slaTrends.data.successRatePct.toFixed(2)}%
+              </p>
+            </div>
+            <div className="flex gap-1">
+              {(["24h", "7d", "30d"] as const).map((r) => (
+                <Button
+                  key={r}
+                  size="sm"
+                  variant={slaRange === r ? "default" : "outline"}
+                  onClick={() => setSlaRange(r)}
+                >
+                  {r}
+                </Button>
+              ))}
+            </div>
+          </div>
+          <div className="metrics">
+            <div className="metric">
+              <span>周期报文总量</span>
+              <strong>{number(slaTrends.data.totalCount)}</strong>
+              <span>{slaTrends.data.range} 窗口</span>
+            </div>
+            <div className="metric">
+              <span>SLA 成功率</span>
+              <strong>{slaTrends.data.successRatePct.toFixed(2)}%</strong>
+              <span>成功 {number(slaTrends.data.successCount)}</span>
+            </div>
+            <div className="metric">
+              <span>通信失败</span>
+              <strong>{number(slaTrends.data.failedCount)}</strong>
+              <span>含拒收与 MDN 负回执</span>
+            </div>
+            <div className="metric">
+              <span>待核对（UNCONFIRMED）</span>
+              <strong>{number(slaTrends.data.unconfirmedCount)}</strong>
+              <span>需人工核对</span>
+            </div>
+          </div>
+          {slaTrends.data.buckets.length > 0 ? (
+            <div className="flex h-24 items-end gap-1 overflow-x-auto pt-2">
+              {(() => {
+                const max = Math.max(
+                  1,
+                  ...slaTrends.data.buckets.map((b) => b.totalCount)
+                )
+                return slaTrends.data.buckets.map((b) => {
+                  const pct = Math.max(8, Math.round((b.totalCount / max) * 100))
+                  const label = new Date(b.bucketStartMs).toLocaleString("zh-CN", {
+                    month: "2-digit",
+                    day: "2-digit",
+                    ...(slaTrends.data?.granularity === "hour"
+                      ? { hour: "2-digit" }
+                      : {}),
+                  })
+                  return (
+                    <div
+                      key={b.bucketStartMs}
+                      className="flex min-w-6 flex-1 flex-col items-center gap-1"
+                      title={`${label} · 总计 ${b.totalCount} · 成功 ${b.successCount} · 失败 ${b.failedCount} · 待核对 ${b.unconfirmedCount}`}
+                    >
+                      <div
+                        className={`w-full rounded-sm ${
+                          b.failedCount > 0 || b.unconfirmedCount > 0
+                            ? "bg-amber-500/80"
+                            : "bg-primary/80"
+                        }`}
+                        style={{ height: `${pct}%` }}
+                      />
+                    </div>
+                  )
+                })
+              })()}
+            </div>
+          ) : (
+            <p className="muted text-xs">当前时间窗口暂无聚合报文记录</p>
+          )}
         </section>
       )}
       {dashboard && (

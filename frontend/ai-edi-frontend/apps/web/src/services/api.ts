@@ -137,12 +137,20 @@ export async function api<T>(
       } catch {
         throw new ApiError("服务响应JSON格式异常。", response.status)
       }
-      if (!response.ok || body.code !== "0000")
+      if (!response.ok || body.code !== "0000") {
+        if (body.code === "1001") {
+          try {
+            localStorage.removeItem("edi.selected-partner")
+          } catch {
+            /* ignore */
+          }
+        }
         throw new ApiError(
           body.info || `请求失败（${response.status}）`,
           response.status,
           body.code
         )
+      }
       return body.data
     }
   ) as Promise<T>

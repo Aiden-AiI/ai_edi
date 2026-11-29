@@ -17,9 +17,30 @@ export function rememberedPartner() {
 }
 export function rememberPartner(partner: string) {
   try {
-    localStorage.setItem(memoryKey, partner)
+    if (partner) localStorage.setItem(memoryKey, partner)
+    else localStorage.removeItem(memoryKey)
   } catch {
     /* URL navigation remains available. */
+  }
+}
+export function clearRememberedPartner() {
+  try {
+    localStorage.removeItem(memoryKey)
+  } catch {
+    /* ignore */
+  }
+  try {
+    const [rawPath, query = ""] = location.hash.replace(/^#\//, "").split("?")
+    if (query) {
+      const params = new URLSearchParams(query)
+      if (params.has("partner")) {
+        params.delete("partner")
+        const qs = params.toString()
+        window.location.replace("#/" + rawPath + (qs ? "?" + qs : ""))
+      }
+    }
+  } catch {
+    /* ignore */
   }
 }
 const subscribe = (fn: () => void) => {

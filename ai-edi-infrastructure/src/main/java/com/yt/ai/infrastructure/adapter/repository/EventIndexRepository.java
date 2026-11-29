@@ -24,6 +24,10 @@ public class EventIndexRepository implements IEventIndexRepository {
         return mapper.page(query);
     }
     @Override
+    public Page unifiedPage(UnifiedQuery query) {
+        return mapper.unifiedPage(query);
+    }
+    @Override
     public List<Legacy> legacy(int limit) {
         return mapper.legacy(limit);
     }

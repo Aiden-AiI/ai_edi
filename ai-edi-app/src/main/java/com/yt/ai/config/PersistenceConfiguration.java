@@ -16,6 +16,7 @@ import com.yt.ai.infrastructure.dao.Inventory846GateMapper;
 import com.yt.ai.infrastructure.dao.Inventory846ImapMapper;
 import com.yt.ai.infrastructure.dao.Inventory846Mapper;
 import com.yt.ai.infrastructure.dao.Invoice810Mapper;
+import com.yt.ai.infrastructure.dao.MetricsRollupMapper;
 import com.yt.ai.infrastructure.dao.Order850Mapper;
 import com.yt.ai.infrastructure.dao.Order855Mapper;
 import com.yt.ai.infrastructure.dao.Order856Mapper;
@@ -135,7 +136,11 @@ public class PersistenceConfiguration {
         return new P1PlatformMapper(source, settings.isSchemaInitEnabled());
     }
     @Bean
-    @DependsOn({"order850Mapper","order855Mapper","order856Mapper","invoice810Mapper","inventory846Mapper","inventory846ImapMapper","documentReconcileMapper","p1PlatformMapper","webhookMapper","workflowMapper","workflowMappingMapper","workflowPortLogMapper","governanceMapper","aiUsageMapper","alertMapper","exceptionHubMapper","inventory846GateMapper","dataGovernanceMapper","partnerGuideMapper","as2AsyncMdnMapper"})
+    public MetricsRollupMapper metricsRollupMapper(DataSource source, OrderWorkerSettings settings) {
+        return new MetricsRollupMapper(source, settings.isSchemaInitEnabled());
+    }
+    @Bean
+    @DependsOn({"order850Mapper","order855Mapper","order856Mapper","invoice810Mapper","inventory846Mapper","inventory846ImapMapper","documentReconcileMapper","p1PlatformMapper","metricsRollupMapper","webhookMapper","workflowMapper","workflowMappingMapper","workflowPortLogMapper","governanceMapper","aiUsageMapper","alertMapper","exceptionHubMapper","inventory846GateMapper","dataGovernanceMapper","partnerGuideMapper","as2AsyncMdnMapper"})
     public SchemaGuard schemaGuard(DataSource source, OrderWorkerSettings settings) {
         return new SchemaGuard(source, settings.isSchemaGuardEnabled());
     }

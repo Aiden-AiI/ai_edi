@@ -51,3 +51,39 @@ export interface MessageDetail {
   logs: ProcessLog[]
 }
 export type RuntimeMetrics = Partial<Record<string, number>>
+export interface UnifiedMessageItem {
+  id: string
+  partnerCode: string
+  direction: string
+  messageId: string
+  status: string
+  timestamp: string
+  detail: string
+  bytes: number
+  docTypes: string[]
+  orderNumbers: string[]
+  ackStatus: string | null
+}
+export interface UnifiedMessagePage {
+  items: UnifiedMessageItem[]
+  total: number
+  page: number
+  size: number
+}
+export interface SlaTrendBucket {
+  bucketStartMs: number
+  totalCount: number
+  successCount: number
+  failedCount: number
+  unconfirmedCount: number
+}
+export interface SlaTrendView {
+  range: string
+  granularity: string
+  totalCount: number
+  successCount: number
+  failedCount: number
+  unconfirmedCount: number
+  successRatePct: number
+  buckets: SlaTrendBucket[]
+}
