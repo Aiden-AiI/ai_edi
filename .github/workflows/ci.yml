@@ -1,17 +1,60 @@
 name: ci
 
-# 注：主仓库在 Gitee；此工作流用于 GitHub 镜像或迁回 GitHub 时自动生效。
-#           Gitee 侧可把 `bash scripts/ci.sh` 直接配到 Gitee Go 流水线。
+# 注：主仓库支持 GitHub 与 Gitee 镜像；Gitee Go 流水线直接复用 `bash scripts/ci.sh`
+# 与 `scripts/code-review/` 下的同一套脚本，避免两套门禁漂移。
 on:
   push:
     branches: ["**"]
   pull_request:
+  merge_group:
   schedule:
-    # 每晚跑一次真实 AS2 协议测试（较慢，日常门禁不跑）
+    # 每晚跑一次真实 AS2 协议与负载基准测试（较慢，日常快速门禁不跑）
     - cron: "0 18 * * *"
 
 jobs:
+  risk_and_review_tools:
+    runs-on: ubuntu-latest
+    outputs:
+      risk_level: ${{ steps.classify.outputs.risk_level }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify Code Review tools, acceptance tests & evaluation dataset
+        run: |
+          python3 scripts/code-review/test-code-review-tools.py
+          python3 scripts/code-review/test-pipeline-acceptance.py
+          python3 scripts/code-review/eval-reviewer.py --check-dataset
+
+      - name: Classify change risk (R1-R4) & independent remote gate
+        id: classify
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            BASE_SHA="${{ github.event.pull_request.base.sha }}"
+            HEAD_SHA="${{ github.event.pull_request.head.sha }}"
+          elif [ "${{ github.event_name }}" = "merge_group" ]; then
+            BASE_SHA="${{ github.event.merge_group.base_sha }}"
+            HEAD_SHA="${{ github.event.merge_group.head_sha }}"
+          else
+            BASE_SHA="$(git rev-parse HEAD~1 2>/dev/null || git rev-parse HEAD)"
+            HEAD_SHA="HEAD"
+          fi
+          python3 scripts/code-review/classify-risk.py --base "$BASE_SHA" --head "$HEAD_SHA" --format json > risk.json
+          python3 scripts/code-review/classify-risk.py --base "$BASE_SHA" --head "$HEAD_SHA" --format markdown >> "$GITHUB_STEP_SUMMARY"
+          RISK="$(python3 -c 'import json; print(json.load(open("risk.json"))["risk_level"])')"
+          echo "risk_level=$RISK" >> "$GITHUB_OUTPUT"
+          set +e
+          python3 scripts/code-review/quality-gate.py ci-check --base "$BASE_SHA" --head "$HEAD_SHA" --format json > ci-gate.json
+          CI_GATE_RC=$?
+          set -e
+          cat ci-gate.json
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "> **Remote CI Gate Notice**: Automated CI checks never trust local PASS files and never replace required human Code Owner approvals." >> "$GITHUB_STEP_SUMMARY"
+          exit "$CI_GATE_RC"
+
   gate:
+    needs: risk_and_review_tools
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -38,11 +81,28 @@ jobs:
       - name: Schema baseline
         run: python3 scripts/check-schema-baseline.py
 
-      - name: Backend tests
+      - name: Backend tests (functional or protocol for R3/R4 PRs)
         run: |
+          RISK="${{ needs.risk_and_review_tools.outputs.risk_level }}"
+          WIRE="false"
+          if [ "${{ github.event_name }}" = "pull_request" ] || [ "${{ github.event_name }}" = "merge_group" ]; then
+            if [ "$RISK" = "R3" ] || [ "$RISK" = "R4" ]; then
+              WIRE="true"
+            fi
+          fi
+          echo "Running backend suite with risk=$RISK, as2.wire-tests=$WIRE"
           mvn -B -DskipFrontend=true -DskipTests=false \
             -Dmaven.test.failure.ignore=false \
-            -Das2.wire-tests=false -Dedi.load-tests=false test
+            -Das2.wire-tests="$WIRE" -Dedi.load-tests=false test
+
+      - name: AI-off & Architecture regression gate
+        run: |
+          mvn -B -pl ai-edi-infrastructure,ai-edi-app -am \
+            -DskipFrontend=true -DskipTests=false -Dmaven.test.skip=false \
+            -Dmaven.test.failure.ignore=false \
+            -Dsurefire.failIfNoSpecifiedTests=false \
+            -Dtest="AiOffRegressionTest,PersistenceLayerArchitectureTest" \
+            -Dedi.ai.enabled=false -Dedi.ai.base-url=http://127.0.0.1:1 test
 
       - name: Frontend gates
         run: |
@@ -51,7 +111,7 @@ jobs:
           npm --prefix frontend/ai-edi-frontend run test
 
   protocol:
-    # 夜间任务：真实 AS2 收发/签名/MDN
+    # 夜间任务：真实 AS2 收发/签名/MDN + 负载基准
     if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
     steps:

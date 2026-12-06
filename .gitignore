@@ -1,14 +1,34 @@
+# ==============================================================================
+# 1. 构建产物与依赖缓存
+# ==============================================================================
 target/
 !.mvn/wrapper/maven-wrapper.jar
 !**/src/main/**/target/
 !**/src/test/**/target/
+build/
+!**/src/main/**/build/
+!**/src/test/**/build/
 .kotlin
+/.mvn/
+__pycache__/
+*.py[cod]
 
+# React monorepo: 提交源码与 lockfile，忽略依赖与构建缓存
+node_modules/
+.turbo/
+**/dist/
+*.tsbuildinfo
+
+# 防止在 frontend/ai-edi-frontend 目录外误复制到仓库根目录
+/apps/
+/package.json
+/package-lock.json
+
+# ==============================================================================
+# 2. IDE 与操作系统文件
+# ==============================================================================
 ### IntelliJ IDEA ###
-.idea/modules.xml
-.idea/jarRepositories.xml
-.idea/compiler.xml
-.idea/libraries/
+/.idea/
 *.iws
 *.iml
 *.ipr
@@ -28,73 +48,58 @@ target/
 /dist/
 /nbdist/
 /.nb-gradle/
-build/
-!**/src/main/**/build/
-!**/src/test/**/build/
 
 ### VS Code ###
 .vscode/
 
-### Mac OS ###
+### macOS ###
 .DS_Store
-/data/
-/ai-edi-app/data/
-/.idea/
-/.mvn/
-/ai-edi-app/data/
-/docs/prototype/.DS_Store
 
-# React monorepo: commit sources and lockfile, exclude local/build caches
-node_modules/
-.turbo/
-**/dist/
-*.tsbuildinfo
-
-# AI 编码工具的本地配置、技能和工作记录。
-AGENTS.md
-.agent/
-.agents/
-.cursor/
-/docs/superpower/
-/docs/superpowers/
-
-# Accidental copies if files are added from frontend/ai-edi-frontend as cwd
-/apps/
-/package.json
-/package-lock.json
-
-# Local model credentials; commit only the template
+# ==============================================================================
+# 3. 本地凭据、运行时数据与私钥目录（严禁提交）
+# ==============================================================================
 .env*
 !.env.example
-
-# Local code-review reports, remediation state and execution evidence.
-/docs/code-review/
-
-# Local multi-instance assessment; retain other shared architecture documents.
-/docs/architecture/ai-edi-multi-instance-design.md
-
-# Local SQL review reports and execution evidence.
-/docs/sql-review/
-
-# Runtime settings saved by the EDI management page (deployment-specific).
+/data/
+/ai-edi-app/data/
 /config/edi-runtime.properties*
 /ai-edi-app/config/edi-runtime.properties*
 
-# Local UI verification screenshots.
-/docs/performance/*.png
-/docs/performance/*.jpg
-/docs/performance/*.jpeg
-/docs/performance/*.webp
-/docs/dev-ops/**/*.png
-/docs/dev-ops/**/*.jpg
-/docs/dev-ops/**/*.jpeg
-/docs/dev-ops/**/*.webp
-
-# 本地工作记录与视觉验证产物，不提交。
+# ==============================================================================
+# 4. AI 编码工具配置（共享 Skills/Agents/Hooks 提交，私有本地状态忽略）
+# ==============================================================================
+# 根目录 AGENTS.md 由 scripts/git-pre-commit.sh 显式拦截，保持忽略
+AGENTS.md
+.agent/
+.cursor/
 .zwork/
-/docs/frontend-visual/
+/docs/superpower/
+/docs/superpowers/
 
-# 审计报告、评审记录和生成的验证产物留在内部仓库。
+# Antigravity / Codex 共享目录：仅跟踪 skills 与 hooks.json
+.agents/*
+!.agents/skills/
+!.agents/hooks.json
+
+# Claude Code 共享目录：仅跟踪 skills、agents 与团队 settings.json，忽略 settings.local.json 等私有文件
+.claude/*
+!.claude/skills/
+!.claude/agents/
+!.claude/settings.json
+
+# ==============================================================================
+# 5. Code Review 规范与评测集提交，本地运行态报告/快照/计数器忽略
+# ==============================================================================
+/docs/code-review/local-reports/
+/docs/code-review/evidence/
+/docs/code-review/*.local.json
+
+# ==============================================================================
+# 6. 本地历史审计、视觉截图与临时验证产物（不提交）
+# ==============================================================================
+/docs/architecture/ai-edi-multi-instance-design.md
+/docs/sql-review/
+/docs/frontend-visual/
 /docs/architecture/evidence/
 /docs/architecture-audit/
 /docs/architecture/previews/
@@ -103,3 +108,11 @@ AGENTS.md
 /docs/performance/*.json
 /docs/performance/*-report.md
 /docs/performance/*-verification.md
+/docs/performance/*.png
+/docs/performance/*.jpg
+/docs/performance/*.jpeg
+/docs/performance/*.webp
+/docs/dev-ops/**/*.png
+/docs/dev-ops/**/*.jpg
+/docs/dev-ops/**/*.jpeg
+/docs/dev-ops/**/*.webp

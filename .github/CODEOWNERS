@@ -1,0 +1,105 @@
+# ai_edi CODEOWNERS（按 R1–R4 风险分级与真实仓库路径映射）
+#
+# 说明：
+# 1. GitHub CODEOWNERS 遵循「最后一条匹配规则生效（last match wins）」原则，
+#    因此按「默认兜底 → R1 低风险 → R2 标准风险 → R3 深度风险 → R4 关键高危」由宽到严排列。
+# 2. 请将下方占位符替换为实际 GitHub 账号或团队名（例如 @your-username 或 @org/team-name）：
+#    - @REPLACE_WITH_CORE_OWNER     ：核心负责人（R3/R4 强制人工批准 + 默认兜底）
+#    - @REPLACE_WITH_SECURITY_OWNER ：安全/鉴权/基础设施负责人（R4 安全与凭据路径双签）
+#    - @REPLACE_WITH_BACKEND_OWNER  ：后端/领域负责人（R2/R3 业务编排与领域模型）
+#    - @REPLACE_WITH_FRONTEND_OWNER ：前端负责人（控制台 UI）
+# 3. 仓库分支保护建议（详见 docs/code-review/MERGE-AND-RELEASE-GATES.md）：
+#    - Require review from Code Owners
+#    - Dismiss stale pull request approvals when new commits are pushed
+#    - 禁止机器人 / AI Reviewer 账号的 APPROVE 计入必需人工审批
+#    - 要求所有 Review Threads 解决且必跑 CI Check 绿灯
+
+# ==============================================================================
+# 0. 默认兜底
+# ==============================================================================
+*                                                                                  @REPLACE_WITH_CORE_OWNER
+
+# ==============================================================================
+# 1. R1 — Quick（普通文档与前端控制台）
+#    注：docs/dev-ops/、docs/code-review/ 在下方高风险区被单独覆盖
+# ==============================================================================
+/docs/                                                                             @REPLACE_WITH_CORE_OWNER
+/frontend/ai-edi-frontend/                                                         @REPLACE_WITH_FRONTEND_OWNER
+
+# ==============================================================================
+# 2. R2 — Standard（常规 API / 用例 / 领域 / 基础设施 / 提示词 / 依赖）
+# ==============================================================================
+/ai-edi-api/                                                                       @REPLACE_WITH_BACKEND_OWNER
+/ai-edi-case/                                                                      @REPLACE_WITH_BACKEND_OWNER
+/ai-edi-domain/                                                                    @REPLACE_WITH_BACKEND_OWNER
+/ai-edi-infrastructure/                                                            @REPLACE_WITH_BACKEND_OWNER
+/ai-edi-types/                                                                     @REPLACE_WITH_BACKEND_OWNER
+/ai-edi-app/src/main/resources/prompts/                                            @REPLACE_WITH_BACKEND_OWNER
+/ai-edi-app/src/main/resources/agent-skills/                                       @REPLACE_WITH_BACKEND_OWNER
+/ai-edi-app/src/main/resources/generic-workflow/                                   @REPLACE_WITH_BACKEND_OWNER
+/pom.xml                                                                           @REPLACE_WITH_BACKEND_OWNER
+
+# ==============================================================================
+# 3. R3 — Deep（核心单据链路、MAP、状态机、可观测与运维、AI/MCP、通用工作流 V1）
+# ==============================================================================
+/ai-edi-app/src/main/java/com/yt/ai/order855/                                      @REPLACE_WITH_CORE_OWNER @REPLACE_WITH_BACKEND_OWNER
+/ai-edi-app/src/main/java/com/yt/ai/order856/                                      @REPLACE_WITH_CORE_OWNER @REPLACE_WITH_BACKEND_OWNER
+/ai-edi-app/src/main/java/com/yt/ai/inventory846/                                  @REPLACE_WITH_CORE_OWNER @REPLACE_WITH_BACKEND_OWNER
+/ai-edi-app/src/main/java/com/yt/ai/invoice810/                                    @REPLACE_WITH_CORE_OWNER @REPLACE_WITH_BACKEND_OWNER
+/ai-edi-app/src/main/java/com/yt/ai/workflow/                                      @REPLACE_WITH_CORE_OWNER @REPLACE_WITH_BACKEND_OWNER
+/ai-edi-app/src/main/java/com/yt/ai/genericworkflow/                               @REPLACE_WITH_CORE_OWNER @REPLACE_WITH_BACKEND_OWNER
+/ai-edi-app/src/main/java/com/yt/ai/outbound/                                      @REPLACE_WITH_CORE_OWNER @REPLACE_WITH_BACKEND_OWNER
+/ai-edi-app/src/main/java/com/yt/ai/ops/                                           @REPLACE_WITH_CORE_OWNER @REPLACE_WITH_BACKEND_OWNER
+/ai-edi-app/src/main/java/com/yt/ai/config/                                        @REPLACE_WITH_CORE_OWNER @REPLACE_WITH_BACKEND_OWNER
+/ai-edi-domain/src/main/java/com/yt/ai/domain/order/                               @REPLACE_WITH_CORE_OWNER @REPLACE_WITH_BACKEND_OWNER
+/ai-edi-domain/src/main/java/com/yt/ai/domain/order855/                            @REPLACE_WITH_CORE_OWNER @REPLACE_WITH_BACKEND_OWNER
+/ai-edi-domain/src/main/java/com/yt/ai/domain/order856/                            @REPLACE_WITH_CORE_OWNER @REPLACE_WITH_BACKEND_OWNER
+/ai-edi-domain/src/main/java/com/yt/ai/domain/inventory846/                        @REPLACE_WITH_CORE_OWNER @REPLACE_WITH_BACKEND_OWNER
+/ai-edi-domain/src/main/java/com/yt/ai/domain/invoice810/                          @REPLACE_WITH_CORE_OWNER @REPLACE_WITH_BACKEND_OWNER
+/ai-edi-domain/src/main/java/com/yt/ai/domain/mapping/                             @REPLACE_WITH_CORE_OWNER @REPLACE_WITH_BACKEND_OWNER
+/ai-edi-domain/src/main/java/com/yt/ai/domain/reconcile/                           @REPLACE_WITH_CORE_OWNER @REPLACE_WITH_BACKEND_OWNER
+/ai-edi-domain/src/main/java/com/yt/ai/domain/ai/                                  @REPLACE_WITH_CORE_OWNER @REPLACE_WITH_BACKEND_OWNER
+/ai-edi-domain/src/main/java/com/yt/ai/domain/ops/                                 @REPLACE_WITH_CORE_OWNER @REPLACE_WITH_BACKEND_OWNER
+/ai-edi-infrastructure/src/main/java/com/yt/ai/infrastructure/dao/                 @REPLACE_WITH_CORE_OWNER @REPLACE_WITH_BACKEND_OWNER
+/ai-edi-infrastructure/src/main/java/com/yt/ai/infrastructure/translation/         @REPLACE_WITH_CORE_OWNER @REPLACE_WITH_BACKEND_OWNER
+/ai-edi-domain/src/main/java/com/yt/ai/domain/x12/                                 @REPLACE_WITH_CORE_OWNER @REPLACE_WITH_BACKEND_OWNER
+/ai-edi-domain/src/main/java/com/yt/ai/domain/translation/                         @REPLACE_WITH_CORE_OWNER @REPLACE_WITH_BACKEND_OWNER
+
+# ==============================================================================
+# 4. R4 — Critical（安全鉴权、多租户隔离、AS2 传输/加解密/证书、DDL 迁移、CI 与审查治理）
+# ==============================================================================
+# 4.1 CI / 门禁脚本 / 审查治理与提示词
+/.github/                                                                          @REPLACE_WITH_CORE_OWNER @REPLACE_WITH_SECURITY_OWNER
+/scripts/ci.sh                                                                     @REPLACE_WITH_CORE_OWNER
+/scripts/test-java.sh                                                              @REPLACE_WITH_CORE_OWNER
+/scripts/check-database-secrets.py                                                 @REPLACE_WITH_CORE_OWNER @REPLACE_WITH_SECURITY_OWNER
+/scripts/check-schema-baseline.py                                                  @REPLACE_WITH_CORE_OWNER
+/scripts/git-pre-commit.sh                                                         @REPLACE_WITH_CORE_OWNER
+/scripts/code-review/                                                              @REPLACE_WITH_CORE_OWNER
+/docs/code-review/                                                                 @REPLACE_WITH_CORE_OWNER
+/prompts/code-review/                                                              @REPLACE_WITH_CORE_OWNER
+/.agents/                                                                          @REPLACE_WITH_CORE_OWNER @REPLACE_WITH_SECURITY_OWNER
+/.claude/                                                                          @REPLACE_WITH_CORE_OWNER @REPLACE_WITH_SECURITY_OWNER
+/REVIEW.md                                                                         @REPLACE_WITH_CORE_OWNER
+/CLAUDE.md                                                                         @REPLACE_WITH_CORE_OWNER
+/GEMINI.md                                                                         @REPLACE_WITH_CORE_OWNER
+
+# 4.2 数据库建表、迁移 SQL、生产/环境配置与 MyBatis Mapper
+/docs/dev-ops/                                                                     @REPLACE_WITH_CORE_OWNER @REPLACE_WITH_SECURITY_OWNER
+/ai-edi-infrastructure/src/main/resources/db/                                      @REPLACE_WITH_CORE_OWNER
+/ai-edi-infrastructure/src/main/resources/mybatis/                                 @REPLACE_WITH_CORE_OWNER
+/ai-edi-app/src/main/resources/mybatis/                                            @REPLACE_WITH_CORE_OWNER
+/ai-edi-app/src/main/resources/application*.yml                                    @REPLACE_WITH_CORE_OWNER @REPLACE_WITH_SECURITY_OWNER
+
+# 4.3 安全鉴权、RBAC、伙伴隔离、Webhook、AS2 传输/证书/异步 MDN、安全重放与 MCP 授权
+/ai-edi-infrastructure/src/main/java/com/yt/ai/infrastructure/security/            @REPLACE_WITH_CORE_OWNER @REPLACE_WITH_SECURITY_OWNER
+/ai-edi-infrastructure/src/main/java/com/yt/ai/infrastructure/transport/as2/       @REPLACE_WITH_CORE_OWNER @REPLACE_WITH_SECURITY_OWNER
+/ai-edi-domain/src/main/java/com/yt/ai/domain/as2/                                 @REPLACE_WITH_CORE_OWNER @REPLACE_WITH_SECURITY_OWNER
+/ai-edi-domain/src/main/java/com/yt/ai/domain/governance/                          @REPLACE_WITH_CORE_OWNER @REPLACE_WITH_SECURITY_OWNER
+/ai-edi-app/src/main/java/com/yt/ai/auth/                                          @REPLACE_WITH_CORE_OWNER @REPLACE_WITH_SECURITY_OWNER
+/ai-edi-app/src/main/java/com/yt/ai/governance/                                    @REPLACE_WITH_CORE_OWNER @REPLACE_WITH_SECURITY_OWNER
+/ai-edi-app/src/main/java/com/yt/ai/webhook/                                       @REPLACE_WITH_CORE_OWNER @REPLACE_WITH_SECURITY_OWNER
+/ai-edi-app/src/main/java/com/yt/ai/as2/                                           @REPLACE_WITH_CORE_OWNER @REPLACE_WITH_SECURITY_OWNER
+/ai-edi-app/src/main/java/com/yt/ai/ops/SafeReplayService.java                     @REPLACE_WITH_CORE_OWNER @REPLACE_WITH_SECURITY_OWNER
+/ai-edi-app/src/main/java/com/yt/ai/ops/As2AsyncMdnCoordinator.java                @REPLACE_WITH_CORE_OWNER @REPLACE_WITH_SECURITY_OWNER
+/ai-edi-trigger/src/main/java/com/yt/ai/trigger/http/                              @REPLACE_WITH_CORE_OWNER @REPLACE_WITH_SECURITY_OWNER

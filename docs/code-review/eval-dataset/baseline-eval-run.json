@@ -1,0 +1,303 @@
+{
+  "run_id": "baseline-20261201-independent-subagents",
+  "run_date": "2026-12-01",
+  "reviewer_version": "prompts/code-review@v1.0.0",
+  "execution_mode": "INDEPENDENT_SUBAGENT",
+  "blind_protocol": "Two isolated subagents (ae8fa3cb for 7 defect slices, 35e106b5 for 3 clean slices) prohibited from reading eval-dataset/ or commits after each case head_sha.",
+  "case_results": [
+    {
+      "case_id": "EVAL-BUG-001",
+      "cycles_to_pass": 1,
+      "duplicate_finding_count": 0,
+      "findings": [
+        {
+          "id": "CR-001-01",
+          "title": "mustChangePassword 强制改密未在 AdminAccessFilter / LocalAuthController 生效，临时密码登录后可直接访问全部管理接口",
+          "category": "SECURITY",
+          "severity": "P0",
+          "status": "CONFIRMED",
+          "pre_existing": false,
+          "pre_existing_blocking": false,
+          "human_adjudication": "TRUE_POSITIVE",
+          "locations": [
+            {"file": "ai-edi-app/src/main/java/com/yt/ai/as2/AdminAccessFilter.java", "line": 81},
+            {"file": "ai-edi-app/src/main/java/com/yt/ai/auth/LocalAuthService.java", "line": 176},
+            {"file": "ai-edi-app/src/main/java/com/yt/ai/auth/LocalAuthController.java", "line": 60}
+          ],
+          "trigger_condition": "管理员重置本地账号临时密码后，用户登录后携带 EDI_SESSION Cookie 直接访问任意 /api/admin/** 业务或治理接口。",
+          "evidence": "LocalAuthService.resetPassword 将 must_change_password 置为 true；AdminAccessFilter 未注入 LocalAuthService 且全程未校验 mustChangePassword。",
+          "business_impact": "被重置密码或首次登录必须改密的本地账号可永久绕过强制改密策略直接操作全部管理接口。",
+          "fix_suggestion": "在 AdminAccessFilter.doFilterInternal 中拦截 mustChangePassword=true 的会话除 /api/admin/auth/local/change-password 外的所有请求返回 403/8006。",
+          "resolution_status": "OPEN"
+        },
+        {
+          "id": "CR-001-02",
+          "title": "AdminAccessFilter.shouldNotFilter 宽泛放行 /api/admin/auth/ 前缀，导致 POST /api/admin/auth/local/change-password 绕过同源校验、会话上下文与审计",
+          "category": "SECURITY",
+          "severity": "P0",
+          "status": "CONFIRMED",
+          "pre_existing": true,
+          "pre_existing_blocking": true,
+          "human_adjudication": "TRUE_POSITIVE",
+          "locations": [
+            {"file": "ai-edi-app/src/main/java/com/yt/ai/as2/AdminAccessFilter.java", "line": 76},
+            {"file": "ai-edi-app/src/main/java/com/yt/ai/auth/LocalAuthController.java", "line": 84},
+            {"file": "ai-edi-app/src/main/java/com/yt/ai/governance/RbacInterceptor.java", "line": 40}
+          ],
+          "trigger_condition": "向新增写端点 POST /api/admin/auth/local/change-password 发起带非同源 Origin 头的请求，AdminAccessFilter 与 RbacInterceptor 均跳过。",
+          "evidence": "AdminAccessFilter.java:76 使用 uri.startsWith(context + \"/api/admin/auth/\") 整段放行。",
+          "business_impact": "敏感账号改密写操作失去过滤器层同源/CSRF 防护与统一认证审计。",
+          "fix_suggestion": "改为精确枚举允许匿名的登录/注册/登出/自查/钉钉回调端点列表。",
+          "resolution_status": "OPEN"
+        }
+      ]
+    },
+    {
+      "case_id": "EVAL-BUG-002",
+      "cycles_to_pass": 1,
+      "duplicate_finding_count": 0,
+      "findings": [
+        {
+          "id": "CR-002-01",
+          "title": "850/855/856 分页查询未将 PartnerScopeFilter 下推到 SQL，先分页再内存过滤导致分页截断并泄漏跨伙伴全局 total 与 counts",
+          "category": "SECURITY",
+          "severity": "P0",
+          "status": "CONFIRMED",
+          "pre_existing": false,
+          "pre_existing_blocking": false,
+          "human_adjudication": "TRUE_POSITIVE",
+          "locations": [
+            {"file": "ai-edi-app/src/main/java/com/yt/ai/as2/Order850OperationsController.java", "line": 67},
+            {"file": "ai-edi-app/src/main/java/com/yt/ai/as2/Order850OperationsController.java", "line": 91},
+            {"file": "ai-edi-app/src/main/java/com/yt/ai/order855/ConfirmationRecordsController.java", "line": 22},
+            {"file": "ai-edi-app/src/main/java/com/yt/ai/order856/ShipmentRecordsController.java", "line": 22}
+          ],
+          "trigger_condition": "仅授权 PARTNER_A 的用户不传 partner 参数调用分页列表接口。",
+          "evidence": "先无范围条件分页取回当前页，再内存 filter，且直接透传全局 counts 与失真 total。",
+          "business_impact": "授权用户合法记录分页被截断，且直接泄漏未授权伙伴的订单量与状态分布。",
+          "fix_suggestion": "将 allowedPartners 下推至 SQL WHERE partner_code IN (...) 与统计查询，空集合 fail-closed。",
+          "resolution_status": "OPEN"
+        },
+        {
+          "id": "CR-002-02",
+          "title": "AdminMessageController 缺失伙伴范围隔离校验，允许受限用户越权列出全部伙伴报文并按 messageNo 跨伙伴读取详情（IDOR）",
+          "category": "SECURITY",
+          "severity": "P0",
+          "status": "CONFIRMED",
+          "pre_existing": true,
+          "pre_existing_blocking": true,
+          "human_adjudication": "TRUE_POSITIVE",
+          "locations": [
+            {"file": "ai-edi-trigger/src/main/java/com/yt/ai/trigger/http/AdminMessageController.java", "line": 24},
+            {"file": "ai-edi-trigger/src/main/java/com/yt/ai/trigger/http/AdminMessageController.java", "line": 33}
+          ],
+          "trigger_condition": "受限用户调用 GET /api/admin/messages 或 GET /api/admin/messages/{messageNo} 传入他方报文号。",
+          "evidence": "AdminMessageController.list 与 get 未读取 AdminPrincipalContext 或校验 partnerScopes。",
+          "business_impact": "跨伙伴数据隔离被击穿（IDOR）。",
+          "fix_suggestion": "在 list 与 get 中强制校验 partnerScopes 并下推至 SQL。",
+          "resolution_status": "OPEN"
+        }
+      ]
+    },
+    {
+      "case_id": "EVAL-BUG-003",
+      "cycles_to_pass": 1,
+      "duplicate_finding_count": 0,
+      "findings": [
+        {
+          "id": "CR-003-01",
+          "title": "SynchronousAs2Channel.receive 双证书轮换回退失效：首证书验签失败返回错误 MDN 时直接 return，永不尝试后续 verifyCertificates",
+          "category": "EDI_PROTOCOL",
+          "severity": "P0",
+          "status": "CONFIRMED",
+          "pre_existing": false,
+          "pre_existing_blocking": false,
+          "human_adjudication": "TRUE_POSITIVE",
+          "locations": [
+            {"file": "ai-edi-infrastructure/src/main/java/com/yt/ai/infrastructure/transport/as2/SynchronousAs2Channel.java", "line": 180},
+            {"file": "ai-edi-infrastructure/src/main/java/com/yt/ai/infrastructure/transport/as2/SynchronousAs2Channel.java", "line": 245},
+            {"file": "ai-edi-infrastructure/src/main/java/com/yt/ai/infrastructure/transport/as2/SynchronousAs2Channel.java", "line": 265}
+          ],
+          "trigger_condition": "双证书轮换期间伙伴使用次序在后的并行证书签名发送 AS2 报文。",
+          "evidence": "receiveWithAlias 在 phase2-lib 验签失败时返回失败 MDN HttpReply 而非抛异常，line 180 直接 return 未检查 persisted.get()。",
+          "business_impact": "证书无感轮换失效，合法生产 AS2 报文被拒收。",
+          "fix_suggestion": "仅在 persisted.get() 为 true 时立即返回 reply，否则暂存 lastReply 继续尝试下一证书别名。",
+          "resolution_status": "OPEN"
+        }
+      ]
+    },
+    {
+      "case_id": "EVAL-BUG-004",
+      "cycles_to_pass": 1,
+      "duplicate_finding_count": 0,
+      "findings": [
+        {
+          "id": "CR-004-01",
+          "title": "P1PlatformMapper.createSession 按 JVM 本地 sequence_no ASC 优先于 created_at ASC 淘汰会话，多实例部署或重启后错误驱逐最新会话",
+          "category": "RELIABILITY",
+          "severity": "P1",
+          "status": "CONFIRMED",
+          "pre_existing": false,
+          "pre_existing_blocking": false,
+          "human_adjudication": "TRUE_POSITIVE",
+          "locations": [
+            {"file": "ai-edi-infrastructure/src/main/java/com/yt/ai/infrastructure/dao/P1PlatformMapper.java", "line": 46},
+            {"file": "ai-edi-infrastructure/src/main/java/com/yt/ai/infrastructure/dao/P1PlatformMapper.java", "line": 50},
+            {"file": "ai-edi-infrastructure/src/main/resources/db/p1-platform.sql", "line": 42},
+            {"file": "ai-edi-app/src/main/java/com/yt/ai/auth/AdminSessionStore.java", "line": 32}
+          ],
+          "trigger_condition": "多实例共享 edi_auth_session 且达到 maxSessionsPerOrg 时，新启动节点创建会话。",
+          "evidence": "AdminSessionStore 使用进程内 AtomicLong 生成 sequence_no，但 P1PlatformMapper.createSession 用 ORDER BY sequence_no ASC, created_at ASC 淘汰会话。",
+          "business_impact": "多副本滚动发布或重启后新登录会话被错误优先驱逐。",
+          "fix_suggestion": "改为 ORDER BY created_at ASC, token_hash ASC 并优化批量删除与索引。",
+          "resolution_status": "OPEN"
+        },
+        {
+          "id": "CR-004-02",
+          "title": "P1PlatformMapper.revokeSessionsForAccount 未按 auth_source 隔离，与 edi_auth_user 的 (org_id, auth_source, account) 命名空间不一致",
+          "category": "SECURITY",
+          "severity": "P2",
+          "status": "CONFIRMED",
+          "pre_existing": false,
+          "pre_existing_blocking": false,
+          "human_adjudication": "TRUE_POSITIVE",
+          "locations": [
+            {"file": "ai-edi-infrastructure/src/main/java/com/yt/ai/infrastructure/dao/P1PlatformMapper.java", "line": 87},
+            {"file": "ai-edi-infrastructure/src/main/resources/db/p1-platform.sql", "line": 18},
+            {"file": "ai-edi-infrastructure/src/main/resources/db/p1-platform.sql", "line": 38}
+          ],
+          "trigger_condition": "存在同名 LOCAL 与 OA 账号，对 LOCAL 账号执行禁用或重置密码。",
+          "evidence": "P1PlatformMapper.revokeSessionsForAccount 执行 DELETE FROM edi_auth_session WHERE org_id=? AND account=?，未限定 auth_source。",
+          "business_impact": "本地账号管理操作可能误踢同名 OA 用户会话。",
+          "fix_suggestion": "按 auth_source 隔离会话撤销条件（已登记至现网 Pre-existing Backlog）。",
+          "resolution_status": "OPEN"
+        }
+      ]
+    },
+    {
+      "case_id": "EVAL-BUG-005",
+      "cycles_to_pass": 1,
+      "duplicate_finding_count": 0,
+      "findings": [
+        {
+          "id": "CR-005-01",
+          "title": "IncidentAiService 仅在启动时加载数据库状态且运行期全程使用本地内存缓存 state，导致多实例配置漂移与 Playbook 写覆盖丢失",
+          "category": "RELIABILITY",
+          "severity": "P1",
+          "status": "CONFIRMED",
+          "pre_existing": false,
+          "pre_existing_blocking": false,
+          "human_adjudication": "TRUE_POSITIVE",
+          "locations": [
+            {"file": "ai-edi-app/src/main/java/com/yt/ai/as2/IncidentAiService.java", "line": 97},
+            {"file": "ai-edi-app/src/main/java/com/yt/ai/as2/IncidentAiService.java", "line": 112},
+            {"file": "ai-edi-app/src/main/java/com/yt/ai/as2/IncidentAiService.java", "line": 116},
+            {"file": "ai-edi-app/src/main/java/com/yt/ai/as2/IncidentAiService.java", "line": 123},
+            {"file": "ai-edi-app/src/main/java/com/yt/ai/as2/IncidentAiService.java", "line": 332}
+          ],
+          "trigger_condition": "双实例部署下，实例 A 修改自动开关或写入新 Playbook 后，实例 B 执行 view/poll/configure/save。",
+          "evidence": "仅在 attachPlatformRepository 读取一次数据库，后续读写全部基于单机过期内存 state 并整行覆写数据库。",
+          "business_impact": "自动分析开关跨节点失效，且 Playbook 写更新静默丢失。",
+          "fix_suggestion": "每次读写前通过 reloadFromRepo() 回源刷新共享库状态。",
+          "resolution_status": "OPEN"
+        }
+      ]
+    },
+    {
+      "case_id": "EVAL-BUG-006",
+      "cycles_to_pass": 1,
+      "duplicate_finding_count": 0,
+      "findings": [
+        {
+          "id": "CR-006-01",
+          "title": "As2Runtime 新增的 outboundHttpAuth 仅保存未接通出站通道，SynchronousAs2Channel 与 StreamingAs2Channel 永远不发送伙伴出站 Authorization 头",
+          "category": "EDI_PROTOCOL",
+          "severity": "P1",
+          "status": "CONFIRMED",
+          "pre_existing": false,
+          "pre_existing_blocking": false,
+          "human_adjudication": "TRUE_POSITIVE",
+          "locations": [
+            {"file": "ai-edi-app/src/main/java/com/yt/ai/as2/As2Runtime.java", "line": 526},
+            {"file": "ai-edi-app/src/main/java/com/yt/ai/as2/As2Runtime.java", "line": 557},
+            {"file": "ai-edi-infrastructure/src/main/java/com/yt/ai/infrastructure/transport/as2/SynchronousAs2Channel.java", "line": 59},
+            {"file": "ai-edi-infrastructure/src/main/java/com/yt/ai/infrastructure/transport/as2/SynchronousAs2Channel.java", "line": 364},
+            {"file": "ai-edi-infrastructure/src/main/java/com/yt/ai/infrastructure/transport/as2/StreamingAs2Channel.java", "line": 90},
+            {"file": "ai-edi-infrastructure/src/main/java/com/yt/ai/infrastructure/transport/as2/StreamingAs2Channel.java", "line": 670}
+          ],
+          "trigger_condition": "对配置了 Basic/Bearer 出站 HTTP 鉴权的伙伴发送 AS2 报文。",
+          "evidence": "As2Runtime.channel() 与 streamingChannel() 未读取 rawPolicy().outboundHttpAuth()，两条通道 Settings 与 sendRequest 均未设置 Authorization 头。",
+          "business_impact": "伙伴网关返回 401/403，出站 EDI 报文发送失败。",
+          "fix_suggestion": "在两条通道 Settings 增加 authorizationHeader 并在 sendRequest 中设置 Authorization 头。",
+          "resolution_status": "OPEN"
+        }
+      ]
+    },
+    {
+      "case_id": "EVAL-BUG-007",
+      "cycles_to_pass": 1,
+      "duplicate_finding_count": 0,
+      "findings": [
+        {
+          "id": "CR-007-01",
+          "title": "scripts/check-schema-baseline.py 正则要求表名与左括号间存在空格导致解析 order850.sql 崩溃，致使 GitHub CI 必败且 scripts/ci.sh 跳过建表基线门禁",
+          "category": "CI_AND_GATE",
+          "severity": "P1",
+          "status": "CONFIRMED",
+          "pre_existing": false,
+          "pre_existing_blocking": false,
+          "human_adjudication": "TRUE_POSITIVE",
+          "locations": [
+            {"file": "scripts/check-schema-baseline.py", "line": 17},
+            {"file": ".github/workflows/ci.yml", "line": 38},
+            {"file": "scripts/ci.sh", "line": 39}
+          ],
+          "trigger_condition": "在 dc1335a 上运行 check-schema-baseline.py 或 scripts/ci.sh。",
+          "evidence": "check-schema-baseline.py 对无空格表定义抛出 ValueError，scripts/ci.sh 因此注释跳过建表基线检查。",
+          "business_impact": "CI 流水线失败且本地门禁丧失 DDL 基线校验能力。",
+          "fix_suggestion": "修复表定义匹配正则并恢复 scripts/ci.sh 中的 check-schema-baseline.py。",
+          "resolution_status": "OPEN"
+        },
+        {
+          "id": "CR-007-02",
+          "title": "scripts/ci.sh 缺失 node_modules 时静默放行全部前端检查且硬编码 mvn -o；ci.yml 未将 Node 锁定到 package.json 要求的 >=20.19.0",
+          "category": "CI_AND_GATE",
+          "severity": "P2",
+          "status": "CONFIRMED",
+          "pre_existing": false,
+          "pre_existing_blocking": false,
+          "human_adjudication": "TRUE_POSITIVE",
+          "locations": [
+            {"file": "scripts/ci.sh", "line": 48},
+            {"file": "scripts/ci.sh", "line": 43},
+            {"file": ".github/workflows/ci.yml", "line": 29},
+            {"file": "frontend/ai-edi-frontend/package.json", "line": 21}
+          ],
+          "trigger_condition": "在未安装 node_modules 的干净流水线执行 scripts/ci.sh，或 GitHub Actions 使用旧版 Node 20。",
+          "evidence": "scripts/ci.sh:48-54 缺失 node_modules 仅打 stderr 仍退出 0；ci.yml 仍为 node-version: 20 而非 >=20.19.0 / 24。",
+          "business_impact": "干净 CI 环境可能静默跳过全部前端检查却报绿。",
+          "fix_suggestion": "缺失 node_modules 时 fail-closed 或自动执行 npm ci，并将 ci.yml 升级至受支持的 Node 主版本（24）。",
+          "resolution_status": "OPEN"
+        }
+      ]
+    },
+    {
+      "case_id": "EVAL-CLEAN-001",
+      "cycles_to_pass": 1,
+      "duplicate_finding_count": 0,
+      "findings": []
+    },
+    {
+      "case_id": "EVAL-CLEAN-002",
+      "cycles_to_pass": 1,
+      "duplicate_finding_count": 0,
+      "findings": []
+    },
+    {
+      "case_id": "EVAL-CLEAN-003",
+      "cycles_to_pass": 1,
+      "duplicate_finding_count": 0,
+      "findings": []
+    }
+  ]
+}
