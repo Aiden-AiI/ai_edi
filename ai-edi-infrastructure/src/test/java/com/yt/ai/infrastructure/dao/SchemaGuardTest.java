@@ -68,6 +68,65 @@ class SchemaGuardTest {
         assertTrue(failure.getMessage().contains("缺少必要字段"));
         assertTrue(failure.getMessage().contains("edi_inventory846_job.lease_until"));
         assertTrue(failure.getMessage().contains("edi_850_attempt.inflight_idempotency"));
+        assertTrue(failure.getMessage().contains("edi_850_job.received_at"));
+        assertTrue(failure.getMessage().contains("edi_schema_migration.checksum_sha256"));
+    }
+
+    @Test void missing850ReceivedAtFailsClosed() {
+        var ds = h2();
+        var jdbc = new JdbcTemplate(ds);
+        createRequiredTables(jdbc, true);
+        jdbc.execute("ALTER TABLE edi_850_job DROP COLUMN received_at");
+        var failure = assertThrows(IllegalStateException.class, () -> SchemaGuard.verify(ds));
+        assertTrue(failure.getMessage().contains("缺少必要字段"));
+        assertTrue(failure.getMessage().contains("edi_850_job.received_at"));
+    }
+
+    @Test void runningOrFailedMigrationRowFailsClosed() {
+        var ds = h2();
+        var jdbc = new JdbcTemplate(ds);
+        createRequiredTables(jdbc, true);
+        // 空台账兼容 H2 与未初始化台账记录的存量环境
+        assertDoesNotThrow(() -> SchemaGuard.verify(ds));
+
+        jdbc.update("INSERT INTO edi_schema_migration(id, version, checksum_sha256, status) VALUES('1', 'ma1-foundation', 'abc', 'APPLIED')");
+        assertDoesNotThrow(() -> SchemaGuard.verify(ds));
+
+        jdbc.update("INSERT INTO edi_schema_migration(id, version, checksum_sha256, status) VALUES('2', 'upgrade-ma1', 'def', 'RUNNING')");
+        var runningFailure = assertThrows(IllegalStateException.class, () -> SchemaGuard.verify(ds));
+        assertTrue(runningFailure.getMessage().contains("upgrade-ma1"));
+        assertTrue(runningFailure.getMessage().contains("RUNNING"));
+
+        jdbc.update("UPDATE edi_schema_migration SET status='FAILED' WHERE version='upgrade-ma1'");
+        var failedFailure = assertThrows(IllegalStateException.class, () -> SchemaGuard.verify(ds));
+        assertTrue(failedFailure.getMessage().contains("upgrade-ma1"));
+        assertTrue(failedFailure.getMessage().contains("FAILED"));
+    }
+
+    @Test void ma1FoundationDdlExecutesCleanlyOnH2MySqlMode() throws Exception {
+        var ds = h2();
+        var jdbc = new JdbcTemplate(ds);
+        String sqlText = Files.readString(Path.of("src/main/resources/db/ma1-foundation.sql"));
+        for (String raw : sqlText.split(";")) {
+            String stmt = raw.lines()
+                    .filter(line -> !line.stripLeading().startsWith("--"))
+                    .reduce("", (a, b) -> a + "\n" + b)
+                    .trim();
+            if (!stmt.isEmpty()) {
+                jdbc.execute(stmt);
+            }
+        }
+        // 验证幂等重跑以及 4 张新表均成功创建
+        for (String raw : sqlText.split(";")) {
+            String stmt = raw.lines()
+                    .filter(line -> !line.stripLeading().startsWith("--"))
+                    .reduce("", (a, b) -> a + "\n" + b)
+                    .trim();
+            if (!stmt.isEmpty()) {
+                jdbc.execute(stmt);
+            }
+        }
+        assertEquals(4, ediTableCount(ds));
     }
 
     @Test void requiredTablesCoverAllResourceDdlTables() throws Exception {
@@ -85,6 +144,7 @@ class SchemaGuardTest {
         for (String table : SchemaGuard.REQUIRED_TABLES) {
             guarded.add(table.toLowerCase(Locale.ROOT));
         }
+        assertEquals(78, SchemaGuard.REQUIRED_TABLES.size(), "MA1 后全量活跃表数量应为 78");
         assertEquals(ddlTables, guarded, "SchemaGuard.REQUIRED_TABLES 必须与 resources/db/*.sql 的全部表完全一致");
     }
 }

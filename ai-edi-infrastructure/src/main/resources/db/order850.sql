@@ -3,10 +3,13 @@ CREATE TABLE IF NOT EXISTS edi_850_job (
  order_id VARCHAR(128) NOT NULL, usage_indicator VARCHAR(1) NOT NULL, payload_hash VARCHAR(64) NOT NULL,
  body_json LONGTEXT NOT NULL, status VARCHAR(32) NOT NULL, detail LONGTEXT NOT NULL, updated_at BIGINT NOT NULL,
  owner VARCHAR(64), lease_until BIGINT NOT NULL DEFAULT 0,
+ account_code VARCHAR(64) NOT NULL DEFAULT '', business_key_hash VARCHAR(64),
+ received_at BIGINT, business_created_at BIGINT, oms_created_at BIGINT,
  CONSTRAINT uk_850_order UNIQUE(partner_code,usage_indicator,order_id)
 );
 CREATE INDEX IF NOT EXISTS idx_850_job_partner_time ON edi_850_job(partner_code,updated_at,id);
 CREATE INDEX IF NOT EXISTS idx_850_job_status_time ON edi_850_job(status,updated_at,id);
+CREATE INDEX IF NOT EXISTS idx_850_job_recv_cursor ON edi_850_job(partner_code,usage_indicator,received_at,id);
 CREATE INDEX IF NOT EXISTS idx_850_job_source ON edi_850_job(source_id);
 CREATE TABLE IF NOT EXISTS edi_850_source (
  id VARCHAR(64) PRIMARY KEY, partner_code VARCHAR(64) NOT NULL, message_id VARCHAR(512) NOT NULL,
