@@ -389,6 +389,145 @@ class Mb4CustomReconcileTest {
                 .andExpect(jsonPath("$.code").value("8005")));
     }
 
+    @Test
+    void crMb4001ConcurrentDuplicateIdempotencyLeavesNoOrphanRunningRow() throws Exception {
+        SchemeSummary scheme = createPublishedScheme("P1", "方案-并发幂等", "SNAPSHOT_CURSOR", "RECEIVED_AT", "", false);
+        service.setExternalPageFetcher(req -> {
+            try {
+                Thread.sleep(60L);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+            }
+            return new ExternalPageResult(
+                    List.of(new ExternalRecord("ext-c1", "", "PO-C1", NOW_MS - 500L, Map.of("total_amount", "10"))),
+                    null, false, null);
+        });
+
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        var startGate = new java.util.concurrent.CountDownLatch(1);
+        try {
+            var f1 = pool.submit(() -> {
+                startGate.await();
+                try {
+                    return service.triggerRun(OP_P1, scheme.id(), "k-race-same",
+                            new TriggerRunRequest("", WIN_START, WIN_END, false, null, null, null));
+                } catch (IllegalStateException inFlight) {
+                    return null;
+                }
+            });
+            var f2 = pool.submit(() -> {
+                startGate.await();
+                try {
+                    return service.triggerRun(OP_P1, scheme.id(), "k-race-same",
+                            new TriggerRunRequest("", WIN_START, WIN_END, false, null, null, null));
+                } catch (IllegalStateException inFlight) {
+                    return null;
+                }
+            });
+            startGate.countDown();
+            ReconcileRunSummary r1 = f1.get(5, java.util.concurrent.TimeUnit.SECONDS);
+            ReconcileRunSummary r2 = f2.get(5, java.util.concurrent.TimeUnit.SECONDS);
+            assertNotNull(r1 != null ? r1 : r2);
+            if (r1 != null && r2 != null) {
+                assertEquals(r1.id(), r2.id());
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+        Integer totalRuns = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM edi_reconcile_run WHERE scheme_id=?", Integer.class, scheme.id());
+        Integer runningRuns = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM edi_reconcile_run WHERE scheme_id=? AND status='RUNNING'", Integer.class, scheme.id());
+        assertEquals(1, totalRuns, "并发同幂等键仅允许创建一条运行记录");
+        assertEquals(0, runningRuns, "严禁遗留孤儿 RUNNING 行");
+    }
+
+    @Test
+    void crMb4002FrozenPageNumResumeFailClosedAndVersionAccountLocked() {
+        SchemeSummary scheme = createPublishedScheme("P1", "方案-冻结续跑", "FROZEN_PAGE_NUM", "RECEIVED_AT", "EXT_A", true);
+        seedBinding("P1", "P", "ACC_A", "OMS", "EXT_A", "PER_ACCOUNT");
+        ExternalRecord p1Rec = new ExternalRecord("f-1", "EXT_A", "PO-F1", NOW_MS - 500L, Map.of("total_amount", "10"));
+        ExternalRecord p2Rec = new ExternalRecord("f-2", "EXT_A", "PO-F2", NOW_MS - 500L, Map.of("total_amount", "20"));
+        AtomicInteger phase = new AtomicInteger(1);
+        service.setExternalPageFetcher(req -> {
+            if (req.pageNum() == 1) {
+                return new ExternalPageResult(List.of(p1Rec), "fc1", true, "up-snap-1");
+            }
+            if (phase.get() == 1) {
+                throw new IOException("page-2 fail");
+            }
+            return new ExternalPageResult(List.of(p2Rec), null, false, "up-snap-1");
+        });
+
+        ReconcileRunSummary inc = service.triggerRun(
+                OP_P1, scheme.id(), "k-fr-res-1",
+                new TriggerRunRequest("ACC_A", WIN_START, WIN_END, false, null, null, null));
+        assertEquals("INCOMPLETE", inc.status());
+
+        // 发布 v2 并校验续跑锁定原 v1 版本、拒绝 dryRun 与异账号
+        var v2 = service.createVersion(
+                IMP_P1, scheme.id(),
+                new CreateVersionRequest("RECEIVED_AT", 0, "SNAPSHOT_CURSOR", false,
+                        "https://reconcile.example.com/v2", "", "EXT_A", null,
+                        List.of("order_id"), List.of("total_amount")));
+        service.publishVersion(IMP_P1, scheme.id(), v2.version());
+
+        assertThrows(IllegalArgumentException.class, () -> service.triggerRun(
+                OP_P1, scheme.id(), "k-fr-dry",
+                new TriggerRunRequest("ACC_A", WIN_START, WIN_END, true, inc.id(), null, null)));
+        assertThrows(IllegalArgumentException.class, () -> service.triggerRun(
+                OP_P1, scheme.id(), "k-fr-acc",
+                new TriggerRunRequest("ACC_OTHER", WIN_START, WIN_END, false, inc.id(), null, null)));
+
+        // (a) 模拟缺失冻结摘要 -> 必须 fail-closed 降级 UNPROVEN_TRUST_TIER
+        jdbc.update("UPDATE edi_reconcile_checkpoint SET snapshot_token='up-snap-1' WHERE run_id=? AND side='EXTERNAL'", inc.id());
+        phase.set(2);
+        ReconcileRunSummary lostDigest = service.triggerRun(
+                OP_P1, scheme.id(), "k-fr-lost",
+                new TriggerRunRequest("ACC_A", WIN_START, WIN_END, false, inc.id(), null, null));
+        assertEquals(1, lostDigest.schemeVersion(), "续跑必须锁定原 v1 版本");
+        assertEquals("UNPROVEN_TRUST_TIER", lostDigest.completenessStatus());
+        assertFalse(lostDigest.missingOrderAllowed());
+
+        // (b) 使用独立的 FROZEN_PAGE_NUM 方案保留持久化 fp1: 摘要 -> 续跑重读首页校验通过后方可标记 COMPLETE
+        SchemeSummary frozenSchemeB = createPublishedScheme("P1", "方案-冻结续跑校验通过", "FROZEN_PAGE_NUM", "RECEIVED_AT", "EXT_A", true);
+        phase.set(1);
+        ReconcileRunSummary incWithDigest = service.triggerRun(
+                OP_P1, frozenSchemeB.id(), "k-fr-ok-1",
+                new TriggerRunRequest("ACC_A", WIN_START, WIN_END, false, null, null, null));
+        String storedSnap = jdbc.queryForObject(
+                "SELECT snapshot_token FROM edi_reconcile_checkpoint WHERE run_id=? AND side='EXTERNAL'",
+                String.class, incWithDigest.id());
+        assertTrue(storedSnap != null && storedSnap.startsWith("fp1:"));
+        // 模拟 RUNNING 并发续跑被 CAS 拒绝
+        jdbc.update("UPDATE edi_reconcile_run SET status='RUNNING' WHERE id=?", incWithDigest.id());
+        assertThrows(IllegalStateException.class, () -> service.triggerRun(
+                OP_P1, frozenSchemeB.id(), "k-fr-conc",
+                new TriggerRunRequest("ACC_A", WIN_START, WIN_END, false, incWithDigest.id(), null, null)));
+        jdbc.update("UPDATE edi_reconcile_run SET status='INCOMPLETE' WHERE id=?", incWithDigest.id());
+
+        phase.set(2);
+        ReconcileRunSummary okResumed = service.triggerRun(
+                OP_P1, frozenSchemeB.id(), "k-fr-ok-2",
+                new TriggerRunRequest("ACC_A", WIN_START, WIN_END, false, incWithDigest.id(), null, null));
+        assertEquals("COMPLETE", okResumed.completenessStatus());
+        assertTrue(okResumed.missingOrderAllowed());
+    }
+
+    @Test
+    void crMb4003ListSchemesUsesBatchedMaxVersionQuery() {
+        SchemeSummary s0 = service.createScheme(IMP_P1, new CreateSchemeRequest("P1", "P", "方案-0版本", "ORDER_850", true));
+        SchemeSummary s2 = createPublishedScheme("P1", "方案-2版本", "SNAPSHOT_CURSOR", "RECEIVED_AT", "", false);
+        service.createVersion(IMP_P1, s2.id(), new CreateVersionRequest(
+                "RECEIVED_AT", 0, "SNAPSHOT_CURSOR", false, "https://reconcile.example.com/v2", "", "", null,
+                List.of("order_id"), List.of("total_amount")));
+
+        Map<String, Integer> latestById = service.listSchemes(OP_P1, "P1").stream()
+                .collect(Collectors.toMap(SchemeSummary::id, SchemeSummary::latestVersion));
+        assertEquals(0, latestById.get(s0.id()));
+        assertEquals(2, latestById.get(s2.id()));
+    }
+
     private SchemeSummary createPublishedScheme(
             String partner, String name, String trustTier, String timeField, String accountCode, boolean frozenConfirmed) {
         SchemeSummary s = service.createScheme(

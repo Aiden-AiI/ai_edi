@@ -246,6 +246,34 @@ public class CustomReconcileMapper {
         return max == null ? 0 : max;
     }
 
+    /** CR-MB4-003：单次分组聚合查询多个方案的最新版本号，消除 listSchemes 中的 N+1 循环查询。 */
+    public Map<String, Integer> maxVersionsBatch(String orgId, List<String> schemeIds) {
+        if (schemeIds == null || schemeIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, Integer> result = new LinkedHashMap<>();
+        List<String> distinct = schemeIds.stream()
+                .filter(s -> s != null && !s.isBlank())
+                .distinct()
+                .toList();
+        for (int i = 0; i < distinct.size(); i += BATCH_WRITE_SIZE) {
+            List<String> chunk = distinct.subList(i, Math.min(i + BATCH_WRITE_SIZE, distinct.size()));
+            List<Object> args = new ArrayList<>();
+            args.add(orgId);
+            args.addAll(chunk);
+            jdbc.query(
+                    "SELECT scheme_id, COALESCE(MAX(version), 0) AS max_ver "
+                            + "FROM edi_reconcile_scheme_version WHERE org_id=? AND scheme_id IN ("
+                            + placeholders(chunk.size())
+                            + ") GROUP BY scheme_id",
+                    rs -> {
+                        result.put(rs.getString("scheme_id"), rs.getInt("max_ver"));
+                    },
+                    args.toArray());
+        }
+        return result;
+    }
+
     public void insertVersion(SchemeVersionRow row) {
         jdbc.update(
                 "INSERT INTO edi_reconcile_scheme_version("
@@ -380,6 +408,15 @@ public class CustomReconcileMapper {
                 orgId,
                 runKey);
         return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
+    }
+
+    /** CR-MB4-002：CAS 抢占续跑权，防止并发续跑同一 runId 或续跑已被隔离的混入运行。 */
+    public int casClaimResumeRun(String orgId, String runId, long updatedAt) {
+        return jdbc.update(
+                "UPDATE edi_reconcile_run SET status='RUNNING', updated_at=? "
+                        + "WHERE org_id=? AND id=? AND status IN ('INCOMPLETE','PAUSED','FAILED') "
+                        + "AND completeness_status<>'UNAUTHORIZED_MIXED_DATA'",
+                updatedAt, orgId, runId);
     }
 
     public int maxRevisionByRunKey(String orgId, String runKey) {

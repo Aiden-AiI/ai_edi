@@ -302,9 +302,14 @@ public class CustomReconcileService {
         Set<String> allowed = actor.allPartners() ? null : actor.partnerScopes();
         String orgId = RbacModels.DEFAULT_ORG_ID;
         List<SchemeRow> rows = mapper.listSchemes(orgId, allowed, cleanPartner);
+        if (rows.isEmpty()) {
+            return List.of();
+        }
+        Map<String, Integer> latestByScheme = mapper.maxVersionsBatch(
+                orgId, rows.stream().map(SchemeRow::id).toList());
         List<SchemeSummary> result = new ArrayList<>(rows.size());
         for (SchemeRow row : rows) {
-            result.add(toSchemeSummary(row, mapper.maxVersion(orgId, row.id())));
+            result.add(toSchemeSummary(row, latestByScheme.getOrDefault(row.id(), 0)));
         }
         return result;
     }
@@ -456,23 +461,58 @@ public class CustomReconcileService {
         if (req == null) {
             throw new IllegalArgumentException("请提交对账运行参数");
         }
-        if (scheme.activeVersion() <= 0) {
-            throw new IllegalStateException("方案尚未发布可用版本，请先发布版本");
-        }
-        SchemeVersionRow ver = mapper.findVersion(scheme.orgId(), scheme.id(), scheme.activeVersion())
-                .orElseThrow(() -> new IllegalStateException("已发布方案版本缺失"));
-        ConnectionConfig conn = readConnection(ver.connectionRefJson());
         String orgId = scheme.orgId();
         boolean dryRun = Boolean.TRUE.equals(req.dryRun());
+        boolean resuming = req.resumeRunId() != null && !req.resumeRunId().isBlank();
         long now = clock.millis();
-        long windowStart = req.windowStart() == null ? now - 24L * 3_600_000L : req.windowStart();
-        long windowEnd = req.windowEnd() == null ? now : req.windowEnd();
-        if (windowEnd < windowStart || windowEnd - windowStart > 31L * 24 * 3_600_000L) {
-            throw new IllegalArgumentException("对账时间窗须为 31 天以内且结束时间不早于开始时间");
-        }
-        String accountCode = safeTrim(req.accountCode()).isEmpty() ? conn.accountCode() : safeTrim(req.accountCode());
-        if (accountCode.length() > 64) {
-            throw new IllegalArgumentException("账号编码过长");
+
+        RunRow prevRun = null;
+        SchemeVersionRow ver;
+        ConnectionConfig conn;
+        long windowStart;
+        long windowEnd;
+        String accountCode;
+        if (resuming) {
+            if (dryRun) {
+                throw new IllegalArgumentException("dryRun 模式不支持续跑历史对账记录");
+            }
+            prevRun = mapper.findRun(orgId, req.resumeRunId().trim())
+                    .filter(r -> Objects.equals(r.schemeId(), scheme.id())
+                            && Objects.equals(r.partnerCode(), scheme.partnerCode()))
+                    .orElseThrow(() -> new NoSuchElementException("待续跑对账记录不存在"));
+            if ("UNAUTHORIZED_MIXED_DATA".equals(prevRun.completenessStatus())) {
+                throw new IllegalStateException("该运行因跨账号混入数据已被隔离，请排查上游接口后重新发起运行");
+            }
+            if (!Set.of("INCOMPLETE", "PAUSED", "FAILED").contains(prevRun.status())) {
+                throw new IllegalStateException("仅 INCOMPLETE / PAUSED / FAILED 运行允许续跑");
+            }
+            String reqAccount = safeTrim(req.accountCode());
+            if (!reqAccount.isEmpty() && !Objects.equals(reqAccount, prevRun.accountCode())) {
+                throw new IllegalArgumentException("续跑请求 accountCode 与原运行不一致");
+            }
+            // CR-MB4-002：续跑必须锁定原运行的版本、账号与时间窗，禁止因方案发布新版本而发生语义漂移。
+            ver = mapper.findVersion(orgId, scheme.id(), prevRun.schemeVersion())
+                    .orElseThrow(() -> new IllegalStateException("原运行绑定的方案版本缺失"));
+            conn = readConnection(ver.connectionRefJson());
+            accountCode = prevRun.accountCode();
+            windowStart = prevRun.windowStart();
+            windowEnd = prevRun.windowEnd();
+        } else {
+            if (scheme.activeVersion() <= 0) {
+                throw new IllegalStateException("方案尚未发布可用版本，请先发布版本");
+            }
+            ver = mapper.findVersion(orgId, scheme.id(), scheme.activeVersion())
+                    .orElseThrow(() -> new IllegalStateException("已发布方案版本缺失"));
+            conn = readConnection(ver.connectionRefJson());
+            windowStart = req.windowStart() == null ? now - 24L * 3_600_000L : req.windowStart();
+            windowEnd = req.windowEnd() == null ? now : req.windowEnd();
+            if (windowEnd < windowStart || windowEnd - windowStart > 31L * 24 * 3_600_000L) {
+                throw new IllegalArgumentException("对账时间窗须为 31 天以内且结束时间不早于开始时间");
+            }
+            accountCode = safeTrim(req.accountCode()).isEmpty() ? conn.accountCode() : safeTrim(req.accountCode());
+            if (accountCode.length() > 64) {
+                throw new IllegalArgumentException("账号编码过长");
+            }
         }
 
         // 幂等校验（先完成伙伴权限校验，防止跨伙伴探测幂等键）。
@@ -495,40 +535,42 @@ public class CustomReconcileService {
 
         String runKey = sha256Hex(
                 scheme.id() + "|" + ver.version() + "|" + accountCode + "|" + windowStart + "|" + windowEnd);
-        boolean resuming = req.resumeRunId() != null && !req.resumeRunId().isBlank();
-
-        RunRow run;
-        if (resuming) {
-            RunRow prev = mapper.findRun(orgId, req.resumeRunId().trim())
-                    .filter(r -> Objects.equals(r.schemeId(), scheme.id())
-                            && Objects.equals(r.partnerCode(), scheme.partnerCode()))
-                    .orElseThrow(() -> new NoSuchElementException("待续跑对账记录不存在"));
-            if (!Set.of("INCOMPLETE", "PAUSED", "FAILED").contains(prev.status())) {
-                throw new IllegalStateException("仅 INCOMPLETE / PAUSED / FAILED 运行允许续跑");
-            }
-            if ("UNAUTHORIZED_MIXED_DATA".equals(prev.completenessStatus())) {
-                throw new IllegalStateException("该运行因跨账号混入数据已被隔离，请排查上游接口后重新发起运行");
-            }
-            run = prev;
-        } else {
-            if (!dryRun && mapper.findActiveRunByKey(orgId, runKey).isPresent()) {
-                throw new IllegalStateException("相同方案与时间窗存在进行中的对账运行，请勿重复提交");
-            }
-            int rev = mapper.maxRevisionByRunKey(orgId, runKey) + 1;
-            String runId = "rcr_" + UUID.randomUUID().toString().replace("-", "");
-            run = new RunRow(
-                    runId, orgId, scheme.id(), ver.version(), scheme.partnerCode(), scheme.environment(),
-                    accountCode, windowStart, windowEnd, ver.timeField(), runKey, rev,
-                    "RUNNING", "COMPLETE", 0L, 0L, 0L, 0L, 0L, false, "",
-                    actorAccount(actor), now, null, now);
-            mapper.insertRun(run);
-        }
-
-        // 先登记命令 PENDING，执行结束后更新为 SUCCEEDED（HTTP 调用绝不在 DB 事务内）。
         String commandId = "cmd_" + UUID.randomUUID().toString().replace("-", "");
-        if (!commandMapper.insertPending(new CommandRow(
-                commandId, orgId, COMMAND_TYPE_RUN, idempotencyKey, requestHash, run.id(),
-                actorAccount(actor), CommandStatus.PENDING.name(), null, null, now, null))) {
+        String targetRunId = resuming ? prevRun.id() : "rcr_" + UUID.randomUUID().toString().replace("-", "");
+        final RunRow lockedPrev = prevRun;
+        final SchemeVersionRow lockedVer = ver;
+        final String lockedAccount = accountCode;
+        final long lockedStart = windowStart;
+        final long lockedEnd = windowEnd;
+
+        // CR-MB4-001/002：先在同一短事务内原子认领幂等命令，再执行 insertRun 或 CAS 抢占续跑，杜绝孤儿 RUNNING 行。
+        RunRow run;
+        try {
+            run = mapper.inTransaction(() -> {
+                if (!commandMapper.insertPending(new CommandRow(
+                        commandId, orgId, COMMAND_TYPE_RUN, idempotencyKey, requestHash, targetRunId,
+                        actorAccount(actor), CommandStatus.PENDING.name(), null, null, now, null))) {
+                    throw new ConcurrentIdempotencyException();
+                }
+                if (resuming) {
+                    if (mapper.casClaimResumeRun(orgId, lockedPrev.id(), now) != 1) {
+                        throw new IllegalStateException("该对账运行已被并发续跑或状态已变更");
+                    }
+                    return mapper.findRun(orgId, lockedPrev.id()).orElseThrow();
+                }
+                if (!dryRun && mapper.findActiveRunByKey(orgId, runKey).isPresent()) {
+                    throw new IllegalStateException("相同方案与时间窗存在进行中的对账运行，请勿重复提交");
+                }
+                int rev = mapper.maxRevisionByRunKey(orgId, runKey) + 1;
+                RunRow created = new RunRow(
+                        targetRunId, orgId, scheme.id(), lockedVer.version(), scheme.partnerCode(), scheme.environment(),
+                        lockedAccount, lockedStart, lockedEnd, lockedVer.timeField(), runKey, rev,
+                        "RUNNING", "COMPLETE", 0L, 0L, 0L, 0L, 0L, false, "",
+                        actorAccount(actor), now, null, now);
+                mapper.insertRun(created);
+                return created;
+            });
+        } catch (ConcurrentIdempotencyException | DuplicateKeyException race) {
             CommandRow winner = commandMapper.findByIdempotency(orgId, COMMAND_TYPE_RUN, idempotencyKey)
                     .orElseThrow(() -> new IllegalStateException("幂等命令并发冲突"));
             return replayRunCommand(winner, requestHash, orgId);
@@ -750,9 +792,12 @@ public class CustomReconcileService {
         Optional<CheckpointRow> cpOpt = mapper.findCheckpoint(run.id(), "EXTERNAL");
         String cursor = cpOpt.map(CheckpointRow::cursorToken).orElse(null);
         int pageNum = cpOpt.map(CheckpointRow::pageNum).orElse(0);
-        String snapshotToken = cpOpt.map(CheckpointRow::snapshotToken).orElse(null);
+        String storedSnapshot = cpOpt.map(CheckpointRow::snapshotToken).orElse(null);
         long fetched = cpOpt.map(CheckpointRow::fetchedCount).orElse(0L);
-        String firstPageDigest = null;
+        boolean isFrozen = "FROZEN_PAGE_NUM".equals(ver.paginationTrustTier());
+        // CR-MB4-002：在 checkpoint.snapshot_token 中持久化首页摘要（零 DDL 变更），续跑时恢复并在缺失时 fail-closed。
+        String firstPageDigest = isFrozen ? extractFrozenDigest(storedSnapshot) : null;
+        String snapshotToken = isFrozen ? extractUpstreamSnapshot(storedSnapshot) : storedSnapshot;
 
         while (pageNum < MAX_PAGES) {
             int nextPageNum = pageNum + 1;
@@ -771,13 +816,14 @@ public class CustomReconcileService {
             } catch (Exception ex) {
                 String msg = clamp("外部抓取在第 " + nextPageNum + " 页失败：" + ex.getMessage(), 512);
                 log.warn("自定义对账外部抓取失败 runId={} page={}: {}", run.id(), nextPageNum, ex.getMessage());
+                String failSnap = isFrozen ? encodeFrozenSnapshot(firstPageDigest, snapshotToken) : snapshotToken;
                 mapper.upsertCheckpoint(new CheckpointRow(
                         "cp_" + run.id() + "_E",
                         run.id(),
                         "EXTERNAL",
                         cursor,
                         pageNum,
-                        snapshotToken,
+                        failSnap,
                         fetched,
                         null,
                         "FAILED",
@@ -796,7 +842,7 @@ public class CustomReconcileService {
                 }
             }
 
-            if (nextPageNum == 1 && "FROZEN_PAGE_NUM".equals(ver.paginationTrustTier())) {
+            if (nextPageNum == 1 && isFrozen) {
                 firstPageDigest = digestPageIds(recs);
             }
 
@@ -831,6 +877,7 @@ public class CustomReconcileService {
 
             cursor = page.nextCursor();
             snapshotToken = page.snapshotToken() != null ? page.snapshotToken() : snapshotToken;
+            String persistedSnap = isFrozen ? encodeFrozenSnapshot(firstPageDigest, snapshotToken) : snapshotToken;
             pageNum = nextPageNum;
             boolean done = !page.hasMore();
             mapper.saveStagedBatchAndCheckpoint(
@@ -841,28 +888,33 @@ public class CustomReconcileService {
                             "EXTERNAL",
                             cursor,
                             pageNum,
-                            snapshotToken,
+                            persistedSnap,
                             fetched,
                             lastKey,
                             done ? "COMPLETED" : "ACTIVE",
                             now));
             if (done) {
                 boolean frozenMatched = true;
-                if ("FROZEN_PAGE_NUM".equals(ver.paginationTrustTier()) && conn.frozenWindowConfirmed() && pageNum > 1 && firstPageDigest != null) {
-                    try {
-                        ExternalPageResult reread = fetchWithRetry(new ExternalFetchRequest(
-                                conn.externalUrl(),
-                                conn.secretKeyRef(),
-                                expectedExternalAccount.isEmpty() ? run.accountCode() : expectedExternalAccount,
-                                run.environment(),
-                                fetchStart,
-                                fetchEnd,
-                                null,
-                                1,
-                                snapshotToken));
-                        frozenMatched = Objects.equals(firstPageDigest, digestPageIds(reread.records()));
-                    } catch (Exception ex) {
+                if (isFrozen) {
+                    if (!conn.frozenWindowConfirmed() || firstPageDigest == null) {
+                        // CR-MB4-002：缺少首页冻结摘要或未声明冻结假设一律 fail-closed，禁止误判 COMPLETE。
                         frozenMatched = false;
+                    } else if (pageNum > 1) {
+                        try {
+                            ExternalPageResult reread = fetchWithRetry(new ExternalFetchRequest(
+                                    conn.externalUrl(),
+                                    conn.secretKeyRef(),
+                                    expectedExternalAccount.isEmpty() ? run.accountCode() : expectedExternalAccount,
+                                    run.environment(),
+                                    fetchStart,
+                                    fetchEnd,
+                                    null,
+                                    1,
+                                    snapshotToken));
+                            frozenMatched = Objects.equals(firstPageDigest, digestPageIds(reread.records()));
+                        } catch (Exception ex) {
+                            frozenMatched = false;
+                        }
                     }
                 }
                 return new ExternalStageOutcome(true, false, frozenMatched, "");
@@ -1469,6 +1521,38 @@ public class CustomReconcileService {
         } catch (NumberFormatException ignored) {
             return false;
         }
+    }
+
+    private static String encodeFrozenSnapshot(String firstPageDigest, String upstreamToken) {
+        String upstream = safeTrim(upstreamToken);
+        if (firstPageDigest == null || firstPageDigest.isBlank()) {
+            return upstream.isEmpty() ? null : upstream;
+        }
+        String packed = upstream.isEmpty()
+                ? "fp1:" + firstPageDigest
+                : "fp1:" + firstPageDigest + "|" + upstream;
+        return packed.length() <= 256 ? packed : "fp1:" + firstPageDigest;
+    }
+
+    private static String extractFrozenDigest(String stored) {
+        if (stored == null || !stored.startsWith("fp1:")) {
+            return null;
+        }
+        String rest = stored.substring(4);
+        int sep = rest.indexOf('|');
+        String digest = sep >= 0 ? rest.substring(0, sep) : rest;
+        return digest.length() == 64 ? digest : null;
+    }
+
+    private static String extractUpstreamSnapshot(String stored) {
+        if (stored == null || stored.isBlank()) {
+            return null;
+        }
+        if (!stored.startsWith("fp1:")) {
+            return stored;
+        }
+        int sep = stored.indexOf('|');
+        return sep >= 0 && sep + 1 < stored.length() ? stored.substring(sep + 1) : null;
     }
 
     private static String digestPageIds(List<ExternalRecord> recs) {
