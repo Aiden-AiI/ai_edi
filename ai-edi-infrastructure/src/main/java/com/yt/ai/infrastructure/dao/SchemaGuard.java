@@ -11,7 +11,7 @@ import javax.sql.DataSource;
 /** Read-only startup check. Never CREATE/ALTER; missing tables or critical columns fail closed. */
 public final class SchemaGuard {
     /**
-     * 全量应用活跃表清单（与 ai-edi-infrastructure/src/main/resources/db/*.sql 的 78 张表严格对齐）。
+     * 全量应用活跃表清单（与 ai-edi-infrastructure/src/main/resources/db/*.sql 的 85 张表严格对齐）。
      */
     public static final List<String> REQUIRED_TABLES = List.of(
             "edi_846_imap_channel",
@@ -79,6 +79,12 @@ public final class SchemaGuard {
             "edi_partner_account_binding",
             "edi_partner_guide",
             "edi_rbac_user_role",
+            "edi_reconcile_checkpoint",
+            "edi_reconcile_diff",
+            "edi_reconcile_run",
+            "edi_reconcile_scheme",
+            "edi_reconcile_scheme_version",
+            "edi_reconcile_staged_record",
             "edi_replay_audit",
             "edi_schema_migration",
             "edi_sku_mapping",
@@ -109,6 +115,11 @@ public final class SchemaGuard {
         map.put("edi_x12_ack_task", List.of("owner", "generation", "lease_until"));
         map.put("edi_as2_mdn_outbox", List.of("owner", "generation", "lease_until"));
         map.put("edi_doc_reconcile_checkpoint", List.of("job_key", "window_start", "window_end", "cursor_received_at", "cursor_id", "status"));
+        map.put("edi_reconcile_scheme_version", List.of("time_field", "pagination_trust_tier", "connection_ref_json", "content_hash"));
+        map.put("edi_reconcile_run", List.of("completeness_status", "legacy_gap_count", "missing_order_allowed", "run_key"));
+        map.put("edi_reconcile_checkpoint", List.of("run_id", "side", "cursor_token", "page_num", "fetched_count"));
+        map.put("edi_reconcile_staged_record", List.of("run_id", "side", "source_record_id", "biz_key", "content_hash", "expires_at"));
+        map.put("edi_reconcile_diff", List.of("run_id", "biz_key", "diff_type", "status", "version"));
         return Map.copyOf(map);
     }
 
@@ -161,7 +172,7 @@ public final class SchemaGuard {
         }
         if (!missingColumns.isEmpty()) {
             throw new IllegalStateException("数据库缺少必要字段: " + String.join(", ", missingColumns)
-                    + "；生产禁止运行时变更表结构，请先执行 scripts/apply-mysql-schema.sh 或 docs/dev-ops/mysql/sql/upgrade-p0.sql / upgrade-ma1.sql / upgrade-mb2.sql / upgrade-mb3.sql");
+                    + "；生产禁止运行时变更表结构，请先执行 scripts/apply-mysql-schema.sh 或 docs/dev-ops/mysql/sql/upgrade-p0.sql / upgrade-ma1.sql / upgrade-mb2.sql / upgrade-mb3.sql / upgrade-mb4.sql");
         }
         if (!abnormalMigrations.isEmpty()) {
             throw new IllegalStateException("数据库存在未完成或失败的迁移记录: " + String.join(", ", abnormalMigrations)

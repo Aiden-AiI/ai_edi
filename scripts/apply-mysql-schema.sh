@@ -125,6 +125,7 @@ ORDERED_SQL=(
   "governance.sql"
   "ops-foundation.sql"
   "reconcile.sql"
+  "custom-reconcile.sql"
   "p1-platform.sql"
   "p2-observability.sql"
   "p2-ai.sql"
@@ -132,6 +133,7 @@ ORDERED_SQL=(
   "upgrade-ma1.sql"
   "upgrade-mb2.sql"
   "upgrade-mb3.sql"
+  "upgrade-mb4.sql"
 )
 
 is_known_version() {

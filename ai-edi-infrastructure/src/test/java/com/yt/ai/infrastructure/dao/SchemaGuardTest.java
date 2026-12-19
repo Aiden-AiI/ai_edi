@@ -131,7 +131,7 @@ class SchemaGuardTest {
         for (String table : SchemaGuard.REQUIRED_TABLES) {
             guarded.add(table.toLowerCase(Locale.ROOT));
         }
-        assertEquals(79, SchemaGuard.REQUIRED_TABLES.size(), "M-B3 后全量活跃表数量应为 79");
+        assertEquals(85, SchemaGuard.REQUIRED_TABLES.size(), "M-B4 后全量活跃表数量应为 85");
         assertEquals(ddlTables, guarded, "SchemaGuard.REQUIRED_TABLES 必须与 resources/db/*.sql 的全部表完全一致");
     }
 }

@@ -8,6 +8,7 @@ import com.yt.ai.infrastructure.dao.AiUsageMapper;
 import com.yt.ai.infrastructure.dao.AlertMapper;
 import com.yt.ai.infrastructure.dao.ArchiveMapper;
 import com.yt.ai.infrastructure.dao.As2AsyncMdnMapper;
+import com.yt.ai.infrastructure.dao.CustomReconcileMapper;
 import com.yt.ai.infrastructure.dao.DataGovernanceMapper;
 import com.yt.ai.infrastructure.dao.DocumentReconcileMapper;
 import com.yt.ai.infrastructure.dao.ExceptionHubMapper;
@@ -162,7 +163,12 @@ public class PersistenceConfiguration {
         return new OpsCommandMapper(source);
     }
     @Bean
-    @DependsOn({"ma1FoundationMapper","order850Mapper","order855Mapper","order856Mapper","invoice810Mapper","inventory846Mapper","inventory846ImapMapper","documentReconcileMapper","p1PlatformMapper","metricsRollupMapper","p2AiMapper","webhookMapper","workflowMapper","workflowMappingMapper","workflowPortLogMapper","governanceMapper","aiUsageMapper","alertMapper","exceptionHubMapper","inventory846GateMapper","dataGovernanceMapper","partnerGuideMapper","as2AsyncMdnMapper"})
+    @DependsOn({"ma1FoundationMapper", "order850Mapper"})
+    public CustomReconcileMapper customReconcileMapper(DataSource source, OrderWorkerSettings settings) {
+        return new CustomReconcileMapper(source, settings.isSchemaInitEnabled());
+    }
+    @Bean
+    @DependsOn({"ma1FoundationMapper","customReconcileMapper","order850Mapper","order855Mapper","order856Mapper","invoice810Mapper","inventory846Mapper","inventory846ImapMapper","documentReconcileMapper","p1PlatformMapper","metricsRollupMapper","p2AiMapper","webhookMapper","workflowMapper","workflowMappingMapper","workflowPortLogMapper","governanceMapper","aiUsageMapper","alertMapper","exceptionHubMapper","inventory846GateMapper","dataGovernanceMapper","partnerGuideMapper","as2AsyncMdnMapper"})
     public SchemaGuard schemaGuard(DataSource source, OrderWorkerSettings settings) {
         return new SchemaGuard(source, settings.isSchemaGuardEnabled());
     }
