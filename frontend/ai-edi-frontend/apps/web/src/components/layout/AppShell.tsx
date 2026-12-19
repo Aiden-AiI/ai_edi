@@ -1,5 +1,5 @@
 import { preloadPage } from "@/services/pageModules"
-import { currentTab, subNavigation } from "./navigation"
+import { GLOBAL_AI_GROUP, currentTab, subNavigation } from "./navigation"
 import { hasPermission, useAiHealth, usePrincipal } from "@/hooks/usePrincipal"
 import { useTheme } from "@/components/theme-provider"
 import type { AdminSession } from "@/services/adminAuth"
@@ -12,28 +12,32 @@ import { CommandPalette } from "./CommandPalette"
 const SIDEBAR_STORAGE_KEY = "edi_sidebar_collapsed"
 
 export const navigation: [string, string, string][] = [
-  ["dashboard", "运行概览", "运营"],
-  ["messages", "报文记录", "运营"],
-  ["flows", "工作流", "运营"],
-  ["ai-analysis", "AI 分析", "运营"],
-  ["order-sync", "订单同步", "业务"],
-  ["confirmations", "订单确认", "业务"],
-  ["shipments", "发货记录", "业务"],
-  ["invoices", "发票记录", "业务"],
-  ["inventory", "库存同步", "业务"],
-  ["ai-chat", "AI 对话", "业务"],
-  ["monitoring", "运行监控", "运维"],
-  ["exceptions", "异常中心", "运维"],
-  ["alerts", "告警与证书", "运维"],
-  ["partners", "交易伙伴", "配置"],
-  ["ai-settings", "AI 配置", "配置"],
-  ["edi-settings", "EDI 设置", "配置"],
-  ["governance", "权限与审计", "系统"],
+  // 4 个核心工作区（对齐 24-CONSOLE-UI-DESIGN-SPEC §2；默认落点保持 dashboard）
+  ["dashboard", "运行概览", "工作台"],
+  ["work-items", "我的待办", "工作台"],
+  ["monitoring", "运行监控", "工作台"],
+  ["exceptions", "异常中心", "工作台"],
+  ["alerts", "告警与证书", "工作台"],
+  ["messages", "报文记录", "单据"],
+  ["order-sync", "订单同步", "单据"],
+  ["confirmations", "订单确认", "单据"],
+  ["shipments", "发货记录", "单据"],
+  ["invoices", "发票记录", "单据"],
+  ["inventory", "库存同步", "单据"],
+  ["partners", "交易伙伴", "接入"],
+  ["flows", "工作流", "接入"],
+  ["governance", "权限与审计", "治理"],
+  ["edi-settings", "EDI 设置", "治理"],
+  ["ai-settings", "AI 配置", "治理"],
+  // 全局 AI 助手独立入口（不占左侧 4 格导航，保留用于面包屑、标题与 ⌘K 检索）
+  ["ai-chat", "AI 对话", GLOBAL_AI_GROUP],
+  ["ai-analysis", "AI 分析", GLOBAL_AI_GROUP],
 ]
 
 function NavIcon({ page }: { page: string }) {
   const paths: Record<string, string> = {
     dashboard: "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
+    "work-items": "M4 6h16 M4 12h10 M4 18h10 M16 14l2 2 4-4",
     messages: "M5 3h14v18H5z M8 8h8 M8 12h8 M8 16h5",
     "order-sync": "M4 5h16v14H4z M8 9h8 M8 13h5",
     confirmations: "M5 3h14v18H5z M8 8h8 M8 14l3 3 5-6",
@@ -100,8 +104,11 @@ export function AppShell({
   const [menu, setMenu] = useState(false)
   const [collapsed, setCollapsed] = useState(readCollapsedPreference)
   const [paletteOpen, setPaletteOpen] = useState(false)
+  const [aiMenuOpen, setAiMenuOpen] = useState(false)
   const menuButtonRef = useRef<HTMLButtonElement>(null)
   const sidebarRef = useRef<HTMLElement>(null)
+  const aiWrapRef = useRef<HTMLDivElement>(null)
+  const aiButtonRef = useRef<HTMLButtonElement>(null)
   const principal = usePrincipal()
   const aiHealth = useAiHealth()
   const { resolvedTheme, toggleTheme } = useTheme()
@@ -110,6 +117,9 @@ export function AppShell({
     ([route]) =>
       (route !== "governance" && route !== "alerts") ||
       hasPermission(principal, "SYSTEM_ADMIN")
+  )
+  const sidebarNavigation = visibleNavigation.filter(
+    ([, , group]) => group !== GLOBAL_AI_GROUP
   )
   const current = navigation.find((r) => r[0] === path)
   const currentName = current?.[1] ?? "模块未开放"
@@ -208,12 +218,33 @@ export function AppShell({
     }
   }, [menu])
 
+  useEffect(() => {
+    if (!aiMenuOpen) return
+    const handleOutside = (event: MouseEvent) => {
+      if (!aiWrapRef.current?.contains(event.target as Node)) {
+        setAiMenuOpen(false)
+      }
+    }
+    const handleEsc = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setAiMenuOpen(false)
+        aiButtonRef.current?.focus()
+      }
+    }
+    document.addEventListener("mousedown", handleOutside)
+    window.addEventListener("keydown", handleEsc)
+    return () => {
+      document.removeEventListener("mousedown", handleOutside)
+      window.removeEventListener("keydown", handleEsc)
+    }
+  }, [aiMenuOpen])
+
   const aiPillState = !aiHealth
-    ? null
+    ? { cls: "state-idle", label: "AI 助手" }
     : aiHealth.state === "AI_ON"
       ? { cls: "state-on", label: "AI 在线" }
       : aiHealth.state === "AI_OFF"
-        ? { cls: "state-off", label: "规则模式" }
+        ? { cls: "state-off", label: "规则模式（AI 已关闭）" }
         : aiHealth.state === "HALF_OPEN"
           ? { cls: "state-warn", label: "AI 探测中" }
           : { cls: "state-warn", label: "AI 已降级" }
@@ -316,9 +347,9 @@ export function AppShell({
           </div>
 
           <nav aria-label="主导航">
-            {visibleNavigation.map(([route, name, group], i) => (
+            {sidebarNavigation.map(([route, name, group], i) => (
               <div key={route}>
-                {(i === 0 || visibleNavigation[i - 1]![2] !== group) && (
+                {(i === 0 || sidebarNavigation[i - 1]![2] !== group) && (
                   <p className="nav-group">{group}</p>
                 )}
                 <a
@@ -467,16 +498,87 @@ export function AppShell({
                 <kbd>⌘K</kbd>
               </button>
 
-              {aiPillState && (
-                <a
-                  href="#/ai-settings"
-                  className={"topbar-ai-pill " + aiPillState.cls}
-                  title={`AI 治理网关：${aiHealth?.reason || aiPillState.label}`}
+              <div className="topbar-ai-wrap" ref={aiWrapRef}>
+                <button
+                  ref={aiButtonRef}
+                  type="button"
+                  className={"topbar-ai-pill is-ai-entry " + aiPillState.cls}
+                  aria-label="打开 AI 助手入口"
+                  aria-expanded={aiMenuOpen}
+                  aria-haspopup="menu"
+                  title={
+                    aiHealth
+                      ? `AI 助手 · ${aiHealth.reason || aiPillState.label}`
+                      : "打开 AI 助手工作台"
+                  }
+                  onClick={() => setAiMenuOpen((prev) => !prev)}
                 >
                   <span className="topbar-ai-dot" aria-hidden="true" />
                   <span>{aiPillState.label}</span>
-                </a>
-              )}
+                </button>
+                {aiMenuOpen && (
+                  <div
+                    className="topbar-ai-popover"
+                    role="menu"
+                    aria-label="AI 助手菜单"
+                  >
+                    <div
+                      className={
+                        "topbar-ai-popover-status" +
+                        (aiHealth?.state === "AI_OFF" ? " is-off" : "")
+                      }
+                    >
+                      <strong>
+                        {aiHealth?.state === "AI_OFF"
+                          ? "规则模式（AI 已关闭）"
+                          : aiHealth?.state === "DEGRADED"
+                            ? "AI 服务已降级"
+                            : aiHealth?.state === "HALF_OPEN"
+                              ? "AI 恢复探测中"
+                              : aiHealth?.state === "AI_ON"
+                                ? "AI 助手可用"
+                                : "AI 助手入口"}
+                      </strong>
+                      <span>
+                        {aiHealth?.state === "AI_OFF"
+                          ? "核心 EDI 收发、待办与核对不受影响。"
+                          : aiHealth?.reason ||
+                            "智能对话、运营分析与网关状态不占主工作区导航。"}
+                      </span>
+                    </div>
+                    <a
+                      href="#/ai-chat"
+                      role="menuitem"
+                      className="wi-ai-menu-item"
+                      onPointerEnter={() => preloadPage("ai-chat")}
+                      onClick={() => setAiMenuOpen(false)}
+                    >
+                      <span>智能对话</span>
+                      <small>单据上下文诊断与问答</small>
+                    </a>
+                    <a
+                      href="#/ai-analysis"
+                      role="menuitem"
+                      className="wi-ai-menu-item"
+                      onPointerEnter={() => preloadPage("ai-analysis")}
+                      onClick={() => setAiMenuOpen(false)}
+                    >
+                      <span>AI 分析</span>
+                      <small>运营异常与趋势只读洞察</small>
+                    </a>
+                    <a
+                      href="#/ai-settings"
+                      role="menuitem"
+                      className="wi-ai-menu-item"
+                      onPointerEnter={() => preloadPage("ai-settings")}
+                      onClick={() => setAiMenuOpen(false)}
+                    >
+                      <span>AI 配置与网关</span>
+                      <small>模型供应商、角色绑定与降级策略</small>
+                    </a>
+                  </div>
+                )}
+              </div>
 
               <button
                 type="button"

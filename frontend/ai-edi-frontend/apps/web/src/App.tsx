@@ -18,6 +18,7 @@ const WorkflowPage = lazy(pageModules["flows"])
 const MessagesPage = lazy(pageModules["messages"])
 const MonitoringPage = lazy(pageModules["monitoring"])
 const ExceptionsPage = lazy(pageModules["exceptions"])
+const WorkItemsPage = lazy(pageModules["work-items"])
 const AlertsPage = lazy(pageModules["alerts"])
 const AiSettingsPage = lazy(pageModules["ai-settings"])
 const AiAnalysisPage = lazy(pageModules["ai-analysis"])
@@ -138,6 +139,15 @@ export function App() {
             initialId={route.id}
             initialPartner={route.partner}
             tab={route.tab}
+          />
+        ) : path === "work-items" ? (
+          <WorkItemsPage
+            initialId={route.workItemId}
+            initialAttemptId={route.attemptId}
+            initialPartner={route.partner}
+            initialView={route.view}
+            initialSourceType={route.sourceType}
+            initialStatus={route.status}
           />
         ) : path === "alerts" ? (
           <AlertsPage />

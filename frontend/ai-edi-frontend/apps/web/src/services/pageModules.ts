@@ -61,6 +61,11 @@ export const pageModules = {
       default: m.ExceptionsPage,
     }))
   ),
+  "work-items": once(() =>
+    import("@/pages/WorkItems/WorkItemsPage").then((m) => ({
+      default: m.WorkItemsPage,
+    }))
+  ),
   alerts: once(() =>
     import("@/pages/Alerts/AlertsPage").then((m) => ({
       default: m.AlertsPage,

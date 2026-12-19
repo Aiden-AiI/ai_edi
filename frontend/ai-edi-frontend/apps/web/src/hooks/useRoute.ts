@@ -52,7 +52,8 @@ export function useRoute() {
   const [rawPath, query = ""] = hash.replace(/^#\//, "").split("?")
   const originalPath = rawPath || "dashboard",
     params = new URLSearchParams(query)
-  const view = params.get("view") || "orders"
+  const view =
+    params.get("view") || (originalPath === "work-items" ? "all" : "orders")
   const legacyRecords =
     ["order-sync", "orders"].includes(originalPath) &&
     ["confirmations", "shipments"].includes(view)
@@ -70,12 +71,17 @@ export function useRoute() {
   useEffect(() => {
     if (explicit !== null) rememberPartner(explicit)
   }, [explicit])
+  const id = params.get("id") || ""
   return {
     path,
     query: params.get("query") || "",
-    id: params.get("id") || "",
+    id,
+    workItemId: id,
+    attemptId: params.get("attemptId") || "",
     workflow: params.get("workflow") || "850",
     view,
+    sourceType: params.get("sourceType") || "",
+    status: params.get("status") || "",
     purchaseOrder: params.get("purchaseOrder") || "",
     tab: params.get("tab") || "",
     // Partner page uses its URL parameter to open a dialog, so only filters inherit memory.
