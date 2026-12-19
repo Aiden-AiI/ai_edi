@@ -16,6 +16,22 @@ public interface IOrder850Repository {
     record ShipmentOrder(Order850Models.Job job, String sourceXml) {}
     List<ShipmentOrder> shipmentOrders(List<ShipmentOrderKey> keys);
     Order850Models.Job job(String id);
+    default List<Order850Models.Job> jobsByIds(List<String> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return List.of();
+        }
+        List<Order850Models.Job> result = new java.util.ArrayList<>();
+        for (String id : new java.util.LinkedHashSet<>(ids)) {
+            if (id == null) {
+                continue;
+            }
+            var found = job(id);
+            if (found != null) {
+                result.add(found);
+            }
+        }
+        return result;
+    }
     Order850Models.Job lockedJob(String id);
     boolean insertJob(Order850Models.Job j);
     boolean insertJob(Order850Models.Job j, String bodyJson);

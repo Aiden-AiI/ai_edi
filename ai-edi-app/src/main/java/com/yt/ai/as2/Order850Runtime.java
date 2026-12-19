@@ -467,11 +467,16 @@ public class Order850Runtime extends Order850Models {
             throw new IllegalArgumentException("请确认批量推送到内部接口");
         if (ids == null || ids.size() < 1 || ids.size() > 50 || new HashSet<>(ids).size() != ids.size())
             throw new IllegalArgumentException("每批请选择1至50张不重复的订单");
-        List<Job> jobs = new ArrayList<>();
         for (String id : ids) {
             if (id == null || !id.matches("[a-f0-9]{64}"))
                 throw new IllegalArgumentException("订单任务ID无效");
-            var j = database.job(id);
+        }
+        Map<String, Job> jobsById = database.jobsByIds(ids).stream()
+                .filter(Objects::nonNull)
+                .collect(Collectors.toMap(Job::id, j -> j, (a, b) -> a));
+        List<Job> jobs = new ArrayList<>(ids.size());
+        for (String id : ids) {
+            var j = jobsById.get(id);
             if (j == null || !code.equals(j.partnerCode()))
                 throw new IllegalArgumentException("批量订单必须属于同一伙伴");
             if (!OrderJobState.dispatchable(j.status()))
@@ -611,7 +616,7 @@ public class Order850Runtime extends Order850Models {
                 for (Job j : jobs) {
                     reportFailure(code, "REST_PUSH", j.id(), j.orderId(), "UNCONFIRMED", "未取得有效成功响应（" + ex.getClass().getSimpleName() + "）");
                 }
-                return jobs.stream().map(j -> database.job(j.id())).toList();
+                return readBackJobsInOrder(jobs);
             }
             store.write("order850/responses/" + owner + ".json", new ResponseSnapshot(code, delivery.httpStatus(), redactHttp(delivery.responseBody(), node, token), delivery.truncated(), null, Instant.now().toString()));
             String status = OrderJobState.delivery(delivery.success(), delivery.uncertain()).name();
@@ -624,10 +629,25 @@ public class Order850Runtime extends Order850Models {
                 }
             }
             if(portArchive!=null) portArchive.capture(portContext,"REST","OUTPUT","response","HTTP",status,redactHttp(delivery.responseBody(),node,token),"HTTP "+delivery.httpStatus()+(delivery.truncated()?"；响应已截断":"；凭据已脱敏"));
-            return jobs.stream().map(j -> database.job(j.id())).toList();
+            return readBackJobsInOrder(jobs);
         } finally {
             database.releaseSlots(owner);
         }
+    }
+
+    private List<Job> readBackJobsInOrder(List<Job> jobs) {
+        if (jobs.isEmpty()) {
+            return List.of();
+        }
+        List<String> ids = jobs.stream().map(Job::id).toList();
+        Map<String, Job> latest = database.jobsByIds(ids).stream()
+                .filter(Objects::nonNull)
+                .collect(Collectors.toMap(Job::id, j -> j, (a, b) -> a));
+        List<Job> ordered = new ArrayList<>(jobs.size());
+        for (Job job : jobs) {
+            ordered.add(latest.get(job.id()));
+        }
+        return ordered;
     }
 
     static String batchEndpoint(String endpoint) {

@@ -1,6 +1,7 @@
 package com.yt.ai.domain.as2.adapter.repository;
 
 import com.yt.ai.domain.as2.model.As2AsyncMdnModels.AsyncMdnStatus;
+import com.yt.ai.domain.as2.model.As2AsyncMdnModels.MdnOutboxLease;
 import com.yt.ai.domain.as2.model.As2AsyncMdnModels.MdnOutboxTask;
 import com.yt.ai.domain.as2.model.As2AsyncMdnModels.PendingAsyncMdn;
 import java.util.List;
@@ -34,7 +35,20 @@ public interface IAs2AsyncMdnRepository {
 
     boolean claimOutbox(String id, long now, long leaseUntil);
 
+    default Optional<MdnOutboxLease> claimOutboxWithLease(String id, String owner, long now, long leaseUntil) {
+        return claimOutbox(id, now, leaseUntil) ? Optional.of(new MdnOutboxLease(id, owner, 0L, leaseUntil)) : Optional.empty();
+    }
+
+    default boolean renewOutboxLease(MdnOutboxLease lease, long now, long newLeaseUntil) {
+        return false;
+    }
+
     void completeOutboxSent(String id, int httpStatus, long now);
+
+    default boolean completeOutboxSentOwned(MdnOutboxLease lease, int httpStatus, long now) {
+        completeOutboxSent(lease.id(), httpStatus, now);
+        return true;
+    }
 
     void failOutboxAttempt(
             String id,
@@ -44,4 +58,16 @@ public interface IAs2AsyncMdnRepository {
             String lastError,
             long nextAttemptAt,
             long now);
+
+    default boolean failOutboxAttemptOwned(
+            MdnOutboxLease lease,
+            int attempts,
+            int maxAttempts,
+            Integer httpStatus,
+            String lastError,
+            long nextAttemptAt,
+            long now) {
+        failOutboxAttempt(lease.id(), attempts, maxAttempts, httpStatus, lastError, nextAttemptAt, now);
+        return true;
+    }
 }

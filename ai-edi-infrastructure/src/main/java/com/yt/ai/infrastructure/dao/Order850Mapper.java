@@ -168,6 +168,24 @@ public class Order850Mapper {
         return rows.isEmpty() ? null : rows.get(0);
     }
 
+    public List<Order850Models.Job> jobsByIds(List<String> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return List.of();
+        }
+        List<String> unique = ids.stream().filter(java.util.Objects::nonNull).distinct().toList();
+        if (unique.isEmpty()) {
+            return List.of();
+        }
+        // 分批 IN 查询（每批 <= 1000），避免循环逐条查库并符合 MySQL 批量查询规范
+        List<Order850Models.Job> rows = new ArrayList<>(unique.size());
+        for (int start = 0; start < unique.size(); start += 1000) {
+            List<String> batch = unique.subList(start, Math.min(unique.size(), start + 1000));
+            String placeholders = String.join(",", java.util.Collections.nCopies(batch.size(), "?"));
+            rows.addAll(jdbc.query("SELECT * FROM edi_850_job WHERE id IN (" + placeholders + ")", (r, n) -> job(r), batch.toArray()));
+        }
+        return rows;
+    }
+
     public Order850Models.Job lockedJob(String id) {
         var rows = jdbc.query("SELECT * FROM edi_850_job WHERE id=? FOR UPDATE", (row, index) -> job(row), id);
         return rows.isEmpty() ? null : rows.get(0);
@@ -494,8 +512,23 @@ public class Order850Mapper {
     public int claimJob(Order850Models.Job job, String owner, long lease, long now) {
         return jdbc.update("UPDATE edi_850_job SET status='DISPATCHING',owner=?,lease_until=?,detail=?,updated_at=? WHERE id=? AND status IN (?,?,?)",owner,now+lease,"已抢占任务并准备请求，不自动重发",now,job.id(),OrderJobState.READY.name(),OrderJobState.PAUSED.name(),OrderJobState.ERROR.name());
     }
-    public void finishOwnedJob(String id, String owner, String status, String detail, long now) {
-        jdbc.update("UPDATE edi_850_job SET status=?,detail=?,updated_at=?,owner=NULL,lease_until=0 WHERE id=? AND owner=? AND status='DISPATCHING'",status,detail,now,id,owner);
+    public int finishOwnedJob(String id, String owner, String status, String detail, long now) {
+        return jdbc.update("UPDATE edi_850_job SET status=?,detail=?,updated_at=?,owner=NULL,lease_until=0 WHERE id=? AND owner=? AND status='DISPATCHING'",status,detail,now,id,owner);
+    }
+
+    public int[] finishOwnedJobsBatch(List<Order850Models.Job> jobs, String owner, String status, String detail, long now) {
+        if (jobs == null || jobs.isEmpty()) {
+            return new int[0];
+        }
+        // 使用 JDBC batchUpdate 按固定 owner/status 围栏批量更新，保留逐行影响数以观测归属失配；
+        // 不用无差别 IN 批量更新，以便精确统计并返回失配订单 ID。
+        List<Object[]> batchArgs = new ArrayList<>(jobs.size());
+        for (var job : jobs) {
+            batchArgs.add(new Object[] {status, detail, now, job.id(), owner});
+        }
+        return jdbc.batchUpdate(
+                "UPDATE edi_850_job SET status=?,detail=?,updated_at=?,owner=NULL,lease_until=0 WHERE id=? AND owner=? AND status='DISPATCHING'",
+                batchArgs);
     }
     public int updateResponseDecision(String partner, Order850Models.Job job, String status, String detail, long now) {
         return jdbc.update("UPDATE edi_850_job SET status=?,detail=?,updated_at=? WHERE id=? AND partner_code=? AND status=?",status,detail,now,job.id(),partner,job.status());

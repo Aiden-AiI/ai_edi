@@ -41,6 +41,8 @@ public final class As2AsyncMdnModels {
             long createdAt,
             long updatedAt) {}
 
+    public record MdnOutboxLease(String id, String owner, long generation, long leaseUntil) {}
+
     public record MdnOutboxTask(
             String id,
             String orgId,

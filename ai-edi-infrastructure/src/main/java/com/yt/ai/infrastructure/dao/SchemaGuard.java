@@ -105,6 +105,8 @@ public final class SchemaGuard {
                 "account_code", "business_key_hash", "received_at", "business_created_at", "oms_created_at"));
         map.put("edi_inventory846_job", List.of("owner", "lease_until", "fencing_token"));
         map.put("edi_schema_migration", List.of("version", "checksum_sha256", "status"));
+        map.put("edi_x12_ack_task", List.of("owner", "generation", "lease_until"));
+        map.put("edi_as2_mdn_outbox", List.of("owner", "generation", "lease_until"));
         return Map.copyOf(map);
     }
 
@@ -157,7 +159,7 @@ public final class SchemaGuard {
         }
         if (!missingColumns.isEmpty()) {
             throw new IllegalStateException("数据库缺少必要字段: " + String.join(", ", missingColumns)
-                    + "；生产禁止运行时变更表结构，请先执行 scripts/apply-mysql-schema.sh 或 docs/dev-ops/mysql/sql/upgrade-p0.sql / upgrade-ma1.sql");
+                    + "；生产禁止运行时变更表结构，请先执行 scripts/apply-mysql-schema.sh 或 docs/dev-ops/mysql/sql/upgrade-p0.sql / upgrade-ma1.sql / upgrade-mb2.sql");
         }
         if (!abnormalMigrations.isEmpty()) {
             throw new IllegalStateException("数据库存在未完成或失败的迁移记录: " + String.join(", ", abnormalMigrations)

@@ -244,10 +244,11 @@ public class SafeReplayService {
         switch (stage) {
             case "REST_PUSH", "ORDER_850" -> {
                 var job = order850.push(item.partnerCode(), item.sourceRefId(), true);
-                boolean ok = !"ERROR".equalsIgnoreCase(job.status()) && !"UNCONFIRMED".equalsIgnoreCase(job.status());
+                // 仅允许明确终态 SYNCED 判定重放成功，未知/挂起/中间态一律 fail-closed 视为失败
+                boolean ok = job != null && "SYNCED".equalsIgnoreCase(job.status());
                 return new DispatchOutcome(
                         ok ? ReplayStatus.SUCCEEDED : ReplayStatus.FAILED,
-                        "850状态=" + job.status() + " · " + Objects.toString(job.detail(), ""),
+                        "850状态=" + (job == null ? "NULL" : job.status()) + " · " + Objects.toString(job == null ? "" : job.detail(), ""),
                         null);
             }
             case "INVENTORY_846", "INVENTORY846", "846" -> {

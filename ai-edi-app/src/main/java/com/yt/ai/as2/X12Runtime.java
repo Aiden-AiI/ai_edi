@@ -119,6 +119,8 @@ public class X12Runtime implements com.yt.ai.config.GracefulExecutors.Participan
         protocol.outgoing(code, event, payload);
     }
 
+    private static final String WORKER_OWNER = UUID.randomUUID().toString();
+
     @Scheduled(fixedDelay = 1000)
     public void poll() {
         long now = System.currentTimeMillis();
@@ -129,9 +131,12 @@ public class X12Runtime implements com.yt.ai.config.GracefulExecutors.Participan
             boolean auto=row.autoReply();
             try {
                 workers.execute(() -> {
-                    if (!repository.claim(id,System.currentTimeMillis()+600000,System.currentTimeMillis()))
+                    long claimNow = System.currentTimeMillis();
+                    String attemptOwner = WORKER_OWNER + ":" + UUID.randomUUID().toString().substring(0, 8);
+                    var lease = repository.claimWithLease(id, attemptOwner, claimNow + 600000, claimNow);
+                    if (lease.isEmpty())
                         return;
-                    process(id, code, source, auto);
+                    process(lease.get(), code, source, auto);
                 });
             } catch (RejectedExecutionException ignored) {
                 break;
@@ -139,8 +144,25 @@ public class X12Runtime implements com.yt.ai.config.GracefulExecutors.Participan
         }
     }
 
-    private void finish(String id, String state, String detail) {
-        repository.finish(id,state,detail,System.currentTimeMillis());
+    private void finish(IX12ProtocolRepository.AckLease lease, String state, String detail) {
+        long now = System.currentTimeMillis();
+        if (lease != null) {
+            if (!repository.finishOwned(lease, state, detail, now)) {
+                log.warn("EDI_LEASE_FENCE_MISMATCH stage=x12-ack task={} owner={} generation={} targetStatus={}",
+                        lease.id(), lease.owner(), lease.generation(), state);
+            }
+            return;
+        }
+        // 兼容历史单测直接调用 process(id, code, source, auto)
+        throw new IllegalStateException("ACK lease token is missing");
+    }
+
+    private void finish(String id, IX12ProtocolRepository.AckLease lease, String state, String detail) {
+        if (lease != null) {
+            finish(lease, state, detail);
+        } else {
+            repository.finish(id, state, detail, System.currentTimeMillis());
+        }
     }
 
     private InputStream openInboundStream(String source) throws IOException {
@@ -164,6 +186,14 @@ public class X12Runtime implements com.yt.ai.config.GracefulExecutors.Participan
     }
 
     void process(String id, String code, String source, boolean auto) {
+        process(id, null, code, source, auto);
+    }
+
+    void process(IX12ProtocolRepository.AckLease lease, String code, String source, boolean auto) {
+        process(lease.id(), lease, code, source, auto);
+    }
+
+    private void process(String id, IX12ProtocolRepository.AckLease lease, String code, String source, boolean auto) {
         boolean sending = false;
         try {
             var p = partners.get(code);
@@ -270,13 +300,17 @@ public class X12Runtime implements com.yt.ai.config.GracefulExecutors.Participan
                 var bytes = new ByteArrayOutputStream();
                 translation.writeTo(ack, bytes);
                 store.write("x12-ack/" + id + "-" + As2FileStore.hash(g.controlNumber().getBytes(StandardCharsets.UTF_8)) + ".json", Base64.getEncoder().encodeToString(bytes.toByteArray()));
-                if (!repository.owns(id,System.currentTimeMillis()))
+                if (lease != null ? !repository.ownsLease(lease, System.currentTimeMillis()) : !repository.owns(id, System.currentTimeMillis()))
                     throw new IllegalStateException("ACK lease expired; delivery requires review");
                 if (!database.acquireAckSlots(code, id, globalLimit, partnerLimit, 600000)) {
-                    if (!replied)
-                        repository.releaseToReady(id,System.currentTimeMillis());
-                    else {
-                        finish(id, "UNCONFIRMED", "Partial group replies sent; remaining groups require review");
+                    if (!replied) {
+                        if (lease != null) {
+                            repository.releaseToReadyOwned(lease, System.currentTimeMillis());
+                        } else {
+                            repository.releaseToReady(id, System.currentTimeMillis());
+                        }
+                    } else {
+                        finish(id, lease, "UNCONFIRMED", "Partial group replies sent; remaining groups require review");
                         reportFailure(code, "997", "GUIDE_VALIDATE", id, "UNCONFIRMED", "Partial group replies sent; remaining groups require review");
                     }
                     return;
@@ -289,22 +323,22 @@ public class X12Runtime implements com.yt.ai.config.GracefulExecutors.Participan
                     database.releaseSlots(id);
                 }
                 if (!Set.of("MDN_VERIFIED", "SENT_NO_MDN", "WAITING_MDN").contains(result.status())) {
-                    finish(id, "UNCONFIRMED", "997 send delivery uncertain; AS2 event=" + result.id());
+                    finish(id, lease, "UNCONFIRMED", "997 send delivery uncertain; AS2 event=" + result.id());
                     reportFailure(code, "997", "GUIDE_VALIDATE", id, "UNCONFIRMED", "997 send delivery uncertain; AS2 event=" + result.id());
                     return;
                 }
                 replied = true;
             }
             if (guideRejected) {
-                finish(id, "GUIDE_REJECTED", (replied ? "违反伙伴实施指南，已回传 AK5=R 997；" : "违反伙伴实施指南，已拦截标记；") + guideRejectedSummary);
+                finish(id, lease, "GUIDE_REJECTED", (replied ? "违反伙伴实施指南，已回传 AK5=R 997；" : "违反伙伴实施指南，已拦截标记；") + guideRejectedSummary);
                 return;
             }
-            finish(id, replied ? "ACK_SENT" : matched ? "ACK_MATCHED" : "ACK_SKIPPED", replied ? "997 sent with verified MDN; source=" + source : matched ? "Received 997 correlated to outbound group" : "997 is not acknowledged; automatic reply disabled or no matching outgoing group");
+            finish(id, lease, replied ? "ACK_SENT" : matched ? "ACK_MATCHED" : "ACK_SKIPPED", replied ? "997 sent with verified MDN; source=" + source : matched ? "Received 997 correlated to outbound group" : "997 is not acknowledged; automatic reply disabled or no matching outgoing group");
         } catch (Exception e) {
             log.warn("EDI_FAILURE stage=x12-ack partner={} task={} source={} sending={} evidence={}", code, id, source, sending, TechnicalFailure.capture(e));
             String errStatus = sending ? "UNCONFIRMED" : "ACK_ERROR";
             String errMsg = e instanceof IllegalArgumentException || e instanceof IllegalStateException ? Objects.toString(e.getMessage(), "X12 processing failed") : "X12 ACK processing failed; inspect configuration and storage";
-            finish(id, errStatus, errMsg);
+            finish(id, lease, errStatus, errMsg);
             reportFailure(code, "997", "GUIDE_VALIDATE", id, errStatus, errMsg);
         }
     }

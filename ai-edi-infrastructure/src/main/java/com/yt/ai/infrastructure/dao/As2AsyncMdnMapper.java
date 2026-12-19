@@ -3,6 +3,7 @@ package com.yt.ai.infrastructure.dao;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yt.ai.domain.as2.model.As2AsyncMdnModels.AsyncMdnStatus;
+import com.yt.ai.domain.as2.model.As2AsyncMdnModels.MdnOutboxLease;
 import com.yt.ai.domain.as2.model.As2AsyncMdnModels.MdnOutboxStatus;
 import com.yt.ai.domain.as2.model.As2AsyncMdnModels.MdnOutboxTask;
 import com.yt.ai.domain.as2.model.As2AsyncMdnModels.PendingAsyncMdn;
@@ -13,6 +14,7 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import javax.sql.DataSource;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -146,7 +148,7 @@ public class As2AsyncMdnMapper {
                         String headersJson = json.writeValueAsString(task.headers() == null ? Map.of() : task.headers());
                         String bodyBase64 = Base64.getEncoder().encodeToString(task.body() == null ? new byte[0] : task.body());
                         jdbc.update(
-                                "UPDATE edi_as2_mdn_outbox SET callback_url=?,headers_json=?,body_base64=?,status='PENDING',attempts=0,next_attempt_at=?,last_error='',updated_at=? WHERE id=?",
+                                "UPDATE edi_as2_mdn_outbox SET callback_url=?,headers_json=?,body_base64=?,status='PENDING',attempts=0,next_attempt_at=?,last_error='',owner=NULL,lease_until=NULL,updated_at=? WHERE id=?",
                                 task.callbackUrl(),
                                 headersJson,
                                 bodyBase64,
@@ -175,7 +177,7 @@ public class As2AsyncMdnMapper {
 
     public List<MdnOutboxTask> findDueOutbox(long now, int limit) {
         return jdbc.query(
-                "SELECT * FROM edi_as2_mdn_outbox WHERE (status='PENDING' OR (status='SENDING' AND next_attempt_at<=?)) AND next_attempt_at<=? ORDER BY next_attempt_at ASC LIMIT ?",
+                "SELECT * FROM edi_as2_mdn_outbox WHERE ((status='PENDING' AND next_attempt_at<=?) OR (status='SENDING' AND COALESCE(lease_until, next_attempt_at)<=?)) ORDER BY next_attempt_at ASC LIMIT ?",
                 this::outboxRow,
                 now,
                 now,
@@ -183,20 +185,66 @@ public class As2AsyncMdnMapper {
     }
 
     public boolean claimOutbox(String id, long now, long leaseUntil) {
-        return jdbc.update(
-                "UPDATE edi_as2_mdn_outbox SET status='SENDING',next_attempt_at=?,updated_at=? WHERE id=? AND (status='PENDING' OR (status='SENDING' AND next_attempt_at<=?))",
+        return claimOutboxWithLease(id, UUID.randomUUID().toString(), now, leaseUntil).isPresent();
+    }
+
+    public Optional<MdnOutboxLease> claimOutboxWithLease(String id, String owner, long now, long leaseUntil) {
+        // 原始已签 MDN 字节不可变，允许 PENDING 到期或 SENDING 租约过期后按 generation+1 接管重投
+        int updated = jdbc.update(
+                "UPDATE edi_as2_mdn_outbox SET status='SENDING',owner=?,generation=generation+1,lease_until=?,next_attempt_at=?,updated_at=? WHERE id=? AND ((status='PENDING' AND next_attempt_at<=?) OR (status='SENDING' AND COALESCE(lease_until, next_attempt_at)<=?))",
+                owner,
+                leaseUntil,
                 leaseUntil,
                 now,
                 id,
+                now,
+                now);
+        if (updated != 1) {
+            return Optional.empty();
+        }
+        var rows = jdbc.query(
+                "SELECT generation,lease_until FROM edi_as2_mdn_outbox WHERE id=? AND status='SENDING' AND owner=?",
+                (r, n) -> new MdnOutboxLease(id, owner, r.getLong(1), r.getLong(2)),
+                id,
+                owner);
+        return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
+    }
+
+    public boolean renewOutboxLease(MdnOutboxLease lease, long now, long newLeaseUntil) {
+        if (lease == null || lease.owner() == null) {
+            return false;
+        }
+        return jdbc.update(
+                "UPDATE edi_as2_mdn_outbox SET lease_until=?,next_attempt_at=?,updated_at=? WHERE id=? AND status='SENDING' AND owner=? AND generation=? AND lease_until>=?",
+                newLeaseUntil,
+                newLeaseUntil,
+                now,
+                lease.id(),
+                lease.owner(),
+                lease.generation(),
                 now) == 1;
     }
 
     public void completeOutboxSent(String id, int httpStatus, long now) {
         jdbc.update(
-                "UPDATE edi_as2_mdn_outbox SET status='SENT',attempts=attempts+1,http_status=?,last_error='',updated_at=? WHERE id=? AND status='SENDING'",
+                "UPDATE edi_as2_mdn_outbox SET status='SENT',owner=NULL,lease_until=NULL,attempts=attempts+1,http_status=?,last_error='',updated_at=? WHERE id=? AND status='SENDING'",
                 httpStatus,
                 now,
                 id);
+    }
+
+    public boolean completeOutboxSentOwned(MdnOutboxLease lease, int httpStatus, long now) {
+        if (lease == null || lease.owner() == null) {
+            return false;
+        }
+        return jdbc.update(
+                "UPDATE edi_as2_mdn_outbox SET status='SENT',owner=NULL,lease_until=NULL,attempts=attempts+1,http_status=?,last_error='',updated_at=? WHERE id=? AND status='SENDING' AND owner=? AND generation=? AND lease_until>=?",
+                httpStatus,
+                now,
+                lease.id(),
+                lease.owner(),
+                lease.generation(),
+                now) == 1;
     }
 
     public void failOutboxAttempt(
@@ -207,9 +255,9 @@ public class As2AsyncMdnMapper {
             String lastError,
             long nextAttemptAt,
             long now) {
-        MdnOutboxStatus next = attempts >= maxAttempts ? MdnOutboxStatus.FAILED : MdnOutboxStatus.PENDING;
+        MdnOutboxStatus next = nextFailureStatus(attempts, maxAttempts, httpStatus);
         jdbc.update(
-                "UPDATE edi_as2_mdn_outbox SET status=?,attempts=?,http_status=?,last_error=?,next_attempt_at=?,updated_at=? WHERE id=? AND status='SENDING'",
+                "UPDATE edi_as2_mdn_outbox SET status=?,owner=NULL,lease_until=NULL,attempts=?,http_status=?,last_error=?,next_attempt_at=?,updated_at=? WHERE id=? AND status='SENDING'",
                 next.name(),
                 attempts,
                 httpStatus,
@@ -217,6 +265,38 @@ public class As2AsyncMdnMapper {
                 nextAttemptAt,
                 now,
                 id);
+    }
+
+    public boolean failOutboxAttemptOwned(
+            MdnOutboxLease lease,
+            int attempts,
+            int maxAttempts,
+            Integer httpStatus,
+            String lastError,
+            long nextAttemptAt,
+            long now) {
+        if (lease == null || lease.owner() == null) {
+            return false;
+        }
+        MdnOutboxStatus next = nextFailureStatus(attempts, maxAttempts, httpStatus);
+        return jdbc.update(
+                "UPDATE edi_as2_mdn_outbox SET status=?,owner=NULL,lease_until=NULL,attempts=?,http_status=?,last_error=?,next_attempt_at=?,updated_at=? WHERE id=? AND status='SENDING' AND owner=? AND generation=? AND lease_until>=?",
+                next.name(),
+                attempts,
+                httpStatus,
+                truncate(lastError, 1000),
+                nextAttemptAt,
+                now,
+                lease.id(),
+                lease.owner(),
+                lease.generation(),
+                now) == 1;
+    }
+
+    private static MdnOutboxStatus nextFailureStatus(int attempts, int maxAttempts, Integer httpStatus) {
+        // 对端 HTTP 4xx 属于明确拒收，立即转终态 FAILED 停止重试；网络故障或 5xx 允许下一代次退避重投
+        boolean explicitClientReject = httpStatus != null && httpStatus >= 400 && httpStatus < 500;
+        return (explicitClientReject || attempts >= maxAttempts) ? MdnOutboxStatus.FAILED : MdnOutboxStatus.PENDING;
     }
 
     private PendingAsyncMdn pendingRow(ResultSet r, int n) throws SQLException {

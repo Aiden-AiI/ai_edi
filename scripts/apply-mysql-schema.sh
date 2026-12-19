@@ -130,6 +130,7 @@ ORDERED_SQL=(
   "p2-ai.sql"
   "upgrade-p0.sql"
   "upgrade-ma1.sql"
+  "upgrade-mb2.sql"
 )
 
 is_known_version() {
