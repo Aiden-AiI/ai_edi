@@ -104,8 +104,6 @@ public class OpsWorkItemService {
             WorkItemStatus.RESOLVED.name(),
             WorkItemStatus.IGNORED.name());
     private static final Set<String> ALLOWED_VIEWS = Set.of("all", "mine", "unclaimed", "expiring");
-    private static final Pattern PERSISTENCE_CONFIRMED_MARKER = Pattern.compile(
-            "(?i)(OMS_PERSISTENCE_CONFIRMED|\\bconfirmed_receipt\\b(?!\\s*=\\s*false)|\\boms_order_id=[A-Za-z0-9_-]+)");
 
     public enum EvidenceLayerState {
         VERIFIED,
@@ -964,7 +962,8 @@ public class OpsWorkItemService {
 
     /**
      * 关键事实边界：HTTP 2xx / SYNCED、MDN 与 997 均不证明 OMS 已实际落单。
-     * 仅存在人工核对已送达（RECONCILED_DELIVERED）或显式落单回执标记时，才标记 VERIFIED。
+     * 仅存在权威人工核对已送达记录（RECONCILED_DELIVERED 尝试或 Order850Repository.resolve 写入的「人工核对：」前缀）时，
+     * 才标记 VERIFIED；严禁通过自由文本关键字正则推定已落单，避免错误/否定文本误导运营。
      */
     private static EvidenceLayer mapOmsPersistenceLayer(Order850Models.Job job, List<Attempt> attempts) {
         String status = safeTrim(job.status()).toUpperCase(Locale.ROOT);
@@ -985,13 +984,12 @@ public class OpsWorkItemService {
                     parseIsoMs(confirmedAttempt.get().finishedAt()),
                     "attempt:" + confirmedAttempt.get().id());
         }
-        if ("SYNCED".equals(status)
-                && (detail.startsWith("人工核对：") || PERSISTENCE_CONFIRMED_MARKER.matcher(detail).find())) {
+        if ("SYNCED".equals(status) && detail.startsWith("人工核对：")) {
             return new EvidenceLayer(
                     LAYER_OMS_PERSISTENCE,
                     "OMS 落单确认",
                     EvidenceLayerState.VERIFIED,
-                    "已记录权威落单确认证据",
+                    "已记录权威人工核对确认证据",
                     detail,
                     observed,
                     ref);
@@ -1334,7 +1332,8 @@ public class OpsWorkItemService {
             actions.add(new AllowedAction(
                     "OPEN_RECONCILE",
                     "查看对账差异",
-                    "#/reconcile?partner=" + partner,
+                    // 控制台对账视图挂载在异常工单子标签 #/exceptions?tab=reconcile 下，无独立顶层 #/reconcile 路由。
+                    "#/exceptions?tab=reconcile&partner=" + partner,
                     true,
                     null));
         }

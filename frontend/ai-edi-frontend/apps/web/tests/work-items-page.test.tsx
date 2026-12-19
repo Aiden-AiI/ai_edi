@@ -406,6 +406,78 @@ describe("M-B1 Console Foundation & WorkItemsPage", () => {
     expect(screen.queryByRole("heading", { name: "PO-A" })).toBeNull()
   })
 
+  it("aborts in-flight loadMore on partner switch so stale rows never leak into the new list", async () => {
+    const user = userEvent.setup()
+    const itemA1 = makeItem({ workItemId: "wi_a1", partnerCode: "ACME", businessRef: "PO-A1" })
+    const itemA2 = makeItem({ workItemId: "wi_a2", partnerCode: "ACME", businessRef: "PO-A2-STALE" })
+    const itemB1 = makeItem({ workItemId: "wi_b1", partnerCode: "BETA", businessRef: "PO-B1" })
+
+    let resolveStalePage2: ((res: Response) => void) | null = null
+    let loadMoreAborted = false
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        if (url.includes("/api/admin/partners")) {
+          return jsonOk([
+            { partnerCode: "ACME", partnerName: "Acme Corp", status: "ENABLED" },
+            { partnerCode: "BETA", partnerName: "Beta LLC", status: "ENABLED" },
+          ])
+        }
+        if (url.includes("cursor=c_stale")) {
+          init?.signal?.addEventListener("abort", () => {
+            loadMoreAborted = true
+          })
+          return new Promise<Response>((resolve) => {
+            resolveStalePage2 = resolve
+          })
+        }
+        if (url.includes("partner=BETA")) {
+          return jsonOk({
+            items: [itemB1],
+            nextCursor: null,
+            hasMore: false,
+            asOfMs: 1766187000000,
+            counts: { open: 1, inProgress: 0, mine: 0, unclaimed: 0, expiring: 0 },
+          })
+        }
+        return jsonOk({
+          items: [itemA1],
+          nextCursor: "c_stale",
+          hasMore: true,
+          asOfMs: 1766187000000,
+          counts: { open: 2, inProgress: 0, mine: 0, unclaimed: 0, expiring: 0 },
+        })
+      })
+    )
+
+    render(<WorkItemsPage />)
+    await screen.findByRole("button", { name: /PO-A1/ })
+    await user.click(screen.getByRole("button", { name: "加载更多" }))
+    await waitFor(() => expect(resolveStalePage2).not.toBeNull())
+
+    await user.selectOptions(screen.getByLabelText("交易伙伴筛选"), "BETA")
+    await screen.findByRole("button", { name: /PO-B1/ })
+    expect(loadMoreAborted).toBe(true)
+
+    // 即使旧响应在切换后才 resolve，也不得污染新伙伴 BETA 的队列列表。
+    resolveStalePage2!(
+      jsonOk({
+        items: [itemA2],
+        nextCursor: null,
+        hasMore: false,
+        asOfMs: 1766187000000,
+        counts: { open: 2, inProgress: 0, mine: 0, unclaimed: 0, expiring: 0 },
+      })
+    )
+    await Promise.resolve()
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /PO-B1/ })).toBeTruthy()
+      expect(screen.queryByRole("button", { name: /PO-A2-STALE/ })).toBeNull()
+    })
+  })
+
   it("shows quiet retry state on API failure and recovers on retry", async () => {
     const user = userEvent.setup()
     let fail = true

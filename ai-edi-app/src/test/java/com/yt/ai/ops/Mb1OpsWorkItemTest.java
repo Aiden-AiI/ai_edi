@@ -325,11 +325,36 @@ class Mb1OpsWorkItemTest {
         assertEquals(EvidenceLayerState.VERIFIED, confLayers.get("OMS_DELIVERY").state());
         assertEquals(EvidenceLayerState.VERIFIED, confLayers.get("OMS_PERSISTENCE").state());
 
-        // 场景 D：confirmed_receipt=false 反向断言不得误标 VERIFIED
-        WorkItemDetail detailFalse = service.detail(OP_P1, wiFalseFlag.workItemId(), null);
-        Map<String, EvidenceLayer> falseLayers = detailFalse.evidenceLayers().stream()
-                .collect(Collectors.toMap(EvidenceLayer::layer, Function.identity()));
-        assertEquals(EvidenceLayerState.MISSING, falseLayers.get("OMS_PERSISTENCE").state());
+        // 场景 D：自由文本关键字（含否定/伪造/裸 confirmed_receipt=true）均不得冒充权威落单回执
+        for (String untrustedDetail : List.of(
+                "confirmed_receipt=false",
+                "confirmed_receipt=0",
+                "confirmed_receipt: false",
+                "missing confirmed_receipt",
+                "no OMS_PERSISTENCE_CONFIRMED",
+                "oms_order_id=null",
+                "confirmed_receipt=true")) {
+            when(orderRepo.job(jobIdFalseFlag)).thenReturn(new Order850Models.Job(
+                    jobIdFalseFlag, srcId, "P1", "PO-1004", "P", "hash", null, "SYNCED", untrustedDetail, FIXED_NOW.toString()));
+            when(orderRepo.attempts("P1", jobIdFalseFlag)).thenReturn(List.of());
+            WorkItemDetail detailUntrusted = service.detail(OP_P1, wiFalseFlag.workItemId(), null);
+            Map<String, EvidenceLayer> untrustedLayers = detailUntrusted.evidenceLayers().stream()
+                    .collect(Collectors.toMap(EvidenceLayer::layer, Function.identity()));
+            assertEquals(
+                    EvidenceLayerState.MISSING,
+                    untrustedLayers.get("OMS_PERSISTENCE").state(),
+                    "自由文本不得误标 VERIFIED: " + untrustedDetail);
+        }
+
+        // 场景 E：RECONCILE_DIFF 深链必须指向已挂载的 #/exceptions?tab=reconcile&partner=... 路由
+        WorkItemRow wiRec = mapper.upsert(new WorkItemRow(
+                "wi_rec_1", RbacModels.DEFAULT_ORG_ID, "P1", "PROD", SourceType.RECONCILE_DIFF.name(),
+                "rec-deeplink-1", "PO-9001", "850", 1, WorkItemStatus.OPEN.name(), null, null,
+                NOW_MS, NOW_MS, 0L, "对账差异待核销", NOW_MS));
+        WorkItemDetail recDetail = service.detail(OP_P1, wiRec.workItemId(), null);
+        assertTrue(recDetail.allowedActions().stream()
+                .anyMatch(a -> "OPEN_RECONCILE".equals(a.action())
+                        && "#/exceptions?tab=reconcile&partner=P1".equals(a.href())));
     }
 
     @Test

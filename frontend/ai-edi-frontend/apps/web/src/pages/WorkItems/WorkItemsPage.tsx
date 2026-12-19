@@ -257,6 +257,7 @@ export function WorkItemsPage({
   const detailCacheRef = useRef(new Map<string, WorkItemDetail>())
   const baselinePageRef = useRef<WorkItemPage | null>(null)
   const listAbortRef = useRef<AbortController | null>(null)
+  const loadMoreAbortRef = useRef<AbortController | null>(null)
   const detailAbortRef = useRef<AbortController | null>(null)
   const queuePaneRef = useRef<HTMLDivElement>(null)
   const savedScrollTopRef = useRef(0)
@@ -320,7 +321,10 @@ export function WorkItemsPage({
   const loadMore = useCallback(
     async (cursor: string) => {
       if (!cursor || loadingMore) return
+      // 中止上一次分页请求并追踪到 ref，确保切换筛选/伙伴/主体或卸载时旧响应绝不混入当前列表。
+      loadMoreAbortRef.current?.abort()
       const controller = new AbortController()
+      loadMoreAbortRef.current = controller
       setLoadingMore(true)
       try {
         const page = await workItemsApi.list(
@@ -344,6 +348,9 @@ export function WorkItemsPage({
         if (controller.signal.aborted) return
         setListError(errorMessage(e))
       } finally {
+        if (loadMoreAbortRef.current === controller) {
+          loadMoreAbortRef.current = null
+        }
         if (!controller.signal.aborted) setLoadingMore(false)
       }
     },
@@ -354,13 +361,16 @@ export function WorkItemsPage({
     setListReloadTick((t) => t + 1)
   }, [])
 
-  // 首屏与筛选变更拉取列表：异步调度避免 effect 内同步触发 setState。
+  // 首屏与筛选变更拉取列表：异步调度避免 effect 内同步触发 setState，同时中止任何在途 loadMore。
   useEffect(() => {
+    loadMoreAbortRef.current?.abort()
+    loadMoreAbortRef.current = null
     const controller = new AbortController()
     listAbortRef.current?.abort()
     listAbortRef.current = controller
     void Promise.resolve().then(async () => {
       if (controller.signal.aborted) return
+      setLoadingMore(false)
       setListLoading(true)
       setListError("")
       try {
@@ -392,7 +402,11 @@ export function WorkItemsPage({
         if (!controller.signal.aborted) setListLoading(false)
       }
     })
-    return () => controller.abort()
+    return () => {
+      controller.abort()
+      loadMoreAbortRef.current?.abort()
+      loadMoreAbortRef.current = null
+    }
   }, [view, partner, sourceType, status, principalScope, authRev, listReloadTick])
 
   // 后台变更探测：检测到计数或版本变动时仅显示提示条，绝不自动替换用户正在核对的证据。
