@@ -15,13 +15,18 @@ import {
   CANONICAL_EVIDENCE_LAYERS,
   SOURCE_TYPE_LABELS,
   WORK_ITEM_STATUS_LABELS,
+  WorkItemCommandError,
   buildWorkItemsHash,
+  createIdempotencyKey,
   isSafeActionHref,
   mergeWorkItems,
   normalizeEvidenceLayers,
   normalizeWorkItemView,
+  resolveWorkItem,
   workItemsApi,
+  type AllowedCommand,
   type EvidenceLayerState,
+  type ResolutionOutcome,
   type WorkItemCounts,
   type WorkItemDetail,
   type WorkItemPage,
@@ -266,11 +271,60 @@ export function WorkItemsPage({
   const detailHeadingRef = useRef<HTMLHeadingElement>(null)
   const shouldFocusHeadingRef = useRef(false)
   const cacheNamespaceRef = useRef(`${principalScope}|rev:${authRev}|p:${partner}`)
+  const commandAbortRef = useRef<AbortController | null>(null)
+  const commandGenRef = useRef(0)
+  const commandIntentKeyRef = useRef<{ fingerprint: string; key: string } | null>(null)
+  const commandBtnRefs = useRef(new Map<ResolutionOutcome, HTMLButtonElement | null>())
+
+  // 命令状态按主体/认证修订号/伙伴/待办 ID 强隔离，防止切换伙伴后旧反馈残留。
+  const commandScopeKey = `${principalScope}|rev:${authRev}|p:${partner}|id:${selectedId}`
+  const [commandState, setCommandState] = useState<{
+    scopeKey: string
+    pendingOutcome: ResolutionOutcome | null
+    note: string
+    submitting: boolean
+    notice: string
+    error: string
+    errorKind: "conflict" | "stale" | "transient" | "fatal" | null
+  }>({
+    scopeKey: "",
+    pendingOutcome: null,
+    note: "",
+    submitting: false,
+    notice: "",
+    error: "",
+    errorKind: null,
+  })
+  const scopedCommand =
+    commandState.scopeKey === commandScopeKey
+      ? commandState
+      : {
+          scopeKey: commandScopeKey,
+          pendingOutcome: null,
+          note: "",
+          submitting: false,
+          notice: "",
+          error: "",
+          errorKind: null,
+        }
 
   const clearDetailCache = useCallback(() => {
     detailAbortRef.current?.abort()
     detailCacheRef.current.clear()
   }, [])
+
+  // 登录主体、权限范围、令牌、伙伴或当前待办变更时，丢弃旧界面上的在途响应（不假定服务端已取消执行）。
+  useEffect(() => {
+    const scope = commandScopeKey
+    return () => {
+      if (scope) {
+        commandGenRef.current += 1
+        commandAbortRef.current?.abort()
+        commandAbortRef.current = null
+        commandIntentKeyRef.current = null
+      }
+    }
+  }, [commandScopeKey])
 
   // 登录主体、权限范围、令牌或伙伴筛选变更时立即清理详情缓存与基线快照。
   useEffect(() => {
@@ -433,6 +487,196 @@ export function WorkItemsPage({
     bypassDetailCacheRef.current = true
     setDetailReloadTick((t) => t + 1)
   }, [])
+
+  const handleOpenCommand = (cmd: AllowedCommand) => {
+    commandIntentKeyRef.current = null
+    setCommandState({
+      scopeKey: commandScopeKey,
+      pendingOutcome: cmd.outcome,
+      note:
+        scopedCommand.pendingOutcome === cmd.outcome ? scopedCommand.note : "",
+      submitting: false,
+      notice: "",
+      error: "",
+      errorKind: null,
+    })
+  }
+
+  const handleCancelCommand = () => {
+    const outcome = scopedCommand.pendingOutcome
+    commandIntentKeyRef.current = null
+    setCommandState({
+      scopeKey: commandScopeKey,
+      pendingOutcome: null,
+      note: "",
+      submitting: false,
+      notice: "",
+      error: "",
+      errorKind: null,
+    })
+    if (outcome) {
+      requestAnimationFrame(() => commandBtnRefs.current.get(outcome)?.focus())
+    }
+  }
+
+  const handleRefreshAfterConflict = () => {
+    // 412 刷新后强制换发新幂等键，但保留用户已输入的核对依据以免丢失。
+    commandIntentKeyRef.current = null
+    setCommandState((prev) =>
+      prev.scopeKey === commandScopeKey
+        ? { ...prev, error: "", errorKind: null, notice: "" }
+        : prev
+    )
+    refreshDetail()
+  }
+
+  const handleConfirmCommand = async (cmd: AllowedCommand) => {
+    if (!detail || !selectedId || scopedCommand.submitting) return
+    const trimmedNote = scopedCommand.note.trim()
+    if (trimmedNote.length === 0 || scopedCommand.note.length > 500) {
+      setCommandState({
+        ...scopedCommand,
+        scopeKey: commandScopeKey,
+        error: "请填写 1 至 500 字的核对依据后再确认执行。",
+        errorKind: "fatal",
+      })
+      return
+    }
+    const attemptId = selectedAttemptId || detail.attemptId || ""
+    const fingerprint = `${commandScopeKey}|v:${detail.item.sourceVersion}|o:${cmd.outcome}|n:${trimmedNote}|a:${attemptId}`
+    // 同一确认意图（尤其瞬态超时/网络故障重试）严格复用同一 Idempotency-Key。
+    const idempotencyKey =
+      commandIntentKeyRef.current?.fingerprint === fingerprint
+        ? commandIntentKeyRef.current.key
+        : createIdempotencyKey()
+    commandIntentKeyRef.current = { fingerprint, key: idempotencyKey }
+
+    commandAbortRef.current?.abort()
+    const controller = new AbortController()
+    commandAbortRef.current = controller
+    const myGen = ++commandGenRef.current
+    const myScopeKey = commandScopeKey
+    const myActiveScopeKey = activeScopeKey
+
+    setCommandState({
+      ...scopedCommand,
+      scopeKey: myScopeKey,
+      submitting: true,
+      notice: "",
+      error: "",
+      errorKind: null,
+    })
+
+    try {
+      const result = await resolveWorkItem(
+        selectedId,
+        {
+          outcome: cmd.outcome,
+          note: trimmedNote,
+          ...(attemptId ? { attemptId } : {}),
+        },
+        {
+          idempotencyKey,
+          ifMatchVersion: detail.item.sourceVersion,
+          signal: controller.signal,
+        }
+      )
+      if (controller.signal.aborted || myGen !== commandGenRef.current) return
+      commandIntentKeyRef.current = null
+      const summaryText = result.idempotentReplay
+        ? `已按幂等结果返回：${result.message || "核对已完成"}`
+        : result.message || "核对已完成"
+      setCommandState({
+        scopeKey: myScopeKey,
+        pendingOutcome: null,
+        note: "",
+        submitting: false,
+        notice: summaryText,
+        error: "",
+        errorKind: null,
+      })
+      refreshDetail()
+      refreshList()
+    } catch (e) {
+      if (controller.signal.aborted || myGen !== commandGenRef.current) return
+      const err =
+        e instanceof WorkItemCommandError
+          ? e
+          : new WorkItemCommandError(errorMessage(e))
+      if (err.status === 404 || err.status === 403) {
+        commandIntentKeyRef.current = null
+        clearDetailCache()
+        setDetailState({
+          scopeKey: myActiveScopeKey,
+          data: null,
+          loading: false,
+          error: "无法访问该待办或已不存在（请确认当前伙伴范围权限）",
+          denied: true,
+        })
+        setCommandState({
+          scopeKey: myScopeKey,
+          pendingOutcome: null,
+          note: "",
+          submitting: false,
+          notice: "",
+          error: "",
+          errorKind: null,
+        })
+        return
+      }
+      if (err.status === 412) {
+        // 版本冲突保留用户输入的核对依据，提示刷新最新证据后再提交。
+        commandIntentKeyRef.current = null
+        setCommandState({
+          ...scopedCommand,
+          scopeKey: myScopeKey,
+          submitting: false,
+          notice: "",
+          error: "该待办已被他人更新，请刷新后重新核对。",
+          errorKind: "stale",
+        })
+        return
+      }
+      if (err.status === 409) {
+        // 摘要或状态冲突时清除幂等键，避免下次有意重新提交仍复用旧键。
+        commandIntentKeyRef.current = null
+        setCommandState({
+          ...scopedCommand,
+          scopeKey: myScopeKey,
+          submitting: false,
+          notice: "",
+          error: err.message || "当前状态或请求摘要冲突，请刷新后重试。",
+          errorKind: "conflict",
+        })
+        return
+      }
+      if (err.transient) {
+        // 瞬态/超时故障保留原幂等键，确保用户直接重试安全幂等。
+        setCommandState({
+          ...scopedCommand,
+          scopeKey: myScopeKey,
+          submitting: false,
+          notice: "",
+          error: `${err.message || "网络异常或请求超时"}（重试将沿用同一幂等键，可安全重新提交）`,
+          errorKind: "transient",
+        })
+        return
+      }
+      commandIntentKeyRef.current = null
+      setCommandState({
+        ...scopedCommand,
+        scopeKey: myScopeKey,
+        submitting: false,
+        notice: "",
+        error: err.message || "提交被拒绝，请检查输入后重试。",
+        errorKind: "fatal",
+      })
+    } finally {
+      if (commandAbortRef.current === controller) {
+        commandAbortRef.current = null
+      }
+    }
+  }
 
   // 读取 7 层证据详情：缓存键绑定主体、认证修订号、伙伴与尝试 ID。
   useEffect(() => {
@@ -1031,7 +1275,7 @@ export function WorkItemsPage({
               </details>
 
               <section aria-label="安全深链与后续动作">
-                <h3 className="wi-section-title">关联跳转与操作边界</h3>
+                <h3 className="wi-section-title">关联跳转与核对动作</h3>
                 <div className="wi-actions-row">
                   {detail.allowedActions
                     .filter((a) => !a.enabled || isSafeActionHref(a.href))
@@ -1056,8 +1300,149 @@ export function WorkItemsPage({
                       )
                     )}
                 </div>
+
+                {scopedCommand.notice && (
+                  <div className="wi-command-notice" role="status" aria-live="polite">
+                    <span>{scopedCommand.notice}</span>
+                  </div>
+                )}
+
+                {detail.allowedCommands && detail.allowedCommands.length > 0 && (
+                  <div className="mt-3">
+                    <div className="wi-commands-strip" role="group" aria-label="人工核对命令">
+                      {detail.allowedCommands.map((cmd) => (
+                        <Button
+                          key={cmd.outcome}
+                          ref={(el) => {
+                            commandBtnRefs.current.set(cmd.outcome, el)
+                          }}
+                          type="button"
+                          size="sm"
+                          variant={cmd.danger ? "destructive" : "outline"}
+                          disabled={!cmd.enabled || scopedCommand.submitting}
+                          title={cmd.disabledReason || undefined}
+                          onClick={() => handleOpenCommand(cmd)}
+                        >
+                          {cmd.label}
+                          {!cmd.enabled && cmd.disabledReason
+                            ? `（${cmd.disabledReason}）`
+                            : ""}
+                        </Button>
+                      ))}
+                    </div>
+
+                    {scopedCommand.pendingOutcome &&
+                      (() => {
+                        const activeCmd = detail.allowedCommands!.find(
+                          (c) => c.outcome === scopedCommand.pendingOutcome
+                        )
+                        if (!activeCmd) return null
+                        const trimmedLen = scopedCommand.note.trim().length
+                        const remaining = 500 - scopedCommand.note.length
+                        return (
+                          <div
+                            className="wi-confirm-panel"
+                            role="region"
+                            aria-label="两步内联确认"
+                          >
+                            <p className="wi-confirm-summary">
+                              即将执行：<strong>{activeCmd.label}</strong>（对象{" "}
+                              <span className="wi-mono">
+                                {detail.item.businessRef || detail.item.workItemId}
+                              </span>
+                              ，版本 <span className="wi-mono">v{detail.item.sourceVersion}</span>
+                              ）
+                            </p>
+                            <p className="wi-confirm-boundary">
+                              {activeCmd.externalSend
+                                ? "注意：此动作可能触发外发，请确认依据完整。"
+                                : "仅更新本地核对状态，不触发外发。"}
+                            </p>
+                            <label
+                              className="wi-confirm-label"
+                              htmlFor="wi-command-note"
+                            >
+                              <span>核对依据（必填）</span>
+                              <span className="wi-mono">剩余 {remaining} 字</span>
+                            </label>
+                            <textarea
+                              id="wi-command-note"
+                              className="wi-confirm-textarea"
+                              maxLength={500}
+                              value={scopedCommand.note}
+                              disabled={scopedCommand.submitting}
+                              placeholder="请填写权威收单流水、工单号或人工核对说明（1–500 字）"
+                              onChange={(e) => {
+                                const value = e.target.value
+                                setCommandState((prev) => ({
+                                  ...(prev.scopeKey === commandScopeKey
+                                    ? prev
+                                    : scopedCommand),
+                                  scopeKey: commandScopeKey,
+                                  note: value,
+                                  error:
+                                    prev.errorKind === "fatal" ? "" : prev.error,
+                                  errorKind:
+                                    prev.errorKind === "fatal"
+                                      ? null
+                                      : prev.errorKind,
+                                }))
+                              }}
+                            />
+                            {scopedCommand.error && (
+                              <div
+                                className={
+                                  "wi-command-error" +
+                                  (scopedCommand.errorKind === "fatal"
+                                    ? " is-danger"
+                                    : "")
+                                }
+                                role="alert"
+                              >
+                                <span>{scopedCommand.error}</span>
+                                {scopedCommand.errorKind === "stale" && (
+                                  <button
+                                    type="button"
+                                    className="wi-link-btn"
+                                    onClick={handleRefreshAfterConflict}
+                                  >
+                                    刷新最新证据
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                            <div className="wi-confirm-actions">
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant={activeCmd.danger ? "destructive" : "default"}
+                                disabled={
+                                  scopedCommand.submitting ||
+                                  trimmedLen === 0 ||
+                                  remaining < 0
+                                }
+                                onClick={() => void handleConfirmCommand(activeCmd)}
+                              >
+                                {scopedCommand.submitting ? "提交中…" : "确认执行"}
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={scopedCommand.submitting}
+                                onClick={handleCancelCommand}
+                              >
+                                取消
+                              </Button>
+                            </div>
+                          </div>
+                        )
+                      })()}
+                  </div>
+                )}
+
                 <p className="muted mt-2 text-xs">
-                  M-B1 为只读核对视图，核对结论与安全重投将在 M-B2 两步内联确认流开放。
+                  仅在填写核对依据并点击「确认执行」后提交；本地核对命令绝不触发外发。
                 </p>
               </section>
             </>

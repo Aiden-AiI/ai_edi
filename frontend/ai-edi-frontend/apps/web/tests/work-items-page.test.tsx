@@ -513,4 +513,361 @@ describe("M-B1 Console Foundation & WorkItemsPage", () => {
     await user.click(screen.getByRole("button", { name: "重试" }))
     expect(await screen.findByRole("button", { name: /PO-RETRY/ })).toBeTruthy()
   })
+
+  it("requires two-step inline confirmation before POST and resets cleanly on cancel", async () => {
+    const user = userEvent.setup()
+    const item = makeItem({ workItemId: "wi_cmd_1", businessRef: "PO-CMD-1", sourceVersion: 7 })
+    const detail = makeDetail(item, {
+      allowedCommands: [
+        {
+          outcome: "DELIVERED",
+          label: "确认 OMS 已接收",
+          danger: false,
+          requiresNote: true,
+          externalSend: false,
+          enabled: true,
+        },
+        {
+          outcome: "NOT_DELIVERED",
+          label: "确认 OMS 未接收",
+          danger: true,
+          requiresNote: true,
+          externalSend: false,
+          enabled: true,
+        },
+      ],
+    })
+    const postCalls: unknown[] = []
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        const method = (init?.method || "GET").toUpperCase()
+        if (url.includes("/api/admin/partners")) return jsonOk([])
+        if (url.includes("/resolutions") && method === "POST") {
+          postCalls.push({ url, init })
+          return jsonOk({
+            commandId: "cmd_1",
+            workItemId: "wi_cmd_1",
+            outcome: "DELIVERED",
+            idempotentReplay: false,
+            previousStatus: "OPEN",
+            newStatus: "RESOLVED",
+            sourceVersion: 8,
+            externalSend: false,
+            message: "已确认收单",
+            executedAt: 1766187100000,
+          })
+        }
+        if (url.includes("/api/admin/ops/work-items/wi_cmd_1")) return jsonOk(detail)
+        return jsonOk({
+          items: [item],
+          nextCursor: null,
+          hasMore: false,
+          asOfMs: 1766187000000,
+          counts: { open: 1, inProgress: 0, mine: 0, unclaimed: 0, expiring: 0 },
+        })
+      })
+    )
+
+    render(<WorkItemsPage initialId="wi_cmd_1" />)
+    const triggerBtn = await screen.findByRole("button", { name: "确认 OMS 已接收" })
+    await user.click(triggerBtn)
+
+    // 第一步打开内联确认面板，不得直接发 POST，并明示不触发外发。
+    expect(postCalls.length).toBe(0)
+    const panel = screen.getByRole("region", { name: "两步内联确认" })
+    expect(within(panel).getByText("仅更新本地核对状态，不触发外发。")).toBeTruthy()
+    expect(
+      (within(panel).getByRole("button", { name: "确认执行" }) as HTMLButtonElement).disabled
+    ).toBe(true)
+
+    await user.click(within(panel).getByRole("button", { name: "取消" }))
+    expect(screen.queryByRole("region", { name: "两步内联确认" })).toBeNull()
+    expect(postCalls.length).toBe(0)
+  })
+
+  it("sends Idempotency-Key & If-Match, reuses the exact same key on transient retry, and displays replay notice", async () => {
+    const user = userEvent.setup()
+    const item = makeItem({ workItemId: "wi_cmd_2", businessRef: "PO-CMD-2", sourceVersion: 4 })
+    const detail = makeDetail(item, {
+      allowedCommands: [
+        {
+          outcome: "DELIVERED",
+          label: "确认已接收",
+          danger: false,
+          requiresNote: true,
+          externalSend: false,
+          enabled: true,
+        },
+      ],
+    })
+    const recorded: { idempotencyKey: string; ifMatch: string; body: Record<string, unknown> }[] = []
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        const method = (init?.method || "GET").toUpperCase()
+        if (url.includes("/api/admin/partners")) return jsonOk([])
+        if (url.includes("/resolutions") && method === "POST") {
+          const headers = init?.headers as Record<string, string>
+          recorded.push({
+            idempotencyKey: headers["Idempotency-Key"] || "",
+            ifMatch: headers["If-Match"] || "",
+            body: JSON.parse(String(init?.body || "{}")),
+          })
+          if (recorded.length === 1) {
+            return new Response(JSON.stringify({ code: "5000", info: "网关超时" }), {
+              status: 500,
+              headers: { "Content-Type": "application/json" },
+            })
+          }
+          return jsonOk({
+            commandId: "cmd_2",
+            workItemId: "wi_cmd_2",
+            outcome: "DELIVERED",
+            idempotentReplay: true,
+            previousStatus: "OPEN",
+            newStatus: "RESOLVED",
+            sourceVersion: 5,
+            externalSend: false,
+            message: "OMS 已入库",
+            executedAt: 1766187200000,
+          })
+        }
+        if (url.includes("/api/admin/ops/work-items/wi_cmd_2")) return jsonOk(detail)
+        return jsonOk({
+          items: [item],
+          nextCursor: null,
+          hasMore: false,
+          asOfMs: 1766187000000,
+          counts: { open: 1, inProgress: 0, mine: 0, unclaimed: 0, expiring: 0 },
+        })
+      })
+    )
+
+    render(<WorkItemsPage initialId="wi_cmd_2" />)
+    await user.click(await screen.findByRole("button", { name: "确认已接收" }))
+    await user.type(screen.getByLabelText(/核对依据/), "OMS 流水 #8821 已核实")
+    await user.click(screen.getByRole("button", { name: "确认执行" }))
+
+    expect(await screen.findByText(/重试将沿用同一幂等键/)).toBeTruthy()
+    expect(recorded.length).toBe(1)
+    expect(recorded[0]!.ifMatch).toBe("4")
+    expect(recorded[0]!.idempotencyKey).toMatch(/^[A-Za-z0-9._:-]{1,128}$/)
+    expect(recorded[0]!.body).toEqual({
+      outcome: "DELIVERED",
+      note: "OMS 流水 #8821 已核实",
+      attemptId: "att_1",
+    })
+
+    await user.click(screen.getByRole("button", { name: "确认执行" }))
+    expect(await screen.findByText(/已按幂等结果返回：OMS 已入库/)).toBeTruthy()
+    expect(recorded.length).toBe(2)
+    expect(recorded[1]!.idempotencyKey).toBe(recorded[0]!.idempotencyKey)
+    expect(screen.queryByRole("region", { name: "两步内联确认" })).toBeNull()
+  })
+
+  it("handles 412 stale conflict without erasing note and refreshes latest version on demand", async () => {
+    const user = userEvent.setup()
+    let currentVersion = 3
+    const makeVerItem = () =>
+      makeItem({ workItemId: "wi_412", businessRef: "PO-412", sourceVersion: currentVersion })
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        const method = (init?.method || "GET").toUpperCase()
+        if (url.includes("/api/admin/partners")) return jsonOk([])
+        if (url.includes("/resolutions") && method === "POST") {
+          currentVersion = 4
+          return new Response(JSON.stringify({ code: "4012", info: "版本已过期" }), {
+            status: 412,
+            headers: { "Content-Type": "application/json" },
+          })
+        }
+        if (url.includes("/api/admin/ops/work-items/wi_412")) {
+          return jsonOk(
+            makeDetail(makeVerItem(), {
+              allowedCommands: [
+                {
+                  outcome: "RESOLVE_EXCEPTION",
+                  label: "标记已解决",
+                  danger: false,
+                  requiresNote: true,
+                  externalSend: false,
+                  enabled: true,
+                },
+              ],
+            })
+          )
+        }
+        return jsonOk({
+          items: [makeVerItem()],
+          nextCursor: null,
+          hasMore: false,
+          asOfMs: 1766187000000,
+          counts: { open: 1, inProgress: 0, mine: 0, unclaimed: 0, expiring: 0 },
+        })
+      })
+    )
+
+    render(<WorkItemsPage initialId="wi_412" />)
+    await user.click(await screen.findByRole("button", { name: "标记已解决" }))
+    const noteBox = screen.getByLabelText(/核对依据/) as HTMLTextAreaElement
+    await user.type(noteBox, "保留这份人工核对备注")
+    await user.click(screen.getByRole("button", { name: "确认执行" }))
+
+    expect(await screen.findByText("该待办已被他人更新，请刷新后重新核对。")).toBeTruthy()
+    expect(noteBox.value).toBe("保留这份人工核对备注")
+
+    await user.click(screen.getByRole("button", { name: "刷新最新证据" }))
+    await waitFor(() => expect(screen.getByText("v4")).toBeTruthy())
+    expect((screen.getByLabelText(/核对依据/) as HTMLTextAreaElement).value).toBe(
+      "保留这份人工核对备注"
+    )
+  })
+
+  it("clears detail pane cleanly on 404 during resolution", async () => {
+    const user = userEvent.setup()
+    const item = makeItem({ workItemId: "wi_404", businessRef: "PO-404", sourceVersion: 2 })
+    const detail = makeDetail(item, {
+      allowedCommands: [
+        {
+          outcome: "IGNORE_EXCEPTION",
+          label: "忽略此异常",
+          danger: true,
+          requiresNote: true,
+          externalSend: false,
+          enabled: true,
+        },
+      ],
+    })
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        const method = (init?.method || "GET").toUpperCase()
+        if (url.includes("/api/admin/partners")) return jsonOk([])
+        if (url.includes("/resolutions") && method === "POST") {
+          return new Response(JSON.stringify({ code: "4004", info: "不存在" }), {
+            status: 404,
+            headers: { "Content-Type": "application/json" },
+          })
+        }
+        if (url.includes("/api/admin/ops/work-items/wi_404")) return jsonOk(detail)
+        return jsonOk({
+          items: [item],
+          nextCursor: null,
+          hasMore: false,
+          asOfMs: 1766187000000,
+          counts: { open: 1, inProgress: 0, mine: 0, unclaimed: 0, expiring: 0 },
+        })
+      })
+    )
+
+    render(<WorkItemsPage initialId="wi_404" />)
+    await user.click(await screen.findByRole("button", { name: "忽略此异常" }))
+    await user.type(screen.getByLabelText(/核对依据/), "确认重复工单")
+    await user.click(screen.getByRole("button", { name: "确认执行" }))
+
+    expect(await screen.findByText("无法访问该待办")).toBeTruthy()
+    expect(screen.queryByRole("heading", { name: "PO-404" })).toBeNull()
+  })
+
+  it("ignores late resolution responses after switching partner", async () => {
+    const user = userEvent.setup()
+    const itemA = makeItem({ workItemId: "wi_sw_a", partnerCode: "ACME", businessRef: "PO-SW-A" })
+    const itemB = makeItem({ workItemId: "wi_sw_b", partnerCode: "BETA", businessRef: "PO-SW-B" })
+    let resolveInFlight: ((res: Response) => void) | null = null
+    let aborted = false
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        const method = (init?.method || "GET").toUpperCase()
+        if (url.includes("/api/admin/partners")) {
+          return jsonOk([
+            { partnerCode: "ACME", partnerName: "Acme Corp", status: "ENABLED" },
+            { partnerCode: "BETA", partnerName: "Beta LLC", status: "ENABLED" },
+          ])
+        }
+        if (url.includes("/resolutions") && method === "POST") {
+          init?.signal?.addEventListener("abort", () => {
+            aborted = true
+          })
+          return new Promise<Response>((resolve) => {
+            resolveInFlight = resolve
+          })
+        }
+        if (url.includes("/api/admin/ops/work-items/wi_sw_a")) {
+          return jsonOk(
+            makeDetail(itemA, {
+              allowedCommands: [
+                {
+                  outcome: "DELIVERED",
+                  label: "确认已接收",
+                  danger: false,
+                  requiresNote: true,
+                  externalSend: false,
+                  enabled: true,
+                },
+              ],
+            })
+          )
+        }
+        if (url.includes("partner=BETA")) {
+          return jsonOk({
+            items: [itemB],
+            nextCursor: null,
+            hasMore: false,
+            asOfMs: 1766187000000,
+            counts: { open: 1, inProgress: 0, mine: 0, unclaimed: 0, expiring: 0 },
+          })
+        }
+        return jsonOk({
+          items: [itemA],
+          nextCursor: null,
+          hasMore: false,
+          asOfMs: 1766187000000,
+          counts: { open: 1, inProgress: 0, mine: 0, unclaimed: 0, expiring: 0 },
+        })
+      })
+    )
+
+    render(<WorkItemsPage initialId="wi_sw_a" />)
+    await user.click(await screen.findByRole("button", { name: "确认已接收" }))
+    await user.type(screen.getByLabelText(/核对依据/), "在途核对测试")
+    await user.click(screen.getByRole("button", { name: "确认执行" }))
+    await waitFor(() => expect(resolveInFlight).not.toBeNull())
+
+    await user.selectOptions(screen.getByLabelText("交易伙伴筛选"), "BETA")
+    await screen.findByRole("button", { name: /PO-SW-B/ })
+    expect(aborted).toBe(true)
+
+    resolveInFlight!(
+      jsonOk({
+        commandId: "cmd_late",
+        workItemId: "wi_sw_a",
+        outcome: "DELIVERED",
+        idempotentReplay: false,
+        previousStatus: "OPEN",
+        newStatus: "RESOLVED",
+        sourceVersion: 4,
+        externalSend: false,
+        message: "ACME-STALE-MSG",
+        executedAt: 1766187300000,
+      })
+    )
+    await Promise.resolve()
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /PO-SW-B/ })).toBeTruthy()
+      expect(screen.queryByText(/ACME-STALE-MSG/)).toBeNull()
+    })
+  })
 })

@@ -2612,6 +2612,108 @@ a {
   cursor: not-allowed;
 }
 
+/* M-B2c 两步内联确认条（扁平发丝边框，无弹窗堆叠） */
+.wi-commands-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.wi-confirm-panel {
+  margin-top: 10px;
+  padding: 14px;
+  border: 1px solid var(--cp-hairline);
+  border-radius: 8px;
+  background: var(--cp-surface-mist);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.wi-confirm-summary {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--cp-ink);
+}
+
+.wi-confirm-boundary {
+  font-size: 11.5px;
+  color: var(--cp-ink-muted);
+}
+
+.wi-confirm-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--cp-ink-secondary);
+}
+
+.wi-confirm-textarea {
+  width: 100%;
+  min-height: 76px;
+  padding: 8px 10px;
+  border: 1px solid var(--cp-border);
+  border-radius: 7px;
+  background: var(--cp-surface);
+  color: var(--cp-ink);
+  font-size: 12.5px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.wi-confirm-textarea:focus-visible {
+  outline: 2px solid var(--cp-primary);
+  outline-offset: 1px;
+}
+
+.wi-confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.wi-command-notice {
+  margin-top: 10px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--cp-ok-border);
+  background: var(--cp-ok-bg);
+  color: var(--cp-ok);
+  font-size: 12.5px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.wi-command-error {
+  margin-top: 10px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--cp-warn-border);
+  background: var(--cp-warn-bg);
+  color: var(--cp-warn);
+  font-size: 12.5px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.wi-command-error.is-danger {
+  border-color: var(--cp-danger-border);
+  background: var(--cp-danger-bg);
+  color: var(--cp-danger);
+}
+
 .wi-empty-state {
   padding: 36px 20px;
   text-align: center;
