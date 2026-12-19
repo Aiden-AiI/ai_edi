@@ -124,11 +124,36 @@ public final class ReconcileModels {
             Map<String, Long> byRule,
             ReconcileReport latestReport) {}
 
+    public record ReconcileCheckpoint(
+            String jobKey,
+            String orgId,
+            long windowStart,
+            long windowEnd,
+            Long cursorReceivedAt,
+            String cursorId,
+            long processedOrders,
+            long processed997,
+            String status,
+            long updatedAt) {}
+
     public record ScanResult(
             int scannedOrders,
             int scanned997,
             int openedIssues,
             int refreshedIssues,
             int autoResolvedIssues,
-            long finishedAt) {}
+            long finishedAt,
+            String coverageStatus,
+            long legacyNullReceivedAtCount,
+            boolean pausedAtBudget) {
+        public ScanResult(
+                int scannedOrders,
+                int scanned997,
+                int openedIssues,
+                int refreshedIssues,
+                int autoResolvedIssues,
+                long finishedAt) {
+            this(scannedOrders, scanned997, openedIssues, refreshedIssues, autoResolvedIssues, finishedAt, "COMPLETE", 0L, false);
+        }
+    }
 }

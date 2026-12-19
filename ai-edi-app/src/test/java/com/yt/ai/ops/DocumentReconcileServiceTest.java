@@ -1,8 +1,10 @@
 package com.yt.ai.ops;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
@@ -116,8 +118,11 @@ class DocumentReconcileServiceTest {
         IOrder856Repository order856 = mock(IOrder856Repository.class);
         IInvoice810Repository invoice810 = mock(IInvoice810Repository.class);
 
-        when(order850.receivedJobs(isNull(), anyLong(), anyLong(), isNull(), eq(1), eq(100)))
-                .thenReturn(new IOrder850Repository.Page<>(List.of(overdueOrder, mismatchOrder), 2, 1, 100, Map.of()));
+        when(order850.scanReceivedByCursor(anyLong(), anyLong(), isNull(), eq(""), anyInt()))
+                .thenReturn(List.of(
+                        new IOrder850Repository.ReceivedCursorItem(overdueOrder, fourDaysAgo.toEpochMilli()),
+                        new IOrder850Repository.ReceivedCursorItem(mismatchOrder, fourDaysAgo.toEpochMilli() + 1000L)));
+        when(order850.countLegacyMissingReceivedAt()).thenReturn(0L);
         when(order850.shipmentOrders(anyList()))
                 .thenReturn(List.of(new IOrder850Repository.ShipmentOrder(mismatchOrder, SOURCE_XML_PO1)));
 
@@ -196,8 +201,9 @@ class DocumentReconcileServiceTest {
                         new com.yt.ai.infrastructure.dao.Order850Mapper(ds, mapper, true)));
         var repo = new DocumentReconcileRepository(new DocumentReconcileMapper(ds, mapper, true));
         IOrder850Repository order850 = mock(IOrder850Repository.class);
-        when(order850.receivedJobs(isNull(), anyLong(), anyLong(), isNull(), org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.anyInt()))
-                .thenReturn(new IOrder850Repository.Page<>(List.of(), 0, 1, 100, Map.of()));
+        when(order850.scanReceivedByCursor(anyLong(), anyLong(), isNull(), eq(""), anyInt()))
+                .thenReturn(List.of());
+        when(order850.countLegacyMissingReceivedAt()).thenReturn(0L);
         var service = new DocumentReconcileService(
                 repo, order850, mock(IOrder855Repository.class), mock(IOrder856Repository.class),
                 mock(IInvoice810Repository.class), null, null, null, mapper, Clock.systemUTC());

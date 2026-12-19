@@ -107,6 +107,17 @@ public class Order850Repository implements IOrder850Repository {
     }
 
     @Override
+    public List<ReceivedCursorItem> scanReceivedByCursor(
+            long windowStartMs, long windowEndMs, Long cursorReceivedAt, String cursorId, int limit) {
+        return mapper.scanReceivedByCursor(windowStartMs, windowEndMs, cursorReceivedAt, cursorId, limit);
+    }
+
+    @Override
+    public long countLegacyMissingReceivedAt() {
+        return mapper.countLegacyMissingReceivedAt();
+    }
+
+    @Override
     public Page<Order850Models.Source> sources(String partner, int page, int size) {
         return mapper.sources(partner, page, size);
     }

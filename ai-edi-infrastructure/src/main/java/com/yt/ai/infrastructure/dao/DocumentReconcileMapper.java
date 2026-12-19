@@ -5,6 +5,7 @@ import com.yt.ai.domain.reconcile.adapter.repository.IDocumentReconcileRepositor
 import com.yt.ai.domain.reconcile.adapter.repository.IDocumentReconcileRepository.UpsertIssueResult;
 import com.yt.ai.domain.reconcile.model.ReconcileModels.Expected997Anomaly;
 import com.yt.ai.domain.reconcile.model.ReconcileModels.IssueStatus;
+import com.yt.ai.domain.reconcile.model.ReconcileModels.ReconcileCheckpoint;
 import com.yt.ai.domain.reconcile.model.ReconcileModels.ReconcileIssue;
 import com.yt.ai.domain.reconcile.model.ReconcileModels.ReconcileIssuePage;
 import com.yt.ai.domain.reconcile.model.ReconcileModels.ReconcileIssueQuery;
@@ -142,10 +143,38 @@ public class DocumentReconcileMapper {
     }
 
     public int autoResolveStale(String orgId, Set<String> activeKeys, Set<String> evaluatedOrderIds, long nowMs) {
+        return autoResolveStale(orgId, activeKeys, evaluatedOrderIds, true, nowMs);
+    }
+
+    public int autoResolveStale(
+            String orgId, Set<String> activeKeys, Set<String> evaluatedOrderIds, boolean sweep997, long nowMs) {
         List<ReconcileIssue> open = jdbc.query(
                 "SELECT * FROM edi_doc_reconcile_issue WHERE org_id=? AND status='OPEN'",
                 this::mapIssue,
                 orgId);
+        Map<String, String> ackStatusById = new java.util.HashMap<>();
+        if (sweep997) {
+            List<String> ackIds = open.stream()
+                    .filter(issue -> issue.ruleCode() == ReconcileRuleCode.X12_997_OVERDUE_OR_REJECTED)
+                    .map(ReconcileIssue::sourceRefId)
+                    .filter(id -> id != null && !id.isBlank())
+                    .distinct()
+                    .toList();
+            // 批量 IN 查询（每批 <= 1000）替代循环单条查询 997 状态，消除 N+1
+            for (int start = 0; start < ackIds.size(); start += 1000) {
+                List<String> batch = ackIds.subList(start, Math.min(ackIds.size(), start + 1000));
+                try {
+                    jdbc.query(
+                            "SELECT id, status FROM edi_x12_ack_expected WHERE id IN (" + placeholders(batch.size()) + ")",
+                            rs -> {
+                                ackStatusById.put(rs.getString("id"), rs.getString("status"));
+                            },
+                            batch.toArray());
+                } catch (DataAccessException ignored) {
+                    // 独立单测库缺少 edi_x12_ack_expected 时安全降级为不自动核销 997
+                }
+            }
+        }
         int resolved = 0;
         for (ReconcileIssue issue : open) {
             String key = DocumentReconcilePolicy.issueCompositeKey(
@@ -155,16 +184,11 @@ public class DocumentReconcileMapper {
             }
             boolean shouldResolve = false;
             if (issue.ruleCode() == ReconcileRuleCode.X12_997_OVERDUE_OR_REJECTED) {
-                try {
-                    List<String> ackStatuses = jdbc.queryForList(
-                            "SELECT status FROM edi_x12_ack_expected WHERE id=?",
-                            String.class,
-                            issue.sourceRefId());
-                    if (!ackStatuses.isEmpty() && Set.of("ACK_RECEIVED", "NOT_REQUIRED").contains(ackStatuses.get(0))) {
+                if (sweep997) {
+                    String ackStatus = ackStatusById.get(issue.sourceRefId());
+                    if (ackStatus != null && Set.of("ACK_RECEIVED", "NOT_REQUIRED").contains(ackStatus)) {
                         shouldResolve = true;
                     }
-                } catch (DataAccessException ignored) {
-                    shouldResolve = false;
                 }
             } else if (evaluatedOrderIds != null && evaluatedOrderIds.contains(issue.sourceRefId())) {
                 shouldResolve = true;
@@ -339,6 +363,129 @@ public class DocumentReconcileMapper {
             // Standalone unit tests without x12_ack table degrade cleanly.
             return List.of();
         }
+    }
+
+    public List<Expected997Anomaly> find997AnomaliesByCursor(
+            long nowMs, long sinceMs, Long cursorUpdatedAt, String cursorId, int limit) {
+        int safeLimit = Math.min(500, Math.max(1, limit));
+        StringBuilder sql = new StringBuilder(
+                "SELECT id, partner_code, event_id, functional_id, group_control, usage_indicator, status, detail, due_at, updated_at "
+                        + "FROM edi_x12_ack_expected "
+                        + "WHERE updated_at >= ? AND ("
+                        + "status IN ('ACK_TIMEOUT', 'ACK_REJECTED', 'ACK_PARTIAL', 'ACK_ACCEPTED_WITH_ERRORS') "
+                        + "OR (status = 'WAITING_997' AND due_at > 0 AND due_at < ?))");
+        List<Object> args = new ArrayList<>();
+        args.add(sinceMs);
+        args.add(nowMs);
+        if (cursorUpdatedAt != null) {
+            sql.append(" AND (updated_at > ? OR (updated_at = ? AND id > ?))");
+            args.add(cursorUpdatedAt);
+            args.add(cursorUpdatedAt);
+            args.add(cursorId == null ? "" : cursorId);
+        }
+        sql.append(" ORDER BY updated_at ASC, id ASC LIMIT ?");
+        args.add(safeLimit);
+        try {
+            return jdbc.query(
+                    sql.toString(),
+                    (rs, rowNum) -> new Expected997Anomaly(
+                            rs.getString("id"),
+                            rs.getString("partner_code"),
+                            Objects.toString(rs.getString("event_id"), ""),
+                            Objects.toString(rs.getString("functional_id"), ""),
+                            Objects.toString(rs.getString("group_control"), ""),
+                            Objects.toString(rs.getString("usage_indicator"), "P"),
+                            Objects.toString(rs.getString("status"), ""),
+                            Objects.toString(rs.getString("detail"), ""),
+                            rs.getLong("due_at"),
+                            rs.getLong("updated_at")),
+                    args.toArray());
+        } catch (DataAccessException ex) {
+            // 独立单测库缺少 x12_ack 表时安全降级为空列表
+            return List.of();
+        }
+    }
+
+    public Optional<ReconcileCheckpoint> findCheckpoint(String jobKey) {
+        List<ReconcileCheckpoint> rows = jdbc.query(
+                "SELECT job_key, org_id, window_start, window_end, cursor_received_at, cursor_id, processed_orders, processed_997, status, updated_at "
+                        + "FROM edi_doc_reconcile_checkpoint WHERE job_key=?",
+                (rs, rowNum) -> {
+                    long raw = rs.getLong("cursor_received_at");
+                    Long cursorAt = rs.wasNull() ? null : raw;
+                    return new ReconcileCheckpoint(
+                            rs.getString("job_key"),
+                            rs.getString("org_id"),
+                            rs.getLong("window_start"),
+                            rs.getLong("window_end"),
+                            cursorAt,
+                            Objects.toString(rs.getString("cursor_id"), ""),
+                            rs.getLong("processed_orders"),
+                            rs.getLong("processed_997"),
+                            rs.getString("status"),
+                            rs.getLong("updated_at"));
+                },
+                jobKey);
+        return rows.stream().findFirst();
+    }
+
+    public void saveCheckpoint(ReconcileCheckpoint ckpt) {
+        int updated = jdbc.update(
+                "UPDATE edi_doc_reconcile_checkpoint SET org_id=?, window_start=?, window_end=?, "
+                        + "cursor_received_at=?, cursor_id=?, processed_orders=?, processed_997=?, status=?, updated_at=? "
+                        + "WHERE job_key=?",
+                ckpt.orgId(),
+                ckpt.windowStart(),
+                ckpt.windowEnd(),
+                ckpt.cursorReceivedAt(),
+                ckpt.cursorId() == null ? "" : ckpt.cursorId(),
+                ckpt.processedOrders(),
+                ckpt.processed997(),
+                ckpt.status(),
+                ckpt.updatedAt(),
+                ckpt.jobKey());
+        if (updated == 0) {
+            try {
+                jdbc.update(
+                        "INSERT INTO edi_doc_reconcile_checkpoint "
+                                + "(job_key, org_id, window_start, window_end, cursor_received_at, cursor_id, processed_orders, processed_997, status, updated_at) "
+                                + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        ckpt.jobKey(),
+                        ckpt.orgId(),
+                        ckpt.windowStart(),
+                        ckpt.windowEnd(),
+                        ckpt.cursorReceivedAt(),
+                        ckpt.cursorId() == null ? "" : ckpt.cursorId(),
+                        ckpt.processedOrders(),
+                        ckpt.processed997(),
+                        ckpt.status(),
+                        ckpt.updatedAt());
+            } catch (DuplicateKeyException dup) {
+                jdbc.update(
+                        "UPDATE edi_doc_reconcile_checkpoint SET org_id=?, window_start=?, window_end=?, "
+                                + "cursor_received_at=?, cursor_id=?, processed_orders=?, processed_997=?, status=?, updated_at=? "
+                                + "WHERE job_key=?",
+                        ckpt.orgId(),
+                        ckpt.windowStart(),
+                        ckpt.windowEnd(),
+                        ckpt.cursorReceivedAt(),
+                        ckpt.cursorId() == null ? "" : ckpt.cursorId(),
+                        ckpt.processedOrders(),
+                        ckpt.processed997(),
+                        ckpt.status(),
+                        ckpt.updatedAt(),
+                        ckpt.jobKey());
+            }
+        }
+    }
+
+    public Optional<ReconcileReport> findDailyReport(String orgId, String reportDate) {
+        List<ReconcileReport> rows = jdbc.query(
+                "SELECT * FROM edi_doc_reconcile_report WHERE org_id=? AND report_date=?",
+                this::mapReport,
+                orgId,
+                reportDate);
+        return rows.stream().findFirst();
     }
 
     public ReconcileReport upsertDailyReport(ReconcileReport report) {

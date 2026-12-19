@@ -309,7 +309,9 @@ public class Order850Mapper {
         }
         var args = new ArrayList<Object>();
         String w = where(partner, status, null, args, allowedPartners);
-        w += " AND EXISTS (SELECT 1 FROM edi_event_order_link l JOIN edi_as2_event_index e ON e.id=l.event_id WHERE l.order_id=edi_850_job.order_id AND e.partner_code=edi_850_job.partner_code AND e.direction='IN' AND e.event_time>=? AND e.event_time<=?)";
+        // 关联 edi_as2_event_index 时必须匹配 usage_indicator（兼容 H2 MODE=MySQL 与 MySQL 8，避免 JSON_UNQUOTE 兼容性报错），防止 T/P 同单号串单；
+        // 当历史事件未写入 usageIndicator 字段时保留向后兼容。
+        w += " AND EXISTS (SELECT 1 FROM edi_event_order_link l JOIN edi_as2_event_index e ON e.id=l.event_id WHERE l.order_id=edi_850_job.order_id AND e.partner_code=edi_850_job.partner_code AND e.direction='IN' AND e.event_time>=? AND e.event_time<=? AND (e.event_json LIKE CONCAT('%\"usageIndicator\":\"', edi_850_job.usage_indicator, '\"%') OR e.event_json LIKE CONCAT('%\"usageIndicator\": \"', edi_850_job.usage_indicator, '\"%') OR (e.event_json IS NOT NULL AND e.event_json NOT LIKE '%\"usageIndicator\"%')))";
         args.add(start);
         args.add(end);
         long total = jdbc.queryForObject("SELECT COUNT(*) FROM edi_850_job" + w, Long.class, args.toArray());
@@ -321,6 +323,38 @@ public class Order850Mapper {
         args.add((long) (page - 1) * size);
         var items = jdbc.query("SELECT * FROM edi_850_job" + w + " ORDER BY updated_at DESC,id DESC LIMIT ? OFFSET ?", (rs, n) -> job(rs), args.toArray());
         return new Page<>(items, total, page, size, counts);
+    }
+
+    /**
+     * 基于不可变 (received_at, id) 的键集游标分页扫描（匹配 idx_850_job_recv_cursor），
+     * 严禁用 updated_at 冒充 received_at。
+     */
+    public List<com.yt.ai.domain.order.adapter.repository.IOrder850Repository.ReceivedCursorItem> scanReceivedByCursor(
+            long windowStartMs, long windowEndMs, Long cursorReceivedAt, String cursorId, int limit) {
+        int safeLimit = Math.min(1000, Math.max(1, limit));
+        StringBuilder sql = new StringBuilder(
+                "SELECT * FROM edi_850_job WHERE received_at IS NOT NULL AND received_at>=? AND received_at<=?");
+        List<Object> args = new ArrayList<>();
+        args.add(windowStartMs);
+        args.add(windowEndMs);
+        if (cursorReceivedAt != null) {
+            sql.append(" AND (received_at>? OR (received_at=? AND id>?))");
+            args.add(cursorReceivedAt);
+            args.add(cursorReceivedAt);
+            args.add(cursorId == null ? "" : cursorId);
+        }
+        sql.append(" ORDER BY received_at ASC, id ASC LIMIT ?");
+        args.add(safeLimit);
+        return jdbc.query(
+                sql.toString(),
+                (rs, n) -> new com.yt.ai.domain.order.adapter.repository.IOrder850Repository.ReceivedCursorItem(
+                        job(rs), rs.getLong("received_at")),
+                args.toArray());
+    }
+
+    public long countLegacyMissingReceivedAt() {
+        Long count = jdbc.queryForObject("SELECT COUNT(*) FROM edi_850_job WHERE received_at IS NULL", Long.class);
+        return count == null ? 0L : count;
     }
 
     public Page<Order850Models.Source> sources(String partner, int page, int size) {

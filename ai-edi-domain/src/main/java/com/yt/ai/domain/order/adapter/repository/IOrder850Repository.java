@@ -54,9 +54,19 @@ public interface IOrder850Repository {
                 .filter(j -> orderId.equals(j.orderId()))
                 .toList();
     }
+    public record ReceivedCursorItem(Order850Models.Job job, long receivedAt) {}
     Page<Order850Models.Job> receivedJobs(String partner, long start, long end, String status, int page, int size);
     default Page<Order850Models.Job> receivedJobs(String partner, long start, long end, String status, int page, int size, java.util.Set<String> allowedPartners) {
         return receivedJobs(partner, start, end, status, page, size);
+    }
+    /** 按不可变 (received_at, id) 二元游标升序分页拉取订单；绝不使用 updated_at 替代 received_at。 */
+    default List<ReceivedCursorItem> scanReceivedByCursor(
+            long windowStartMs, long windowEndMs, Long cursorReceivedAt, String cursorId, int limit) {
+        return List.of();
+    }
+    /** 统计 received_at 为空的历史存量订单数，供对账报告诚实标注覆盖缺口。 */
+    default long countLegacyMissingReceivedAt() {
+        return 0L;
     }
     Page<Order850Models.Source> sources(String partner, int page, int size);
     default Page<Order850Models.Source> sources(String partner, int page, int size, java.util.Set<String> allowedPartners) {

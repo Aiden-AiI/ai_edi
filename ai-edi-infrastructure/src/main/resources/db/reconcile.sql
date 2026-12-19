@@ -38,3 +38,16 @@ CREATE TABLE IF NOT EXISTS edi_doc_reconcile_report (
  UNIQUE KEY uk_reconcile_report_date (org_id, report_date),
  INDEX idx_reconcile_report_time (org_id, created_at)
 );
+CREATE TABLE IF NOT EXISTS edi_doc_reconcile_checkpoint (
+ job_key VARCHAR(64) PRIMARY KEY,
+ org_id VARCHAR(64) NOT NULL DEFAULT 'default',
+ window_start BIGINT NOT NULL,
+ window_end BIGINT NOT NULL,
+ cursor_received_at BIGINT,
+ cursor_id VARCHAR(128) NOT NULL DEFAULT '',
+ processed_orders BIGINT NOT NULL DEFAULT 0,
+ processed_997 BIGINT NOT NULL DEFAULT 0,
+ status VARCHAR(16) NOT NULL,
+ updated_at BIGINT NOT NULL,
+ INDEX idx_reconcile_ckpt_org_status (org_id, status, updated_at)
+);

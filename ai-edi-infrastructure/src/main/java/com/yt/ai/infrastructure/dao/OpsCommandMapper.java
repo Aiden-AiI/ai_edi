@@ -144,7 +144,7 @@ public class OpsCommandMapper {
         return jdbc.update(
                 "UPDATE edi_ops_work_item "
                         + "SET status=?, assignee=?, due_at=?, source_version=source_version+1, updated_at=? "
-                        + "WHERE org_id=? AND work_item_id=? AND source_version=?",
+                        + "WHERE org_id=? AND work_item_id=? AND source_version=? AND status IN ('OPEN','IN_PROGRESS')",
                 ps -> {
                     ps.setString(1, nextStatus);
                     setNullableString(ps, 2, assignee);

@@ -131,6 +131,7 @@ ORDERED_SQL=(
   "upgrade-p0.sql"
   "upgrade-ma1.sql"
   "upgrade-mb2.sql"
+  "upgrade-mb3.sql"
 )
 
 is_known_version() {

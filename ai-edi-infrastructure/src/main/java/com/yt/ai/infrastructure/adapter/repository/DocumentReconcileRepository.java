@@ -3,6 +3,7 @@ package com.yt.ai.infrastructure.adapter.repository;
 import com.yt.ai.domain.reconcile.adapter.repository.IDocumentReconcileRepository;
 import com.yt.ai.domain.reconcile.adapter.repository.IDocumentReconcileRepository.PartnerOrderKey;
 import com.yt.ai.domain.reconcile.model.ReconcileModels.Expected997Anomaly;
+import com.yt.ai.domain.reconcile.model.ReconcileModels.ReconcileCheckpoint;
 import com.yt.ai.domain.reconcile.model.ReconcileModels.ReconcileIssue;
 import com.yt.ai.domain.reconcile.model.ReconcileModels.ReconcileIssuePage;
 import com.yt.ai.domain.reconcile.model.ReconcileModels.ReconcileIssueQuery;
@@ -40,6 +41,12 @@ public class DocumentReconcileRepository implements IDocumentReconcileRepository
     }
 
     @Override
+    public int autoResolveStale(
+            String orgId, Set<String> activeKeys, Set<String> evaluatedOrderIds, boolean sweep997, long nowMs) {
+        return mapper.autoResolveStale(orgId, activeKeys, evaluatedOrderIds, sweep997, nowMs);
+    }
+
+    @Override
     public Optional<ReconcileIssue> findIssue(String orgId, String id) {
         return mapper.findIssue(orgId, id);
     }
@@ -67,6 +74,27 @@ public class DocumentReconcileRepository implements IDocumentReconcileRepository
     @Override
     public List<Expected997Anomaly> find997Anomalies(long nowMs, long sinceMs, int limit) {
         return mapper.find997Anomalies(nowMs, sinceMs, limit);
+    }
+
+    @Override
+    public List<Expected997Anomaly> find997AnomaliesByCursor(
+            long nowMs, long sinceMs, Long cursorUpdatedAt, String cursorId, int limit) {
+        return mapper.find997AnomaliesByCursor(nowMs, sinceMs, cursorUpdatedAt, cursorId, limit);
+    }
+
+    @Override
+    public Optional<ReconcileCheckpoint> findCheckpoint(String jobKey) {
+        return mapper.findCheckpoint(jobKey);
+    }
+
+    @Override
+    public void saveCheckpoint(ReconcileCheckpoint checkpoint) {
+        mapper.saveCheckpoint(checkpoint);
+    }
+
+    @Override
+    public Optional<ReconcileReport> findDailyReport(String orgId, String reportDate) {
+        return mapper.findDailyReport(orgId, reportDate);
     }
 
     @Override

@@ -91,6 +91,15 @@ public class Order850Database  {
         return repository.receivedJobs(partner, start, end, status, page, size, allowedPartners);
     }
 
+    public List<IOrder850Repository.ReceivedCursorItem> scanReceivedByCursor(
+            long windowStartMs, long windowEndMs, Long cursorReceivedAt, String cursorId, int limit) {
+        return repository.scanReceivedByCursor(windowStartMs, windowEndMs, cursorReceivedAt, cursorId, limit);
+    }
+
+    public long countLegacyMissingReceivedAt() {
+        return repository.countLegacyMissingReceivedAt();
+    }
+
     public Page<Order850Models.Source> sources(String partner, int page, int size) {
         return repository.sources(partner, page, size);
     }
