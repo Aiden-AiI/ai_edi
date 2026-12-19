@@ -19,6 +19,7 @@ const MessagesPage = lazy(pageModules["messages"])
 const MonitoringPage = lazy(pageModules["monitoring"])
 const ExceptionsPage = lazy(pageModules["exceptions"])
 const WorkItemsPage = lazy(pageModules["work-items"])
+const CustomReconcilePage = lazy(pageModules["custom-reconcile"])
 const AlertsPage = lazy(pageModules["alerts"])
 const AiSettingsPage = lazy(pageModules["ai-settings"])
 const AiAnalysisPage = lazy(pageModules["ai-analysis"])
@@ -148,6 +149,11 @@ export function App() {
             initialView={route.view}
             initialSourceType={route.sourceType}
             initialStatus={route.status}
+          />
+        ) : path === "custom-reconcile" ? (
+          <CustomReconcilePage
+            initialPartner={route.partner}
+            initialRunId={route.id}
           />
         ) : path === "alerts" ? (
           <AlertsPage />

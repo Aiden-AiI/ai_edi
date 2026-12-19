@@ -66,6 +66,11 @@ export const pageModules = {
       default: m.WorkItemsPage,
     }))
   ),
+  "custom-reconcile": once(() =>
+    import("@/pages/CustomReconcile/CustomReconcilePage").then((m) => ({
+      default: m.CustomReconcilePage,
+    }))
+  ),
   alerts: once(() =>
     import("@/pages/Alerts/AlertsPage").then((m) => ({
       default: m.AlertsPage,

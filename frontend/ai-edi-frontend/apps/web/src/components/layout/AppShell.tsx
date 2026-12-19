@@ -15,6 +15,7 @@ export const navigation: [string, string, string][] = [
   // 4 个核心工作区（对齐 24-CONSOLE-UI-DESIGN-SPEC §2；默认落点保持 dashboard）
   ["dashboard", "运行概览", "工作台"],
   ["work-items", "我的待办", "工作台"],
+  ["custom-reconcile", "业务对账", "工作台"],
   ["monitoring", "运行监控", "工作台"],
   ["exceptions", "异常中心", "工作台"],
   ["alerts", "告警与证书", "工作台"],
@@ -38,6 +39,7 @@ function NavIcon({ page }: { page: string }) {
   const paths: Record<string, string> = {
     dashboard: "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
     "work-items": "M4 6h16 M4 12h10 M4 18h10 M16 14l2 2 4-4",
+    "custom-reconcile": "M4 7h10 M4 12h7 M4 17h10 M17 7v10 M14 14l3 3 3-3",
     messages: "M5 3h14v18H5z M8 8h8 M8 12h8 M8 16h5",
     "order-sync": "M4 5h16v14H4z M8 9h8 M8 13h5",
     confirmations: "M5 3h14v18H5z M8 8h8 M8 14l3 3 5-6",

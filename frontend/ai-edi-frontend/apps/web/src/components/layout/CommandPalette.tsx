@@ -103,6 +103,15 @@ export function CommandPalette({
         route: "work-items",
       },
       {
+        id: "act:custom-reconcile",
+        group: "快捷操作",
+        label: "打开自定义业务对账",
+        subtitle: "工作台 · 方案版本、离线试算与差异核销",
+        keywords: "对账 业务对账 custom reconcile diff 差异",
+        href: "#/custom-reconcile",
+        route: "custom-reconcile",
+      },
+      {
         id: "act:exceptions",
         group: "快捷操作",
         label: "排查待处理异常单",
