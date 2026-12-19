@@ -32,6 +32,11 @@ public class Order850Repository implements IOrder850Repository {
     }
 
     @Override
+    public List<Order850Models.Job> jobsByIds(List<String> ids) {
+        return mapper.jobsByIds(ids);
+    }
+
+    @Override
     public Order850Models.Job lockedJob(String id) {
         return mapper.lockedJob(id);
     }
@@ -206,7 +211,7 @@ public class Order850Repository implements IOrder850Repository {
     @Override
     public void finishJobs(List<Order850Models.Job> jobs, String owner, String status, String detail) {
         transaction(() -> {
-            for (var job:jobs) mapper.finishOwnedJob(job.id(),owner,status,detail,System.currentTimeMillis());
+            updateOwnedJobsWithObservability(jobs, owner, status, detail, System.currentTimeMillis());
             return null;
         });
     }
@@ -215,12 +220,32 @@ public class Order850Repository implements IOrder850Repository {
         // 批次任务终态与 Attempt 终态必须在同一事务提交，防止 Attempt 滞留 DISPATCHING 永久毒化 uk_850_attempt_inflight
         transaction(() -> {
             long now = System.currentTimeMillis();
-            for (var job : jobs) {
-                mapper.finishOwnedJob(job.id(), owner, status, jobDetail, now);
-            }
+            updateOwnedJobsWithObservability(jobs, owner, status, jobDetail, now);
             mapper.finishAttempt(owner, status, attemptDetail);
             return null;
         });
+    }
+    private int updateOwnedJobsWithObservability(List<Order850Models.Job> jobs, String owner, String status, String detail, long now) {
+        if (jobs == null || jobs.isEmpty()) {
+            return 0;
+        }
+        int[] counts = mapper.finishOwnedJobsBatch(jobs, owner, status, detail, now);
+        List<String> mismatchedIds = new java.util.ArrayList<>();
+        for (int i = 0; i < jobs.size(); i++) {
+            int updated = i < counts.length ? counts[i] : 0;
+            if (updated == 0) {
+                mismatchedIds.add(jobs.get(i).id());
+            } else if (updated < 0 && updated != java.sql.Statement.SUCCESS_NO_INFO) {
+                mismatchedIds.add(jobs.get(i).id());
+            }
+        }
+        if (!mismatchedIds.isEmpty()) {
+            // 仅告警并保留已完成/已被接管行的现有状态，绝不覆盖新 owner 写入的结果
+            org.slf4j.LoggerFactory.getLogger(Order850Repository.class).warn(
+                    "EDI_LEASE_FENCE_MISMATCH stage=order850-finish owner={} targetStatus={} mismatchedCount={} total={} mismatchedJobIds={}",
+                    owner, status, mismatchedIds.size(), jobs.size(), mismatchedIds);
+        }
+        return mismatchedIds.size();
     }
     @Override
     public Order850Models.Job recordResponseDecision(String code, String id, String status, String detail, String responseAttempt) {

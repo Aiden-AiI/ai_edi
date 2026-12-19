@@ -5,6 +5,7 @@ import com.yt.ai.domain.alert.model.AlertModels.AlertCategory;
 import com.yt.ai.domain.alert.model.AlertModels.AlertMessage;
 import com.yt.ai.domain.alert.model.AlertModels.AlertSeverity;
 import com.yt.ai.domain.as2.adapter.repository.IAs2AsyncMdnRepository;
+import com.yt.ai.domain.as2.model.As2AsyncMdnModels.MdnOutboxLease;
 import com.yt.ai.domain.as2.model.As2AsyncMdnModels.MdnOutboxTask;
 import com.yt.ai.domain.as2.model.As2AsyncMdnModels.PendingAsyncMdn;
 import com.yt.ai.domain.as2.service.As2CallbackUrlPolicy;
@@ -107,23 +108,27 @@ public class As2AsyncMdnCoordinator {
         return count;
     }
 
+    private static final String WORKER_OWNER = java.util.UUID.randomUUID().toString();
+
     @Scheduled(fixedDelayString = "${edi.as2.mdn-outbox-poll-ms:5000}")
     public int deliverOutboundAsyncMdns() {
         List<MdnOutboxTask> due = repository.findDueOutbox(clock.millis(), 25);
         int delivered = 0;
         for (MdnOutboxTask task : due) {
             long iterNow = clock.millis();
-            if (!repository.claimOutbox(task.id(), iterNow, iterNow + 60_000L)) {
+            String attemptOwner = WORKER_OWNER + ":" + java.util.UUID.randomUUID().toString().substring(0, 8);
+            var lease = repository.claimOutboxWithLease(task.id(), attemptOwner, iterNow, iterNow + 60_000L);
+            if (lease.isEmpty()) {
                 continue;
             }
-            if (deliverSingle(task, iterNow)) {
+            if (deliverSingle(task, lease.get(), iterNow)) {
                 delivered++;
             }
         }
         return delivered;
     }
 
-    private boolean deliverSingle(MdnOutboxTask task, long now) {
+    private boolean deliverSingle(MdnOutboxTask task, MdnOutboxLease lease, long now) {
         int nextAttemptCount = task.attempts() + 1;
         try {
             As2Runtime.Policy policy = as2Runtime.policy(task.partnerCode());
@@ -149,25 +154,35 @@ public class As2AsyncMdnCoordinator {
             HttpResponse<Void> resp = httpClient.send(reqBuilder.build(), HttpResponse.BodyHandlers.discarding());
             int status = resp.statusCode();
             if (status >= 200 && status < 300) {
-                repository.completeOutboxSent(task.id(), status, clock.millis());
+                if (!repository.completeOutboxSentOwned(lease, status, clock.millis())) {
+                    log.warn("EDI_LEASE_FENCE_MISMATCH stage=as2-mdn-outbox task={} owner={} generation={} httpStatus={}",
+                            lease.id(), lease.owner(), lease.generation(), status);
+                    return false;
+                }
                 as2Runtime.recordDeliveredOutboundAsyncMdn(task, status);
                 return true;
             }
-            handleOutboxError(task, nextAttemptCount, status, "伙伴异步MDN回调返回 HTTP " + status, now);
+            handleOutboxError(task, lease, nextAttemptCount, status, "伙伴异步MDN回调返回 HTTP " + status, now);
             return false;
         } catch (Exception ex) {
             String msg = Objects.toString(ex.getMessage(), ex.getClass().getSimpleName());
             log.warn("投递入站异步MDN失败 partner={} event={} attempt={}: {}", task.partnerCode(), task.eventId(), nextAttemptCount, msg);
-            handleOutboxError(task, nextAttemptCount, null, msg, now);
+            handleOutboxError(task, lease, nextAttemptCount, null, msg, now);
             return false;
         }
     }
 
-    private void handleOutboxError(MdnOutboxTask task, int attempts, Integer httpStatus, String error, long now) {
+    private void handleOutboxError(
+            MdnOutboxTask task, MdnOutboxLease lease, int attempts, Integer httpStatus, String error, long now) {
         long backoffMs = Math.min(300_000L, (1L << Math.min(6, attempts)) * 5_000L);
-        repository.failOutboxAttempt(
-                task.id(), attempts, task.maxAttempts(), httpStatus, error, now + backoffMs, clock.millis());
-        if (attempts >= task.maxAttempts() && exceptionHub != null) {
+        if (!repository.failOutboxAttemptOwned(
+                lease, attempts, task.maxAttempts(), httpStatus, error, now + backoffMs, clock.millis())) {
+            log.warn("EDI_LEASE_FENCE_MISMATCH stage=as2-mdn-outbox-fail task={} owner={} generation={} httpStatus={}",
+                    lease.id(), lease.owner(), lease.generation(), httpStatus);
+            return;
+        }
+        boolean explicitClientReject = httpStatus != null && httpStatus >= 400 && httpStatus < 500;
+        if ((explicitClientReject || attempts >= task.maxAttempts()) && exceptionHub != null) {
             exceptionHub.recordFailure(
                     task.partnerCode(),
                     "AS2",
@@ -175,7 +190,9 @@ public class As2AsyncMdnCoordinator {
                     task.eventId(),
                     "",
                     "AS2_MDN_TIMEOUT",
-                    "向伙伴异步回推MDN连续失败已达上限: " + error);
+                    explicitClientReject
+                            ? "伙伴异步MDN回调明确拒收（已停止重试）: " + error
+                            : "向伙伴异步回推MDN连续失败已达上限: " + error);
         }
     }
 }

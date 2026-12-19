@@ -1,7 +1,7 @@
 -- MySQL 8 mysql-client initialization / explicit upgrade; do not use --force.
 -- DDL is not transactionally atomic: errors stop this script and a corrected rerun is safe.
 CREATE TABLE IF NOT EXISTS edi_x12_config (partner_code VARCHAR(64) PRIMARY KEY, auto_reply_997 BOOLEAN NOT NULL, require_997 BOOLEAN NOT NULL, ack_timeout_minutes INT NOT NULL);
-CREATE TABLE IF NOT EXISTS edi_x12_ack_task (id VARCHAR(64) PRIMARY KEY, partner_code VARCHAR(64) NOT NULL, source_id VARCHAR(64) NOT NULL, auto_reply BOOLEAN NOT NULL, status VARCHAR(32) NOT NULL, detail LONGTEXT, updated_at BIGINT NOT NULL, lease_until BIGINT NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS edi_x12_ack_task (id VARCHAR(64) PRIMARY KEY, partner_code VARCHAR(64) NOT NULL, source_id VARCHAR(64) NOT NULL, auto_reply BOOLEAN NOT NULL, status VARCHAR(32) NOT NULL, detail LONGTEXT, updated_at BIGINT NOT NULL, lease_until BIGINT NOT NULL DEFAULT 0, owner VARCHAR(64), generation BIGINT NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS edi_x12_ack_expected (id VARCHAR(64) PRIMARY KEY, partner_code VARCHAR(64) NOT NULL, event_id VARCHAR(64) NOT NULL, functional_id VARCHAR(8) NOT NULL, group_control VARCHAR(32) NOT NULL, usage_indicator VARCHAR(1) NOT NULL, status VARCHAR(32) NOT NULL, detail LONGTEXT, due_at BIGINT NOT NULL, updated_at BIGINT NOT NULL, transactions_json LONGTEXT);
 
 DROP PROCEDURE IF EXISTS edi_initialize_x12_indexes;

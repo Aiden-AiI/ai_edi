@@ -5,6 +5,7 @@ import com.yt.ai.infrastructure.dao.X12ProtocolMapper;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Repository;
 import java.util.List;
+import java.util.Optional;
 
 @Repository
 public class X12ProtocolRepository implements IX12ProtocolRepository {
@@ -50,8 +51,20 @@ public class X12ProtocolRepository implements IX12ProtocolRepository {
         return mapper.claim(id,leaseUntil,now);
     }
     @Override
+    public Optional<AckLease> claimWithLease(String id, String owner, long leaseUntil, long now) {
+        return mapper.claimWithLease(id, owner, leaseUntil, now);
+    }
+    @Override
+    public boolean renewLease(AckLease lease, long newLeaseUntil, long now) {
+        return mapper.renewLease(lease, newLeaseUntil, now);
+    }
+    @Override
     public void finish(String id, String status, String detail, long now) {
         mapper.finish(id,status,detail,now);
+    }
+    @Override
+    public boolean finishOwned(AckLease lease, String status, String detail, long now) {
+        return mapper.finishOwned(lease, status, detail, now);
     }
     public List<Expected> expected(String partner,String functionalId,String usage,String groupControl) { return mapper.expected(partner,functionalId,usage,groupControl); }
     public List<Expected> forEvents(List<String> events) { return mapper.forEvents(events); }
@@ -62,7 +75,15 @@ public class X12ProtocolRepository implements IX12ProtocolRepository {
         return mapper.owns(id,now);
     }
     @Override
+    public boolean ownsLease(AckLease lease, long now) {
+        return mapper.ownsLease(lease, now);
+    }
+    @Override
     public void releaseToReady(String id, long now) {
         mapper.releaseToReady(id,now);
+    }
+    @Override
+    public boolean releaseToReadyOwned(AckLease lease, long now) {
+        return mapper.releaseToReadyOwned(lease, now);
     }
 }

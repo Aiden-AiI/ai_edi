@@ -70,6 +70,9 @@ class SchemaGuardTest {
         assertTrue(failure.getMessage().contains("edi_850_attempt.inflight_idempotency"));
         assertTrue(failure.getMessage().contains("edi_850_job.received_at"));
         assertTrue(failure.getMessage().contains("edi_schema_migration.checksum_sha256"));
+        assertTrue(failure.getMessage().contains("edi_x12_ack_task.generation"));
+        assertTrue(failure.getMessage().contains("edi_as2_mdn_outbox.owner"));
+        assertTrue(failure.getMessage().contains("edi_as2_mdn_outbox.lease_until"));
     }
 
     @Test void missing850ReceivedAtFailsClosed() {

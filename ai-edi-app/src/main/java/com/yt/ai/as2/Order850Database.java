@@ -31,6 +31,10 @@ public class Order850Database  {
         return repository.job(id);
     }
 
+    public List<Order850Models.Job> jobsByIds(List<String> ids) {
+        return repository.jobsByIds(ids);
+    }
+
     public Order850Models.Job lockedJob(String id) {
         return repository.lockedJob(id);
     }

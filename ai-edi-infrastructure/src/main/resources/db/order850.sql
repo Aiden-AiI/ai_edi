@@ -47,7 +47,7 @@ CREATE INDEX IF NOT EXISTS idx_850_job_partner_status ON edi_850_job(partner_cod
 CREATE INDEX IF NOT EXISTS idx_850_job_lease ON edi_850_job(status,lease_until);
 CREATE INDEX IF NOT EXISTS idx_850_inbox_lease ON edi_850_inbox(status,lease_until);
 CREATE TABLE IF NOT EXISTS edi_x12_config (partner_code VARCHAR(64) PRIMARY KEY, auto_reply_997 BOOLEAN NOT NULL, require_997 BOOLEAN NOT NULL, ack_timeout_minutes INT NOT NULL);
-CREATE TABLE IF NOT EXISTS edi_x12_ack_task (id VARCHAR(64) PRIMARY KEY, partner_code VARCHAR(64) NOT NULL, source_id VARCHAR(64) NOT NULL, auto_reply BOOLEAN NOT NULL, status VARCHAR(32) NOT NULL, detail LONGTEXT, updated_at BIGINT NOT NULL, lease_until BIGINT NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS edi_x12_ack_task (id VARCHAR(64) PRIMARY KEY, partner_code VARCHAR(64) NOT NULL, source_id VARCHAR(64) NOT NULL, auto_reply BOOLEAN NOT NULL, status VARCHAR(32) NOT NULL, detail LONGTEXT, updated_at BIGINT NOT NULL, lease_until BIGINT NOT NULL DEFAULT 0, owner VARCHAR(64), generation BIGINT NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS idx_x12_ack_queue ON edi_x12_ack_task(status,updated_at);
 CREATE TABLE IF NOT EXISTS edi_x12_ack_expected (id VARCHAR(64) PRIMARY KEY, partner_code VARCHAR(64) NOT NULL, event_id VARCHAR(64) NOT NULL, functional_id VARCHAR(8) NOT NULL, group_control VARCHAR(32) NOT NULL, usage_indicator VARCHAR(1) NOT NULL, status VARCHAR(32) NOT NULL, detail LONGTEXT, due_at BIGINT NOT NULL, updated_at BIGINT NOT NULL, transactions_json LONGTEXT);
 CREATE INDEX IF NOT EXISTS idx_x12_ack_expected_partner ON edi_x12_ack_expected(partner_code,updated_at);
