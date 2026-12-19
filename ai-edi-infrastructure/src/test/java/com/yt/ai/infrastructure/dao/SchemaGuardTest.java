@@ -105,27 +105,11 @@ class SchemaGuardTest {
 
     @Test void ma1FoundationDdlExecutesCleanlyOnH2MySqlMode() throws Exception {
         var ds = h2();
-        var jdbc = new JdbcTemplate(ds);
-        String sqlText = Files.readString(Path.of("src/main/resources/db/ma1-foundation.sql"));
-        for (String raw : sqlText.split(";")) {
-            String stmt = raw.lines()
-                    .filter(line -> !line.stripLeading().startsWith("--"))
-                    .reduce("", (a, b) -> a + "\n" + b)
-                    .trim();
-            if (!stmt.isEmpty()) {
-                jdbc.execute(stmt);
-            }
-        }
-        // 验证幂等重跑以及 4 张新表均成功创建
-        for (String raw : sqlText.split(";")) {
-            String stmt = raw.lines()
-                    .filter(line -> !line.stripLeading().startsWith("--"))
-                    .reduce("", (a, b) -> a + "\n" + b)
-                    .trim();
-            if (!stmt.isEmpty()) {
-                jdbc.execute(stmt);
-            }
-        }
+        new Ma1FoundationMapper(ds, false);
+        assertEquals(0, ediTableCount(ds));
+        // 验证 Ma1FoundationMapper 幂等重跑以及 4 张新表均成功创建
+        new Ma1FoundationMapper(ds, true);
+        new Ma1FoundationMapper(ds, true);
         assertEquals(4, ediTableCount(ds));
     }
 
