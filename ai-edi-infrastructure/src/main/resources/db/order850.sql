@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS edi_850_job (
 CREATE INDEX IF NOT EXISTS idx_850_job_partner_time ON edi_850_job(partner_code,updated_at,id);
 CREATE INDEX IF NOT EXISTS idx_850_job_status_time ON edi_850_job(status,updated_at,id);
 CREATE INDEX IF NOT EXISTS idx_850_job_recv_cursor ON edi_850_job(partner_code,usage_indicator,received_at,id);
+CREATE INDEX IF NOT EXISTS idx_850_job_received_id ON edi_850_job(received_at,id);
 CREATE INDEX IF NOT EXISTS idx_850_job_source ON edi_850_job(source_id);
 CREATE TABLE IF NOT EXISTS edi_850_source (
  id VARCHAR(64) PRIMARY KEY, partner_code VARCHAR(64) NOT NULL, message_id VARCHAR(512) NOT NULL,

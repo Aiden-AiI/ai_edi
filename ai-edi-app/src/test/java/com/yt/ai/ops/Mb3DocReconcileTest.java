@@ -277,4 +277,49 @@ class Mb3DocReconcileTest {
 
         assertTrue(SchemaGuard.REQUIRED_TABLES.contains("edi_doc_reconcile_checkpoint"));
     }
+
+    @Test
+    void crMb3001InsertJobPopulatesImmutableReceivedAtForScanAndDailyReport() {
+        var ds = newH2();
+        var jdbc = new JdbcTemplate(ds);
+        var orderMapper = new Order850Mapper(ds, JSON, true);
+        var orderRepo = new Order850Repository(orderMapper);
+        var recRepo = new DocumentReconcileRepository(new DocumentReconcileMapper(ds, JSON, true));
+
+        Instant received = Instant.parse("2026-12-20T01:00:00Z");
+        Instant now = Instant.parse("2026-12-20T02:00:00Z");
+        com.yt.ai.domain.order.model.Order850Models.Job job = new com.yt.ai.domain.order.model.Order850Models.Job(
+                "prod-job-1", "src-prod-1", "P1", "PO-PROD-1", "P", "hash-prod-1",
+                JSON.createObjectNode(), "READY", "ready", received.toString());
+        assertTrue(orderRepo.insertJob(job));
+        assertEquals(received.toEpochMilli(),
+                jdbc.queryForObject("SELECT received_at FROM edi_850_job WHERE id='prod-job-1'", Long.class));
+
+        // 模拟后续推进状态与 updated_at，验证 received_at 保持不可变
+        long laterMs = now.toEpochMilli() + 60_000L;
+        orderRepo.claimJobs(List.of(job), "owner-1", 60_000L);
+        orderMapper.finishOwnedJob("prod-job-1", "owner-1", "SYNCED", "done", laterMs);
+        assertEquals(received.toEpochMilli(),
+                jdbc.queryForObject("SELECT received_at FROM edi_850_job WHERE id='prod-job-1'", Long.class),
+                "received_at 必须保持首次插入值，不得被后续 UPDATE 改写");
+        assertEquals(laterMs,
+                jdbc.queryForObject("SELECT updated_at FROM edi_850_job WHERE id='prod-job-1'", Long.class));
+
+        IOrder855Repository order855 = mock(IOrder855Repository.class);
+        IOrder856Repository order856 = mock(IOrder856Repository.class);
+        IInvoice810Repository invoice810 = mock(IInvoice810Repository.class);
+        when(order855.forOrders(anyList())).thenReturn(List.of());
+        when(order856.forOrders(anyList())).thenReturn(List.of());
+        when(invoice810.forOrders(anyList())).thenReturn(List.of());
+
+        var service = new DocumentReconcileService(
+                recRepo, orderRepo, order855, order856, invoice810, null, null, null, JSON, Clock.fixed(now, ZoneOffset.UTC));
+        var scan = service.runScan();
+        assertEquals(1, scan.scannedOrders());
+        assertEquals(0L, scan.legacyNullReceivedAtCount());
+        assertEquals("COMPLETE", scan.coverageStatus());
+
+        var report = service.generateDailyReport();
+        assertEquals(1, report.totalOrders());
+    }
 }

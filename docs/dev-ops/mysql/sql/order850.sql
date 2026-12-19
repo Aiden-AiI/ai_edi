@@ -13,6 +13,8 @@ SET @ddl := IF(NOT EXISTS(SELECT 1 FROM information_schema.statistics WHERE tabl
 PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 SET @ddl := IF(NOT EXISTS(SELECT 1 FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name='edi_850_job' AND index_name='idx_850_job_recv_cursor'),'CREATE INDEX idx_850_job_recv_cursor ON edi_850_job(partner_code,usage_indicator,received_at,id)','SELECT 1');
 PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+SET @ddl := IF(NOT EXISTS(SELECT 1 FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name='edi_850_job' AND index_name='idx_850_job_received_id'),'CREATE INDEX idx_850_job_received_id ON edi_850_job(received_at,id)','SELECT 1');
+PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 SET @ddl := IF(NOT EXISTS(SELECT 1 FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name='edi_850_job' AND index_name='idx_850_job_source'),'CREATE INDEX idx_850_job_source ON edi_850_job(source_id)','SELECT 1');
 PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 CREATE TABLE IF NOT EXISTS edi_850_source (

@@ -197,7 +197,9 @@ public class Order850Mapper {
 
     public boolean insertJob(Order850Models.Job j, String bodyJson) {
         try {
-            jdbc.update("INSERT INTO edi_850_job(id,source_id,partner_code,order_id,usage_indicator,payload_hash,body_json,status,detail,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)", j.id(), j.sourceId(), j.partnerCode(), j.orderId(), j.usageIndicator(), j.payloadHash(), bodyJson, j.status(), j.detail(), time(j.timestamp()));
+            long firstReceivedAt = time(j.timestamp());
+            // received_at 仅在订单首次插入时写入不可变 UTC 毫秒时间戳，后续任何 UPDATE（重试/状态推进/核对）严禁改写
+            jdbc.update("INSERT INTO edi_850_job(id,source_id,partner_code,order_id,usage_indicator,payload_hash,body_json,status,detail,received_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)", j.id(), j.sourceId(), j.partnerCode(), j.orderId(), j.usageIndicator(), j.payloadHash(), bodyJson, j.status(), j.detail(), firstReceivedAt, firstReceivedAt);
             return true;
         } catch (DuplicateKeyException e) {
             return false;
