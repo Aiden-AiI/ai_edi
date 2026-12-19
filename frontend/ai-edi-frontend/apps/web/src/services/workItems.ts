@@ -1,4 +1,4 @@
-import { api } from "./api"
+import { ApiError, api } from "./api"
 
 export type WorkItemSourceType =
   | "EXCEPTION"
@@ -91,6 +91,51 @@ export type AllowedAction = {
   disabledReason: string | null
 }
 
+export type ResolutionOutcome =
+  | "DELIVERED"
+  | "NOT_DELIVERED"
+  | "RESOLVE_EXCEPTION"
+  | "IGNORE_EXCEPTION"
+
+export type AllowedCommand = {
+  outcome: ResolutionOutcome
+  label: string
+  danger: boolean
+  requiresNote: boolean
+  externalSend: boolean
+  enabled: boolean
+  disabledReason?: string | null
+}
+
+export type WorkItemResolutionRequest = {
+  outcome: ResolutionOutcome
+  note: string
+  attemptId?: string
+}
+
+export type WorkItemResolutionResult = {
+  commandId: string
+  workItemId: string
+  outcome: ResolutionOutcome
+  idempotentReplay: boolean
+  previousStatus: string
+  newStatus: string
+  sourceVersion: number
+  externalSend: boolean
+  message: string
+  executedAt: number
+}
+
+export class WorkItemCommandError extends ApiError {
+  readonly transient: boolean
+  constructor(message: string, status?: number, code?: string) {
+    super(message, status, code)
+    this.name = "WorkItemCommandError"
+    this.transient =
+      status === undefined || status === 408 || status === 429 || status >= 500
+  }
+}
+
 export type WorkItemDetail = {
   item: WorkItemSummary
   attemptId: string | null
@@ -102,6 +147,7 @@ export type WorkItemDetail = {
   missingSources: string[]
   attempts: AttemptSummary[]
   allowedActions: AllowedAction[]
+  allowedCommands?: AllowedCommand[]
 }
 
 export type WorkItemListParams = {
@@ -220,6 +266,52 @@ export function buildWorkItemsHash(params: {
   return "#/work-items" + (qs ? "?" + qs : "")
 }
 
+export function createIdempotencyKey(): string {
+  const raw =
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`
+  // 严格符合后端 Idempotency-Key 字符白名单（1..128 位 [A-Za-z0-9._:-]+）。
+  return `wi-res-${raw}`.replace(/[^A-Za-z0-9._:-]/g, "").slice(0, 128)
+}
+
+export async function resolveWorkItem(
+  id: string,
+  req: WorkItemResolutionRequest,
+  options: {
+    idempotencyKey: string
+    ifMatchVersion: number
+    signal?: AbortSignal
+  }
+): Promise<WorkItemResolutionResult> {
+  const payload: WorkItemResolutionRequest = {
+    outcome: req.outcome,
+    note: req.note.trim(),
+    ...(req.attemptId?.trim() ? { attemptId: req.attemptId.trim() } : {}),
+  }
+  try {
+    return await api<WorkItemResolutionResult>(
+      `/ops/work-items/${encodeURIComponent(id)}/resolutions`,
+      {
+        method: "POST",
+        headers: {
+          "Idempotency-Key": options.idempotencyKey,
+          "If-Match": String(options.ifMatchVersion),
+        },
+        body: JSON.stringify(payload),
+        ...(options.signal ? { signal: options.signal } : {}),
+      }
+    )
+  } catch (e) {
+    if (e instanceof ApiError) {
+      throw new WorkItemCommandError(e.message, e.status, e.code)
+    }
+    throw new WorkItemCommandError(
+      e instanceof Error ? e.message : "核对提交失败，请重试"
+    )
+  }
+}
+
 export const workItemsApi = {
   list: (params: WorkItemListParams = {}, signal?: AbortSignal) => {
     const q = new URLSearchParams()
@@ -243,4 +335,5 @@ export const workItemsApi = {
       signal ? { signal } : {}
     )
   },
+  resolve: resolveWorkItem,
 }
