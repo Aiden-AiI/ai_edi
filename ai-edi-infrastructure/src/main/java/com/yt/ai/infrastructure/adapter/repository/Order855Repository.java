@@ -30,5 +30,9 @@ public class Order855Repository implements IOrder855Repository {
     public boolean owns(String id, String owner, long now) { return mapper.owns(id, owner, now); }
     public void finish(String id, String owner, String state, String event, String detail) { mapper.finish(id, owner, state, event, detail); }
     public boolean completeAsyncMdn(String p, String event, String toStatus, String detail) { return mapper.completeAsyncMdn(p, event, toStatus, detail); }
+    @Override
+    public java.util.Optional<String> findJobIdByEvent(String p, String event) { return mapper.findJobIdByEvent(p, event); }
     public void recover(long now) { mapper.recover(now); }
+    @Override
+    public List<ExpiredSending> recoverAndReport(long now) { return mapper.recoverAndReport(now); }
 }

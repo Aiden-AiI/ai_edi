@@ -67,6 +67,7 @@ public class McpReadToolsService {
         boolean loopback = Set.of("127.0.0.1", "localhost", "[::1]").contains(Objects.toString(uri.getHost(), ""));
         if (uri.getHost() == null || uri.getUserInfo() != null || uri.getQuery() != null || uri.getFragment() != null || !("https".equals(uri.getScheme()) || loopback && "http".equals(uri.getScheme())))
             throw new IllegalArgumentException("网关需使用HTTPS，HTTP仅限本机联调");
+        com.yt.ai.domain.security.OutboundUrlGuard.validateAtSave(c.baseUrl(), loopback);
         if (!c.gatewayId().matches("[a-zA-Z0-9_-]{1,64}") || !c.protocolVersion().matches("20[0-9]{2}-[0-9]{2}-[0-9]{2}"))
             throw new IllegalArgumentException("网关ID或协议版本无效");
         if (c.secret() != null && (c.secret().length() > 4096 || c.secret().chars().anyMatch(x -> x < 32)))
@@ -74,13 +75,15 @@ public class McpReadToolsService {
     }
 
     private String endpoint(Config c) {
-        return c.baseUrl() + "/" + c.gatewayId() + "/mcp?api_key=" + URLEncoder.encode(vault.open(c.secret()), StandardCharsets.UTF_8);
+        return c.baseUrl() + "/" + c.gatewayId() + "/mcp";
     }
 
     private record Reply(JsonNode body, String session) {
     }
 
     private Reply rpc(Config c, String session, String method, Object params, long id) throws Exception {
+        URI targetUri = URI.create(endpoint(c));
+        com.yt.ai.domain.security.OutboundUrlGuard.validateBeforeConnect(targetUri, true);
         var payload = new LinkedHashMap<String, Object>();
         payload.put("jsonrpc", "2.0");
         payload.put("method", method);
@@ -88,7 +91,13 @@ public class McpReadToolsService {
             payload.put("id", id);
         if (params != null)
             payload.put("params", params);
-        var builder = HttpRequest.newBuilder(URI.create(endpoint(c))).timeout(Duration.ofSeconds(12)).header("Content-Type", "application/json").header("Accept", "application/json, text/event-stream").header("MCP-Protocol-Version", c.protocolVersion()).POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(payload)));
+        var builder = HttpRequest.newBuilder(targetUri)
+                .timeout(Duration.ofSeconds(12))
+                .header("Content-Type", "application/json")
+                .header("Accept", "application/json, text/event-stream")
+                .header("MCP-Protocol-Version", c.protocolVersion())
+                .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(payload)));
+        attachAuthHeaders(c, builder);
         if (!session.isBlank())
             builder.header("Mcp-Session-Id", session);
         var pending = client.sendAsync(builder.build(), info -> new OpenObserveLogService.LimitedBody(1024 * 1024));
@@ -123,8 +132,24 @@ public class McpReadToolsService {
         if (session.isBlank())
             return;
         try {
-            client.sendAsync(HttpRequest.newBuilder(URI.create(c.baseUrl() + "/" + c.gatewayId() + "/mcp")).timeout(Duration.ofSeconds(2)).header("Mcp-Session-Id", session).DELETE().build(), HttpResponse.BodyHandlers.discarding()).get(3, TimeUnit.SECONDS);
+            var builder = HttpRequest.newBuilder(URI.create(endpoint(c)))
+                    .timeout(Duration.ofSeconds(2))
+                    .header("Mcp-Session-Id", session)
+                    .DELETE();
+            attachAuthHeaders(c, builder);
+            client.sendAsync(builder.build(), HttpResponse.BodyHandlers.discarding()).get(3, TimeUnit.SECONDS);
         } catch (Exception ignored) {
+        }
+    }
+
+    private void attachAuthHeaders(Config c, HttpRequest.Builder builder) {
+        if (c.secret() == null || c.secret().isBlank()) {
+            return;
+        }
+        String key = vault.open(c.secret());
+        if (!key.isBlank()) {
+            builder.header("Authorization", "Bearer " + key);
+            builder.header("X-API-Key", key);
         }
     }
 

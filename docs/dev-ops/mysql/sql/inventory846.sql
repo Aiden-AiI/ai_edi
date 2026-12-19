@@ -13,12 +13,16 @@ CREATE TABLE IF NOT EXISTS edi_inventory846_job (
  item_count BIGINT NOT NULL,
  detail VARCHAR(1024) NOT NULL,
  event_id VARCHAR(64),
+ owner VARCHAR(64),
+ lease_until BIGINT,
+ fencing_token BIGINT NOT NULL DEFAULT 0,
  created_at BIGINT NOT NULL,
  updated_at BIGINT NOT NULL,
  snapshot_json LONGTEXT NOT NULL,
  UNIQUE(partner_code,request_key),
  INDEX idx_inventory846_pending(status,created_at),
- INDEX idx_inventory846_event(partner_code,event_id)
+ INDEX idx_inventory846_event(partner_code,event_id),
+ INDEX idx_inventory846_lease(status,lease_until)
 );
 
 CREATE TABLE IF NOT EXISTS edi_inventory846_artifact (

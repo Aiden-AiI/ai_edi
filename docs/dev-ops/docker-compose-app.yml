@@ -4,16 +4,44 @@ version: '3.8'
 # 你需要修改system为你自身系统的仓库名
 services:
   ai-edi:
-    image: system/ai-edi:1.0-SNAPSHOT
-    container_name: ai-edi
-    restart: on-failure
+    image: ${IMAGE_NAME:-system/ai-edi:1.0-SNAPSHOT}
+    container_name: ${CONTAINER_NAME:-ai-edi}
+    restart: unless-stopped
+    stop_grace_period: 120s
     ports:
-      - "8091:8091"
+      - "${BIND_HOST:-127.0.0.1}:${PORT:-8091}:8091"
     environment:
       - TZ=PRC
       - SERVER_PORT=8091
+      - SPRING_PROFILES_ACTIVE=prod
+      - DB_URL=${DB_URL:?DB_URL is required}
+      - DB_USERNAME=${DB_USERNAME:?DB_USERNAME is required}
+      - DB_PASSWORD=${DB_PASSWORD:?DB_PASSWORD is required}
+      - EDI_AS2_KEYSTORE_PASSWORD=${EDI_AS2_KEYSTORE_PASSWORD:?EDI_AS2_KEYSTORE_PASSWORD is required}
+      - EDI_CREDENTIAL_MASTER_KEY=${EDI_CREDENTIAL_MASTER_KEY:-}
+      - EDI_CREDENTIAL_PREVIOUS_KEY=${EDI_CREDENTIAL_PREVIOUS_KEY:-}
+      - EDI_OA_AUTH_ENABLED=${EDI_OA_AUTH_ENABLED:-true}
+      - EDI_OA_BASE_URL=${EDI_OA_BASE_URL:-https://ytoms-api.cht-group.net}
+      - EDI_SESSION_COOKIE_SECURE=${EDI_SESSION_COOKIE_SECURE:-true}
+      - EDI_AS2_ADMIN_TOKEN=${EDI_AS2_ADMIN_TOKEN:-}
+      - EDI_AS2_TRUSTED_PROXIES=${EDI_AS2_TRUSTED_PROXIES:-}
+      - EDI_AUTH_TRUSTED_PROXIES=${EDI_AUTH_TRUSTED_PROXIES:-}
+      - EDI_OUTBOUND_ALLOWED_HOSTS=${EDI_OUTBOUND_ALLOWED_HOSTS:-}
+      - EDI_OUTBOUND_ALLOWED_CIDRS=${EDI_OUTBOUND_ALLOWED_CIDRS:-}
+      - EDI_SHADOW_ENABLED=${EDI_SHADOW_ENABLED:-false}
+      - EDI_LOCAL_AUTH_ENABLED=${EDI_LOCAL_AUTH_ENABLED:-false}
+      - EDI_AS2_DATA_DIR=/data/as2
+      - EDI_STORAGE_ROOT=/data/edi
     volumes:
-      - ./log:/data/log
+      - ${AS2_DATA_VOLUME:-ai-edi-as2}:/data/as2
+      - ${EDI_DATA_VOLUME:-ai-edi-data}:/data/edi
+      - ${LOG_VOLUME:-ai-edi-log}:/data/edi/log
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8091/readyz >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 90s
     logging:
       driver: "json-file"
       options:
@@ -21,6 +49,11 @@ services:
         max-file: "3"
     networks:
       - my-network
+
+volumes:
+  ai-edi-as2:
+  ai-edi-data:
+  ai-edi-log:
 
 networks:
   my-network:

@@ -19,6 +19,9 @@ public class ActivityEvidenceMapper {
     public ActivityEvidenceMapper(DataSource source) { jdbc = new JdbcTemplate(source); }
 
     public Snapshot activity(Scope s) {
+        if (s.allowedPartners() != null && s.allowedPartners().isEmpty()) {
+            return new Snapshot(0L, 0L, 0L, 0L, 0L, 0L, Map.of(), List.of(), List.of(), List.of());
+        }
         var args = new ArrayList<Object>();
         String filter = where(s, args);
         String metadata = rangedEvents(filter,"id,partner_code,direction,message_id,payload_hash,status,event_time,doc_types");
@@ -50,6 +53,11 @@ public class ActivityEvidenceMapper {
             ow += " AND partner_code=?";
             oa.add(s.partner());
         }
+        if (s.allowedPartners() != null && !s.allowedPartners().contains("*")) {
+            String placeholders = String.join(",", java.util.Collections.nCopies(s.allowedPartners().size(), "?"));
+            ow += " AND partner_code IN (" + placeholders + ")";
+            oa.addAll(s.allowedPartners());
+        }
         if (s.order() != null && !s.order().isBlank()) {
             ow += " AND order_id=?";
             oa.add(s.order());
@@ -77,6 +85,11 @@ public class ActivityEvidenceMapper {
         if (s.partner() != null && !s.partner().isBlank()) {
             w += " AND e.partner_code=?";
             a.add(s.partner());
+        }
+        if (s.allowedPartners() != null && !s.allowedPartners().contains("*")) {
+            String placeholders = String.join(",", java.util.Collections.nCopies(s.allowedPartners().size(), "?"));
+            w += " AND e.partner_code IN (" + placeholders + ")";
+            a.addAll(s.allowedPartners());
         }
         if (s.type() != null && !s.type().isBlank()) {
             if (!s.type().matches("[0-9]{3}"))

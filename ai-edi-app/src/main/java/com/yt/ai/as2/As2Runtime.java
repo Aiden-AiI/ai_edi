@@ -34,6 +34,7 @@ import java.nio.file.*;
 import java.security.*;
 import java.security.cert.*;
 import java.security.cert.Certificate;
+import java.security.interfaces.RSAPublicKey;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.Semaphore;
@@ -62,6 +63,9 @@ public class As2Runtime {
 
     public static final String RECEIVE_PATH = "/api/as2/receive";
     public static final String MDN_PATH = "/api/as2/mdn";
+    private static final String ALIAS_SELF_ACTIVE = "self";
+    private static final String ALIAS_SELF_NEXT = "self-next";
+    private static final String ALIAS_SELF_PREVIOUS = "self-previous";
     private static final Set<String> TRACKED_WORKFLOW_DOC_TYPES = Set.of("850", "855", "856", "846", "810");
 
     public interface AsyncMdnUpstreamListener {
@@ -72,6 +76,12 @@ public class As2Runtime {
     }
 
     public record SelfView(boolean configured, boolean keyStorePasswordConfigured, String as2Id, String publicBaseUrl, String receiveUrl, String fingerprint, String expiresAt) {
+    }
+
+    public record SelfCertSlot(String slot, String algorithm, String fingerprint, String expiresAt, boolean valid) {
+    }
+
+    public record SelfCertificatesView(SelfView active, SelfCertSlot next, SelfCertSlot previous) {
     }
 
     public record HttpAuth(String type, String username, String secret) {
@@ -365,14 +375,158 @@ public class As2Runtime {
     }
 
     public SelfView create(String id, String publicBaseUrl, byte[] imported, String importPassword) throws Exception {
+        return create(id, publicBaseUrl, imported, importPassword, "RSA");
+    }
+
+    public SelfView create(String id, String publicBaseUrl, byte[] imported, String importPassword, String algorithm) throws Exception {
         policyLock.writeLock().lock();
         try {
-        requirePassword();
-        if (store.read("identity.json", Identity.class) != null)
-            throw new IllegalStateException("本方身份已存在；当前联调阶段不支持覆盖或轮换，请保留原证书");
-        if (id == null || !id.matches("[!#-~]{1,128}"))
-            throw new IllegalArgumentException("AS2 ID 需为不含空格、引号的 ASCII 字符");
-        String receiveUrl = receiveUrlFromPublicBase(publicBaseUrl);
+            requirePassword();
+            if (store.read("identity.json", Identity.class) != null)
+                throw new IllegalStateException("本方身份已存在；如需更换证书请使用 /api/admin/as2/self/certificate/stage 零停机轮换流程");
+            if (id == null || !id.matches("[!#-~]{1,128}"))
+                throw new IllegalArgumentException("AS2 ID 需为不含空格、引号的 ASCII 字符");
+            String receiveUrl = receiveUrlFromPublicBase(publicBaseUrl);
+            StreamingAs2Channel.SelfKeyPair pair = parseOrGenerateSelfKeyPair(imported, importPassword, algorithm);
+            KeyStore output = KeyStore.getInstance("PKCS12");
+            output.load(null, password.toCharArray());
+            output.setKeyEntry(ALIAS_SELF_ACTIVE, pair.privateKey(), password.toCharArray(), new Certificate[] { pair.certificate() });
+            store.write("identity.json", new Identity(id, receiveUrl, encodeKeyStore(output)));
+            return self();
+        } finally {
+            policyLock.writeLock().unlock();
+        }
+    }
+
+    /**
+     * 查询本方证书三槽位视图（ACTIVE / NEXT / PREVIOUS），供零停机轮换观测使用。
+     */
+    public SelfCertificatesView selfCertificates() throws Exception {
+        policyLock.readLock().lock();
+        try {
+            SelfView active = self();
+            Identity value = store.read("identity.json", Identity.class);
+            if (value == null) {
+                return new SelfCertificatesView(active, null, null);
+            }
+            KeyStore ks = keys(value);
+            return new SelfCertificatesView(
+                    active,
+                    readCertSlot(ks, ALIAS_SELF_NEXT, "NEXT"),
+                    readCertSlot(ks, ALIAS_SELF_PREVIOUS, "PREVIOUS"));
+        } finally {
+            policyLock.readLock().unlock();
+        }
+    }
+
+    /**
+     * 预置本方下一张证书（NEXT 槽位）。
+     *
+     * <p>预置后立即可作为入站解密回退密钥生效，便于先向交易伙伴下发新公钥，待伙伴切换后再激活。
+     */
+    public SelfCertificatesView stageSelfCertificate(byte[] imported, String importPassword, String algorithm) throws Exception {
+        policyLock.writeLock().lock();
+        try {
+            Identity current = identity();
+            KeyStore ks = keys(current);
+            X509Certificate activeCert = (X509Certificate) ks.getCertificate(ALIAS_SELF_ACTIVE);
+            StreamingAs2Channel.SelfKeyPair nextPair = parseOrGenerateSelfKeyPair(imported, importPassword, algorithm);
+            String activeFp = activeCert == null ? "" : As2FileStore.hash(activeCert.getEncoded());
+            String nextFp = As2FileStore.hash(nextPair.certificate().getEncoded());
+            if (activeFp.equals(nextFp)) {
+                throw new IllegalArgumentException("预置的新证书与当前 ACTIVE 证书指纹相同，无需重复轮换");
+            }
+            ks.setKeyEntry(ALIAS_SELF_NEXT, nextPair.privateKey(), password.toCharArray(), new Certificate[] { nextPair.certificate() });
+            store.write("identity.json", new Identity(current.as2Id(), current.receiveUrl(), encodeKeyStore(ks)));
+            log.info("Staged NEXT self AS2 certificate algorithm={} fingerprint={}", nextPair.privateKey().getAlgorithm(), nextFp);
+            return selfCertificates();
+        } finally {
+            policyLock.writeLock().unlock();
+        }
+    }
+
+    /**
+     * 激活已预置的 NEXT 证书为 ACTIVE，并将原 ACTIVE 平滑降级至 PREVIOUS（保留入站解密兼容）。
+     */
+    public SelfCertificatesView activateStagedSelfCertificate() throws Exception {
+        policyLock.writeLock().lock();
+        try {
+            Identity current = identity();
+            KeyStore ks = keys(current);
+            if (!ks.isKeyEntry(ALIAS_SELF_NEXT)) {
+                throw new IllegalStateException("尚未预置 NEXT 证书，请先调用 stage 接口预置新证书");
+            }
+            PrivateKey nextKey = (PrivateKey) ks.getKey(ALIAS_SELF_NEXT, password.toCharArray());
+            X509Certificate nextCert = (X509Certificate) ks.getCertificate(ALIAS_SELF_NEXT);
+            if (nextKey == null || nextCert == null) {
+                throw new IllegalStateException("NEXT 证书槽位损坏");
+            }
+            nextCert.checkValidity();
+            verifySelfKeyPair(nextKey, nextCert);
+
+            PrivateKey oldKey = (PrivateKey) ks.getKey(ALIAS_SELF_ACTIVE, password.toCharArray());
+            X509Certificate oldCert = (X509Certificate) ks.getCertificate(ALIAS_SELF_ACTIVE);
+            if (oldKey != null && oldCert != null) {
+                ks.setKeyEntry(ALIAS_SELF_PREVIOUS, oldKey, password.toCharArray(), new Certificate[] { oldCert });
+            }
+            ks.setKeyEntry(ALIAS_SELF_ACTIVE, nextKey, password.toCharArray(), new Certificate[] { nextCert });
+            ks.deleteEntry(ALIAS_SELF_NEXT);
+            store.write("identity.json", new Identity(current.as2Id(), current.receiveUrl(), encodeKeyStore(ks)));
+            log.info("Activated self AS2 certificate fingerprint={} (previous retained for inbound fallback)",
+                    As2FileStore.hash(nextCert.getEncoded()));
+            return selfCertificates();
+        } finally {
+            policyLock.writeLock().unlock();
+        }
+    }
+
+    /**
+     * 退役 PREVIOUS 槽位证书，确认全部交易伙伴已完成切换后收回旧私钥解密权限。
+     */
+    public SelfCertificatesView retirePreviousSelfCertificate() throws Exception {
+        policyLock.writeLock().lock();
+        try {
+            Identity current = identity();
+            KeyStore ks = keys(current);
+            if (ks.containsAlias(ALIAS_SELF_PREVIOUS)) {
+                ks.deleteEntry(ALIAS_SELF_PREVIOUS);
+                store.write("identity.json", new Identity(current.as2Id(), current.receiveUrl(), encodeKeyStore(ks)));
+                log.info("Retired PREVIOUS self AS2 certificate slot");
+            }
+            return selfCertificates();
+        } finally {
+            policyLock.writeLock().unlock();
+        }
+    }
+
+    public byte[] publicCertificate() throws Exception {
+        return publicCertificate("active");
+    }
+
+    public byte[] publicCertificate(String slot) throws Exception {
+        policyLock.readLock().lock();
+        try {
+            String normalized = Objects.toString(slot, "active").trim().toLowerCase(Locale.ROOT);
+            String alias = switch (normalized) {
+                case "active", "self" -> ALIAS_SELF_ACTIVE;
+                case "next" -> ALIAS_SELF_NEXT;
+                case "previous" -> ALIAS_SELF_PREVIOUS;
+                default -> throw new IllegalArgumentException("不支持的证书槽位: " + slot);
+            };
+            X509Certificate cert = (X509Certificate) keys(identity()).getCertificate(alias);
+            if (cert == null) {
+                throw new IllegalStateException("本方证书槽位 " + normalized.toUpperCase(Locale.ROOT) + " 尚未配置");
+            }
+            return ("-----BEGIN CERTIFICATE-----\n"
+                    + Base64.getMimeEncoder(64, new byte[] { 10 }).encodeToString(cert.getEncoded())
+                    + "\n-----END CERTIFICATE-----\n").getBytes(StandardCharsets.US_ASCII);
+        } finally {
+            policyLock.readLock().unlock();
+        }
+    }
+
+    private StreamingAs2Channel.SelfKeyPair parseOrGenerateSelfKeyPair(byte[] imported, String importPassword, String algorithm)
+            throws Exception {
         PrivateKey key;
         X509Certificate cert;
         if (imported != null && imported.length > 0) {
@@ -393,22 +547,55 @@ public class As2Runtime {
                     throw new IllegalArgumentException("PKCS12 必须包含唯一的私钥和对应证书");
                 key = (PrivateKey) input.getKey(aliases.get(0), unlock);
                 cert = (X509Certificate) input.getCertificate(aliases.get(0));
+            } catch (IllegalArgumentException e) {
+                throw e;
             } catch (Exception e) {
                 throw new IllegalArgumentException("无法导入 PKCS12，请检查文件、密码及唯一私钥条目");
             }
         } else {
+            String normalizedAlg = (algorithm == null || algorithm.isBlank())
+                    ? "RSA"
+                    : algorithm.trim().toUpperCase(Locale.ROOT);
+            if (!"RSA".equals(normalizedAlg)) {
+                // Fail-Closed：phase2-lib 6.2.0 签名算法枚举固定为 SHA*WITHRSA 且 CMS 加密/解密仅支持 RSA KeyTrans
+                throw new IllegalArgumentException("当前 AS2 单证书传输实现（phase2-lib 6.2）仅支持 RSA（自动生成 RSA-3072），暂不支持 " + normalizedAlg);
+            }
             KeyPairGenerator gen = KeyPairGenerator.getInstance("RSA");
             gen.initialize(3072);
             KeyPair pair = gen.generateKeyPair();
             key = pair.getPrivate();
-            // AS2 ID is not inserted into a DN: it may legally contain DN metacharacters.
-            X500Name name = new X500Name("CN=AI EDI AS2 Test");
-            var builder = new JcaX509v3CertificateBuilder(name, new BigInteger(128, new SecureRandom()).add(BigInteger.ONE), Date.from(Instant.now().minusSeconds(300)), Date.from(Instant.now().plusSeconds(365L * 86400)), name, pair.getPublic());
-            cert = new JcaX509CertificateConverter().getCertificate(builder.build(new JcaContentSignerBuilder("SHA256withRSA").build(key)));
+            // AS2 ID 不写入 DN，避免合法 AS2 ID 中的 DN 元字符破坏证书签发。
+            X500Name name = new X500Name("CN=AI EDI AS2 Self");
+            var builder = new JcaX509v3CertificateBuilder(
+                    name,
+                    new BigInteger(128, new SecureRandom()).add(BigInteger.ONE),
+                    Date.from(Instant.now().minusSeconds(300)),
+                    Date.from(Instant.now().plusSeconds(365L * 86400)),
+                    name,
+                    pair.getPublic());
+            cert = new JcaX509CertificateConverter()
+                    .getCertificate(builder.build(new JcaContentSignerBuilder("SHA256withRSA").build(key)));
+        }
+        if (key == null || cert == null) {
+            throw new IllegalArgumentException("缺少有效的私钥或 X.509 证书");
         }
         cert.checkValidity();
-        if (!"RSA".equals(key.getAlgorithm()))
-            throw new IllegalArgumentException("当前仅支持 RSA 私钥");
+        verifySelfKeyPair(key, cert);
+        return new StreamingAs2Channel.SelfKeyPair(key, cert);
+    }
+
+    private static void verifySelfKeyPair(PrivateKey key, X509Certificate cert) throws GeneralSecurityException {
+        if (!"RSA".equalsIgnoreCase(key.getAlgorithm())) {
+            throw new IllegalArgumentException("当前 AS2 单证书传输实现（phase2-lib 6.2）仅支持 RSA 私钥（>=2048位）");
+        }
+        if (!(cert.getPublicKey() instanceof RSAPublicKey rsa) || rsa.getModulus().bitLength() < 2048) {
+            throw new IllegalArgumentException("本方 RSA 证书密钥长度不能低于 2048 位");
+        }
+        String sigAlgUpper = Objects.toString(cert.getSigAlgName(), "").toUpperCase(Locale.ROOT);
+        if (sigAlgUpper.contains("MD2") || sigAlgUpper.contains("MD5")
+                || sigAlgUpper.contains("SHA1") || sigAlgUpper.contains("SHA-1")) {
+            throw new IllegalArgumentException("拒绝导入弱摘要算法（MD2/MD5/SHA-1）签发的证书: " + cert.getSigAlgName());
+        }
         Signature proof = Signature.getInstance("SHA256withRSA");
         byte[] challenge = new byte[32];
         new SecureRandom().nextBytes(challenge);
@@ -417,22 +604,60 @@ public class As2Runtime {
         byte[] signature = proof.sign();
         proof.initVerify(cert);
         proof.update(challenge);
-        if (!proof.verify(signature))
+        if (!proof.verify(signature)) {
             throw new IllegalArgumentException("私钥与证书不匹配");
-        KeyStore output = KeyStore.getInstance("PKCS12");
-        output.load(null, password.toCharArray());
-        output.setKeyEntry("self", key, password.toCharArray(), new Certificate[] { cert });
-        var bytes = new ByteArrayOutputStream();
-        output.store(bytes, password.toCharArray());
-        store.write("identity.json", new Identity(id, receiveUrl, Base64.getEncoder().encodeToString(bytes.toByteArray())));
-        return self();
-        } finally {
-            policyLock.writeLock().unlock();
         }
     }
 
-    public byte[] publicCertificate() throws Exception {
-        return ("-----BEGIN CERTIFICATE-----\n" + Base64.getMimeEncoder(64, new byte[] { 10 }).encodeToString(certificate(identity()).getEncoded()) + "\n-----END CERTIFICATE-----\n").getBytes(StandardCharsets.US_ASCII);
+    private String encodeKeyStore(KeyStore ks) throws Exception {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        ks.store(bytes, password.toCharArray());
+        return Base64.getEncoder().encodeToString(bytes.toByteArray());
+    }
+
+    private SelfCertSlot readCertSlot(KeyStore ks, String alias, String slotLabel) throws Exception {
+        if (!ks.containsAlias(alias) || !ks.isKeyEntry(alias)) {
+            return null;
+        }
+        PrivateKey key = (PrivateKey) ks.getKey(alias, password.toCharArray());
+        X509Certificate cert = (X509Certificate) ks.getCertificate(alias);
+        if (key == null || cert == null) {
+            return null;
+        }
+        boolean valid = true;
+        try {
+            cert.checkValidity();
+        } catch (Exception ex) {
+            valid = false;
+        }
+        return new SelfCertSlot(
+                slotLabel,
+                key.getAlgorithm(),
+                As2FileStore.hash(cert.getEncoded()),
+                cert.getNotAfter().toInstant().toString(),
+                valid);
+    }
+
+    private List<StreamingAs2Channel.SelfKeyPair> fallbackSelfKeyPairs(KeyStore ks) {
+        List<StreamingAs2Channel.SelfKeyPair> fallbacks = new ArrayList<>();
+        for (String alias : List.of(ALIAS_SELF_NEXT, ALIAS_SELF_PREVIOUS)) {
+            try {
+                if (!ks.containsAlias(alias) || !ks.isKeyEntry(alias)) {
+                    continue;
+                }
+                PrivateKey key = (PrivateKey) ks.getKey(alias, password.toCharArray());
+                X509Certificate cert = (X509Certificate) ks.getCertificate(alias);
+                if (key == null || cert == null) {
+                    continue;
+                }
+                cert.checkValidity();
+                fallbacks.add(new StreamingAs2Channel.SelfKeyPair(key, cert));
+            } catch (Exception ex) {
+                // 已过期或损坏的历史槽位证书不阻断当前 ACTIVE 通道运行，仅跳过回退解密
+                log.debug("Skipping fallback self certificate slot {}: {}", alias, ex.getMessage());
+            }
+        }
+        return fallbacks;
     }
 
     private Policy rawPolicy(String code) throws Exception {
@@ -456,20 +681,40 @@ public class As2Runtime {
                 p.inboundHttpAuth() == null ? null : p.inboundHttpAuth().redacted());
     }
 
+    private static final Set<String> ALLOWED_HTTP_AUTH_TYPES = Set.of("NONE", "BASIC", "BEARER");
+    private static final Set<String> SENSITIVE_ARCHIVE_HEADERS = Set.of("authorization", "proxy-authorization", "cookie", "set-cookie");
+
+    private static Map<String, List<String>> sanitizeArchiveHeaders(Map<String, List<String>> headers) {
+        if (headers == null || headers.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, List<String>> cleaned = new LinkedHashMap<>();
+        headers.forEach((k, v) -> {
+            if (k != null && !SENSITIVE_ARCHIVE_HEADERS.contains(k.toLowerCase(Locale.ROOT))) {
+                cleaned.put(k, v == null ? List.of() : List.copyOf(v));
+            }
+        });
+        return cleaned;
+    }
+
     private HttpAuth protectAuth(HttpAuth incoming, HttpAuth existing) {
         HttpAuth norm = incoming == null ? new HttpAuth("NONE", "", "") : incoming.normalized();
+        if (!ALLOWED_HTTP_AUTH_TYPES.contains(norm.type())) {
+            throw new IllegalArgumentException("不支持的 HTTP 鉴权类型: " + norm.type());
+        }
         if ("NONE".equals(norm.type())) {
             return new HttpAuth("NONE", "", "");
         }
         String raw = norm.secret();
         if ((raw == null || raw.isBlank() || "[REDACTED]".equals(raw))) {
             if (existing != null && existing.secret() != null && !existing.secret().isBlank()) {
-                return new HttpAuth(norm.type(), norm.username(), existing.secret());
+                String kept = vault == null ? existing.secret() : vault.reencryptIfNeeded(existing.secret());
+                return new HttpAuth(norm.type(), norm.username(), kept);
             }
             throw new IllegalArgumentException("启用 HTTP 鉴权时必须填写有效凭据");
         }
         if (vault == null) {
-            throw new IllegalStateException("未配置密钥库密码（EDI_AS2_KEYSTORE_PASSWORD），禁止明文保存 HTTP 凭据");
+            throw new IllegalStateException("未配置主密钥（EDI_CREDENTIAL_MASTER_KEY 或 EDI_AS2_KEYSTORE_PASSWORD），禁止明文保存 HTTP 凭据");
         }
         return new HttpAuth(norm.type(), norm.username(), vault.seal(raw));
     }
@@ -486,7 +731,10 @@ public class As2Runtime {
         if (p == null || p.inboundHttpAuth() == null || "NONE".equals(p.inboundHttpAuth().type())) return;
         HttpAuth auth = p.inboundHttpAuth();
         String expectedSecret = unprotectSecret(auth.secret());
-        if (expectedSecret.isBlank()) return;
+        // Fail-Closed：启用入站 HTTP 鉴权但密文为空时拒绝放行
+        if (expectedSecret.isBlank()) {
+            throw new SecurityException("入站 HTTP 鉴权未通过");
+        }
         String headerVal = headers.entrySet().stream()
                 .filter(e -> e.getKey().equalsIgnoreCase("Authorization"))
                 .flatMap(e -> e.getValue().stream())
@@ -566,46 +814,19 @@ public class As2Runtime {
         return true;
     }
 
-    private SynchronousAs2Channel channel(PartnerEntity partner) throws Exception {
-        if (!partner.isEnabled())
-            throw new IllegalStateException("请先启用伙伴配置");
-        if (partner.getMdnMode() != EdiEnum.MdnMode.SYNC)
-            throw new IllegalStateException("当前同步通道仅支持 SYNC，异步模式请使用流式/异步通道");
-        var self = identity();
-        if (!self.as2Id().equals(partner.getSelfAs2Id()))
-            throw new IllegalStateException("伙伴配置的本方 AS2 ID 与本方身份不一致");
-        var p = policy(partner.getPartnerCode());
-        if (p == null)
-            throw new IllegalStateException("请先保存伙伴通信策略并选择公钥证书");
-        var certs = partners.certificates(partner.getPartnerCode());
-        var selected = certs.stream().filter(c -> c.getStatus() == EdiEnum.CertStatus.ACTIVE && Objects.equals(c.getFingerprintSha256(), p.certificateFingerprint())).findFirst().orElseThrow(() -> new IllegalStateException("所选伙伴证书不再处于 ACTIVE 状态"));
-        var cf = CertificateFactory.getInstance("X.509");
-        var peer = (X509Certificate) cf.generateCertificate(new ByteArrayInputStream(selected.getCertPem().getBytes(StandardCharsets.US_ASCII)));
-        List<X509Certificate> verifyCerts = new ArrayList<>();
-        verifyCerts.add(peer);
-        for (var c : certs) {
-            if ((c.getStatus() == EdiEnum.CertStatus.ACTIVE || c.getStatus() == EdiEnum.CertStatus.PARALLEL)
-                    && c.getCertPem() != null && !c.getCertPem().isBlank()) {
-                try {
-                    X509Certificate parsed = (X509Certificate) cf.generateCertificate(
-                            new ByteArrayInputStream(c.getCertPem().getBytes(StandardCharsets.US_ASCII)));
-                    parsed.checkValidity();
-                    if (!verifyCerts.contains(parsed)) verifyCerts.add(parsed);
-                } catch (Exception ignored) {}
-            }
-        }
-        var keys = keys(self);
-        return new SynchronousAs2Channel(new SynchronousAs2Channel.Settings(self.as2Id(), partner.getAs2Id(), (PrivateKey) keys.getKey("self", password.toCharArray()), certificate(self), peer, partner.getSignAlgorithm(), partner.getEncryptAlgorithm(), partner.isCompress(), p.compressBeforeSigning(), p.sendSigned(), p.sendEncrypted(), p.requireSigned() || !allowUnsignedInbound, p.requireEncrypted() || !allowUnencryptedInbound, partner.isMdnSigned(), partner.getConnectTimeoutMs(), partner.getReadTimeoutMs(), verifyCerts, outboundAuthorizationHeader(p)));
+    private StreamingAs2Channel streamingChannel(PartnerEntity partner) throws Exception {
+        return streamingChannel(partner, true);
     }
 
-    private StreamingAs2Channel streamingChannel(PartnerEntity partner) throws Exception {
+    private StreamingAs2Channel streamingChannel(PartnerEntity partner, boolean includeOutboundAuth) throws Exception {
         if (!partner.isEnabled())
             throw new IllegalStateException("请先启用伙伴配置");
         EdiEnum.MdnMode mdnMode = partner.getMdnMode() == null ? EdiEnum.MdnMode.SYNC : partner.getMdnMode();
         var self = identity();
         if (!self.as2Id().equals(partner.getSelfAs2Id()))
             throw new IllegalStateException("伙伴配置的本方 AS2 ID 与本方身份不一致");
-        var p = policy(partner.getPartnerCode());
+        // 运行时通道必须读取未脱敏策略，避免 outboundHttpAuth 的 [REDACTED] 触发凭据解密失败
+        var p = rawPolicy(partner.getPartnerCode());
         if (p == null)
             throw new IllegalStateException("请先保存伙伴通信策略并选择公钥证书");
         var certs = partners.certificates(partner.getPartnerCode());
@@ -642,11 +863,12 @@ public class As2Runtime {
         }
         long inboundCap = effectiveMaxInboundBytes(p);
         var keys = keys(self);
+        List<StreamingAs2Channel.SelfKeyPair> fallbackSelfKeys = fallbackSelfKeyPairs(keys);
         return new StreamingAs2Channel(new StreamingAs2Channel.Settings(
                 self.as2Id(),
                 partner.getAs2Id(),
-                (PrivateKey) keys.getKey("self", password.toCharArray()),
-                certificate(self),
+                (PrivateKey) keys.getKey(ALIAS_SELF_ACTIVE, password.toCharArray()),
+                (X509Certificate) keys.getCertificate(ALIAS_SELF_ACTIVE),
                 peer,
                 verifyCerts,
                 partner.getSignAlgorithm(),
@@ -664,7 +886,8 @@ public class As2Runtime {
                 partner.getReadTimeoutMs(),
                 inboundCap,
                 maxDecompressedBytes,
-                outboundAuthorizationHeader(p)));
+                includeOutboundAuth ? outboundAuthorizationHeader(p) : null,
+                fallbackSelfKeys));
     }
 
     private long effectiveMaxInboundBytes(Policy p) {
@@ -678,11 +901,9 @@ public class As2Runtime {
         try {
             String from = singleHeader(headers, "AS2-From");
             String to = singleHeader(headers, "AS2-To");
-            var matching = partners.list().stream()
-                    .filter(pt -> Objects.equals(pt.getAs2Id(), from) && Objects.equals(pt.getSelfAs2Id(), to))
-                    .toList();
-            if (matching.size() == 1) {
-                return effectiveMaxInboundBytes(policy(matching.get(0).getPartnerCode()));
+            PartnerEntity matched = resolveFreshPartnerByAs2Ids(from, to, false);
+            if (matched != null) {
+                return effectiveMaxInboundBytes(rawPolicy(matched.getPartnerCode()));
             }
         } catch (Exception ignored) {
         }
@@ -866,19 +1087,17 @@ public class As2Runtime {
         if (old != null && !old.hash().equals(hash)) {
             throw new IllegalArgumentException("相同 Message-ID 的内容不同");
         }
-        Path largeDir = store.root().resolve("inbox-large");
-        Files.createDirectories(largeDir);
-        Path targetBlob = largeDir.resolve(key + ".x12");
-        if (old == null) {
-            Files.copy(r.payloadFile(), targetBlob, StandardCopyOption.REPLACE_EXISTING);
-            store.write(file, new StoredPayload(r.messageId(), hash, new byte[0], r.signed(), r.encrypted()));
-            if (x12 != null && r.payloadBytes() <= 64L * 1024 * 1024) {
-                x12.inbound(code, key, Files.readAllBytes(targetBlob));
-            }
-        }
         byte[] headSample;
         try (InputStream in = Files.newInputStream(r.payloadFile())) {
             headSample = in.readNBytes(65536);
+        }
+        if (old == null) {
+            store.writeLargeInbound(key, r.payloadFile());
+            store.write(file, new StoredPayload(r.messageId(), hash, new byte[0], r.signed(), r.encrypted()));
+        }
+        if (x12 != null) {
+            // 置于 old==null 之外，确保写入 inbox 后崩溃重试时仍能幂等补登 997 任务；大文件仅传 64KiB 头部样本
+            x12.inbound(code, key, headSample);
         }
         store.write("metadata/" + key + ".json", classify(headSample));
         int reportedBytes = (int) Math.min(Integer.MAX_VALUE, r.payloadBytes());
@@ -914,21 +1133,130 @@ public class As2Runtime {
         }
     }
 
+    private static List<PartnerEntity> filterByAs2Ids(List<PartnerEntity> list, String from, String to) {
+        if (list == null || list.isEmpty()) {
+            return List.of();
+        }
+        return list.stream()
+                .filter(p -> Objects.equals(p.getAs2Id(), from) && Objects.equals(p.getSelfAs2Id(), to))
+                .toList();
+    }
+
+    private PartnerEntity resolveFreshPartnerByAs2Ids(String from, String to, boolean strict) {
+        var matching = filterByAs2Ids(partners.list(), from, to);
+        if (matching.size() != 1) {
+            List<PartnerEntity> refreshed = partners.refreshListOnMiss();
+            if (refreshed != null && !refreshed.isEmpty()) {
+                matching = filterByAs2Ids(refreshed, from, to);
+            }
+        }
+        if (matching.size() != 1) {
+            if (strict) {
+                throw new IllegalArgumentException("未知 AS2 身份组合");
+            }
+            return null;
+        }
+        try {
+            PartnerEntity fresh = partners.get(matching.get(0).getPartnerCode());
+            if (fresh == null || !Objects.equals(fresh.getAs2Id(), from) || !Objects.equals(fresh.getSelfAs2Id(), to)) {
+                if (strict) {
+                    throw new IllegalArgumentException("未知 AS2 身份组合");
+                }
+                return null;
+            }
+            return fresh;
+        } catch (NoSuchElementException missing) {
+            if (strict) {
+                throw new IllegalArgumentException("未知 AS2 身份组合");
+            }
+            return null;
+        }
+    }
+
+    private record InboundAuthResult(PartnerEntity partner, Policy policy, SynchronousAs2Channel.HttpReply rejection) {}
+
+    private boolean isCidrAllowed(Policy policy, String remote) throws Exception {
+        if (allowEmptyCidr && policy.allowedCidrs().isEmpty()) {
+            return true;
+        }
+        for (String cidr : policy.allowedCidrs()) {
+            if (matchesCidr(remote, cidr)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private InboundAuthResult authorizeInbound(
+            boolean strictIdentity, String labelPrefix, Map<String, List<String>> headers, int wireLength, String remote) throws Exception {
+        String from;
+        String to;
+        try {
+            from = singleHeader(headers, "AS2-From");
+            to = singleHeader(headers, "AS2-To");
+        } catch (IllegalArgumentException missingHeaders) {
+            if (strictIdentity) {
+                throw missingHeaders;
+            }
+            recordReceiveFailure(headers, "RECEIVE_REJECTED", labelPrefix + "请求头缺失AS2身份", wireLength);
+            return new InboundAuthResult(null, null, new SynchronousAs2Channel.HttpReply(400, Map.of(), new byte[0]));
+        }
+        var partner = resolveFreshPartnerByAs2Ids(from, to, strictIdentity);
+        if (partner == null) {
+            recordReceiveFailure(headers, "RECEIVE_REJECTED", labelPrefix + "身份组合未知", wireLength);
+            return new InboundAuthResult(null, null, new SynchronousAs2Channel.HttpReply(403, Map.of(), new byte[0]));
+        }
+        if (!partner.isEnabled()) {
+            return new InboundAuthResult(null, null, new SynchronousAs2Channel.HttpReply(403, Map.of(), new byte[0]));
+        }
+        String code = partner.getPartnerCode();
+        Policy policy = rawPolicy(code);
+        if (policy == null) {
+            return new InboundAuthResult(null, null, new SynchronousAs2Channel.HttpReply(403, Map.of(), new byte[0]));
+        }
+        if (!isCidrAllowed(policy, remote)) {
+            recordReceiveFailure(headers, "RECEIVE_REJECTED", labelPrefix + "来源IP不在伙伴白名单中", wireLength);
+            if (exceptionHub != null) {
+                exceptionHub.recordFailure(code, "AS2", "AS2_RX", UUID.randomUUID().toString(), "", "AS2_IP_DENIED", labelPrefix + "来源IP未命中白名单: " + remote);
+            }
+            return new InboundAuthResult(null, null, new SynchronousAs2Channel.HttpReply(403, Map.of(), new byte[0]));
+        }
+        try {
+            verifyInboundHttpAuth(policy, headers);
+        } catch (SecurityException authFailed) {
+            recordReceiveFailure(headers, "RECEIVE_REJECTED", authFailed.getMessage(), wireLength);
+            if (exceptionHub != null) {
+                exceptionHub.recordFailure(code, "AS2", "AS2_RX", UUID.randomUUID().toString(), "", "AS2_AUTH_FAILED", authFailed.getMessage());
+            }
+            return new InboundAuthResult(null, null, new SynchronousAs2Channel.HttpReply(401, Map.of(), new byte[0]));
+        } catch (IllegalStateException vaultError) {
+            // 凭据解密或密钥库配置异常时 Fail-Closed 并记录审计，对外返回不透传内部信息的 503
+            recordReceiveFailure(headers, "RECEIVE_FAILED", labelPrefix + "入站鉴权配置异常", wireLength);
+            if (exceptionHub != null) {
+                exceptionHub.recordFailure(code, "AS2", "AS2_RX", UUID.randomUUID().toString(), "", "AS2_AUTH_CONFIG_ERROR", vaultError.getMessage());
+            }
+            return new InboundAuthResult(null, null, new SynchronousAs2Channel.HttpReply(503, Map.of(), new byte[0]));
+        }
+        return new InboundAuthResult(partner, policy, null);
+    }
+
     private SynchronousAs2Channel.HttpReply receiveAcceptedStream(
             Map<String, List<String>> headers, Path wireFile, int wireLength, String remote) throws Exception {
-        String from = singleHeader(headers, "AS2-From"), to = singleHeader(headers, "AS2-To");
-        var matching = partners.list().stream().filter(p -> p.getAs2Id().equals(from) && p.getSelfAs2Id().equals(to)).toList();
-        if (matching.size() != 1)
-            throw new IllegalArgumentException("未知 AS2 身份组合");
-        var partner = matching.get(0);
-        var channel = streamingChannel(partner);
-        var policy = rawPolicy(partner.getPartnerCode());
-        boolean allowed = allowEmptyCidr && policy.allowedCidrs().isEmpty();
-        for (String cidr : policy.allowedCidrs()) if (matchesCidr(remote, cidr))
-            allowed = true;
-        if (!allowed)
-            throw new SecurityException("来源 IP 不在伙伴白名单中");
-        verifyInboundHttpAuth(policy, headers);
+        InboundAuthResult auth = authorizeInbound(true, "AS2入站", headers, wireLength, remote);
+        if (auth.rejection() != null) {
+            return auth.rejection();
+        }
+        var partner = auth.partner();
+        var policy = auth.policy();
+        final StreamingAs2Channel channel;
+        try {
+            // 入站接收不解密出站 HTTP 凭据，防止出站凭据故障误伤入站接收；且必须在 CIDR 与入站 HTTP 鉴权后构建通道
+            channel = streamingChannel(partner, false);
+        } catch (IllegalStateException | IllegalArgumentException configError) {
+            log.warn("EDI_FAILURE stage=as2-receive-channel partner={} evidence={}", partner.getPartnerCode(), TechnicalFailure.capture(configError));
+            recordReceiveFailure(headers, "RECEIVE_FAILED", "AS2接收通道配置或密钥库异常，已拒绝接收", wireLength);
+            return new SynchronousAs2Channel.HttpReply(503, Map.of(), new byte[0]);
+        }
 
         String asyncDeliveryUrl = StreamingAs2Channel.optionalHeader(headers, "Receipt-Delivery-Option");
         if (asyncDeliveryUrl != null) {
@@ -954,15 +1282,16 @@ public class As2Runtime {
         String eventKey = receivedKey(partner.getPartnerCode(), msgId);
         var accepted = new AtomicBoolean();
         var duplicate = new AtomicBoolean();
-        var asyncOutboxQueued = new AtomicBoolean();
+        var pendingAsyncOutbox = new AtomicReference<MdnOutboxTask>();
 
         var reply = channel.receiveStream(headers, wireFile, r -> {
             duplicate.set(saveReceivedStream(partner.getPartnerCode(), r));
             accepted.set(true);
         }, (callbackUrl, mdnHeaders, mdnBody) -> {
+            // 仅暂存待发送异步 MDN，严禁在业务入队事务提交前提前入 Outbox，防止入队失败仍发出正面回执
             long now = System.currentTimeMillis();
             String outboxEventId = accepted.get() ? eventKey : UUID.randomUUID().toString();
-            asyncMdnRepo.enqueueOutbox(new MdnOutboxTask(
+            pendingAsyncOutbox.set(new MdnOutboxTask(
                     UUID.randomUUID().toString(),
                     RbacModels.DEFAULT_ORG_ID,
                     partner.getPartnerCode(),
@@ -979,7 +1308,6 @@ public class As2Runtime {
                     "",
                     now,
                     now));
-            asyncOutboxQueued.set(true);
         });
 
         if (accepted.get()) {
@@ -997,10 +1325,18 @@ public class As2Runtime {
                 int len = payload != null && payload.payload() != null ? payload.payload().length : wireLength;
                 event(partner.getPartnerCode(), "IN", msgId, "DUPLICATE_RECEIVED", "重复接收：签名/解密通过；关联原报文记录 " + eventKey + "；复用回执，不重复创建订单", payload == null ? "" : payload.hash(), len, attempt);
             }
-            if (asyncDeliveryUrl != null && asyncOutboxQueued.get()) {
+            MdnOutboxTask outboxTask = pendingAsyncOutbox.get();
+            if (asyncDeliveryUrl != null && outboxTask != null) {
                 if (orderQueue != null) {
-                    orderQueue.enqueue(eventKey, partner.getPartnerCode(), msgId);
+                    // 业务入队与正面异步 MDN Outbox 在同一数据库事务内原子提交
+                    orderQueue.transaction(() -> {
+                        orderQueue.enqueue(eventKey, partner.getPartnerCode(), msgId);
+                        asyncMdnRepo.enqueueOutbox(outboxTask);
+                        return null;
+                    });
                     store.queued(eventKey);
+                } else {
+                    asyncMdnRepo.enqueueOutbox(outboxTask);
                 }
                 if (portArchive != null) capturePortCommunication(event(partner.getPartnerCode(), receiptEventId));
                 return reply;
@@ -1023,6 +1359,10 @@ public class As2Runtime {
                 store.queued(eventKey);
             }
         } else {
+            MdnOutboxTask negativeOutbox = pendingAsyncOutbox.get();
+            if (asyncDeliveryUrl != null && negativeOutbox != null) {
+                asyncMdnRepo.enqueueOutbox(negativeOutbox);
+            }
             String wireHash = sha256File(wireFile);
             var failure = event(partner.getPartnerCode(), "IN", msgId, "MDN_NEGATIVE", "验签、解密、安全策略或文件落盘失败；返回否定MDN", wireHash, wireLength, null);
             exchanges.saveMdn(new IAs2ExchangeRepository.Mdn(failure.id(), partner.getPartnerCode(), "OUT", Instant.now().toString(), reply.status(), reply.headers(), reply.body()));
@@ -1059,6 +1399,17 @@ public class As2Runtime {
         if (payload.length == 0 || payload.length > SynchronousAs2Channel.MAX_BYTES)
             throw new IllegalArgumentException("测试文件需为1字节至8MiB");
         return dispatch(code, payload, false, false);
+    }
+
+    /** 生产/测试通用人工安全重放发送入口：支持 usageIndicator=P 伙伴并关联原事件 ID。 */
+    public Event replayOutbound(String code, byte[] payload, String originalEventId, boolean confirmed) throws Exception {
+        if (!confirmed) {
+            throw new IllegalArgumentException("必须明确确认执行 AS2 重放发送");
+        }
+        if (payload == null || payload.length == 0 || payload.length > SynchronousAs2Channel.MAX_BYTES) {
+            throw new IllegalArgumentException("重放报文需为1字节至8MiB");
+        }
+        return dispatch(code, payload, false, true, originalEventId);
     }
 
     Event sendFunctionalAck(String code, byte[] payload) throws Exception {
@@ -1236,44 +1587,12 @@ public class As2Runtime {
         if (asyncMdnRepo == null) {
             return new SynchronousAs2Channel.HttpReply(503, Map.of(), new byte[0]);
         }
-        String from;
-        String to;
-        try {
-            from = singleHeader(headers, "AS2-From");
-            to = singleHeader(headers, "AS2-To");
-        } catch (IllegalArgumentException ex) {
-            recordReceiveFailure(headers, "RECEIVE_REJECTED", "异步MDN请求头缺失AS2身份", wire == null ? 0 : wire.length);
-            return new SynchronousAs2Channel.HttpReply(400, Map.of(), new byte[0]);
+        InboundAuthResult auth = authorizeInbound(false, "异步MDN", headers, wire == null ? 0 : wire.length, remote);
+        if (auth.rejection() != null) {
+            return auth.rejection();
         }
-        var matching = partners.list().stream()
-                .filter(p -> Objects.equals(p.getAs2Id(), from) && Objects.equals(p.getSelfAs2Id(), to))
-                .toList();
-        if (matching.size() != 1) {
-            recordReceiveFailure(headers, "RECEIVE_REJECTED", "异步MDN身份组合未知", wire == null ? 0 : wire.length);
-            return new SynchronousAs2Channel.HttpReply(403, Map.of(), new byte[0]);
-        }
-        var partner = matching.get(0);
-        if (!partner.isEnabled()) {
-            return new SynchronousAs2Channel.HttpReply(403, Map.of(), new byte[0]);
-        }
+        var partner = auth.partner();
         String code = partner.getPartnerCode();
-        var policy = policy(code);
-        if (policy == null) {
-            return new SynchronousAs2Channel.HttpReply(403, Map.of(), new byte[0]);
-        }
-        boolean ipAllowed = allowEmptyCidr && policy.allowedCidrs().isEmpty();
-        for (String cidr : policy.allowedCidrs()) {
-            if (matchesCidr(remote, cidr)) {
-                ipAllowed = true;
-            }
-        }
-        if (!ipAllowed) {
-            recordReceiveFailure(headers, "RECEIVE_REJECTED", "异步MDN来源IP不在伙伴白名单中", wire == null ? 0 : wire.length);
-            if (exceptionHub != null) {
-                exceptionHub.recordFailure(code, "AS2", "AS2_RX", UUID.randomUUID().toString(), "", "AS2_IP_DENIED", "异步MDN来源IP未命中白名单: " + remote);
-            }
-            return new SynchronousAs2Channel.HttpReply(403, Map.of(), new byte[0]);
-        }
 
         List<X509Certificate> verifyCerts = loadPartnerVerifyCertificates(code);
         StreamingAs2Channel.VerifiedAsyncMdn verified;
@@ -1319,11 +1638,13 @@ public class As2Runtime {
         String payloadHash = existingEvent == null ? "" : existingEvent.payloadHash();
         int payloadBytes = existingEvent == null ? 0 : existingEvent.bytes();
 
+        Map<String, List<String>> safeArchiveHeaders = sanitizeArchiveHeaders(headers);
+
         if (!StreamingAs2Channel.micMatches(pending.expectedMic(), verified.receivedMic())) {
             String detail = "异步MDN摘要（MIC）不匹配：expected=" + pending.expectedMic() + ", received=" + verified.receivedMic();
             if (asyncMdnRepo.transitionStatus(
                     pending.id(), AsyncMdnStatus.WAITING_MDN, AsyncMdnStatus.MDN_NEGATIVE, pending.eventId(), verified.disposition(), detail, now)) {
-                exchanges.saveMdn(new IAs2ExchangeRepository.Mdn(pending.eventId(), code, "IN", Instant.now().toString(), 200, headers, wire));
+                exchanges.saveMdn(new IAs2ExchangeRepository.Mdn(pending.eventId(), code, "IN", Instant.now().toString(), 200, safeArchiveHeaders, wire));
                 event(code, "OUT", pending.messageId(), "MDN_NEGATIVE", detail, payloadHash, payloadBytes, pending.eventId());
                 propagateAsyncMdnToUpstream(code, pending.eventId(), false, "UNCONFIRMED", detail);
                 if (exceptionHub != null) {
@@ -1337,7 +1658,7 @@ public class As2Runtime {
             String detail = "伙伴异步MDN返回否定或带错回执：" + verified.disposition();
             if (asyncMdnRepo.transitionStatus(
                     pending.id(), AsyncMdnStatus.WAITING_MDN, AsyncMdnStatus.MDN_NEGATIVE, pending.eventId(), verified.disposition(), detail, now)) {
-                exchanges.saveMdn(new IAs2ExchangeRepository.Mdn(pending.eventId(), code, "IN", Instant.now().toString(), 200, headers, wire));
+                exchanges.saveMdn(new IAs2ExchangeRepository.Mdn(pending.eventId(), code, "IN", Instant.now().toString(), 200, safeArchiveHeaders, wire));
                 event(code, "OUT", pending.messageId(), "MDN_NEGATIVE", detail, payloadHash, payloadBytes, pending.eventId());
                 propagateAsyncMdnToUpstream(code, pending.eventId(), false, "UNCONFIRMED", detail);
                 if (exceptionHub != null) {
@@ -1350,7 +1671,7 @@ public class As2Runtime {
         String okDetail = "异步MDN签名、Original-Message-ID、MIC及processed校验通过；997状态独立跟踪";
         if (asyncMdnRepo.transitionStatus(
                 pending.id(), AsyncMdnStatus.WAITING_MDN, AsyncMdnStatus.MDN_VERIFIED, pending.eventId(), verified.disposition(), okDetail, now)) {
-            exchanges.saveMdn(new IAs2ExchangeRepository.Mdn(pending.eventId(), code, "IN", Instant.now().toString(), 200, headers, wire));
+            exchanges.saveMdn(new IAs2ExchangeRepository.Mdn(pending.eventId(), code, "IN", Instant.now().toString(), 200, safeArchiveHeaders, wire));
             event(code, "OUT", pending.messageId(), "MDN_VERIFIED", okDetail, payloadHash, payloadBytes, pending.eventId());
             propagateAsyncMdnToUpstream(code, pending.eventId(), true, "SENT", okDetail);
         }
@@ -1361,31 +1682,17 @@ public class As2Runtime {
         try {
             String from = singleHeader(headers, "AS2-From");
             String to = singleHeader(headers, "AS2-To");
-            var matching = partners.list().stream()
-                    .filter(p -> Objects.equals(p.getAs2Id(), from) && Objects.equals(p.getSelfAs2Id(), to))
-                    .toList();
-            if (matching.size() != 1) {
-                return true;
-            }
-            var partner = matching.get(0);
-            if (!partner.isEnabled()) {
+            var partner = resolveFreshPartnerByAs2Ids(from, to, false);
+            if (partner == null || !partner.isEnabled()) {
                 return false;
             }
-            var policy = policy(partner.getPartnerCode());
+            var policy = rawPolicy(partner.getPartnerCode());
             if (policy == null) {
                 return false;
             }
-            if (allowEmptyCidr && policy.allowedCidrs().isEmpty()) {
-                return true;
-            }
-            for (String cidr : policy.allowedCidrs()) {
-                if (matchesCidr(remote, cidr)) {
-                    return true;
-                }
-            }
-            return false;
+            return isCidrAllowed(policy, remote);
         } catch (Exception ex) {
-            return true;
+            return false;
         }
     }
 
@@ -1394,6 +1701,9 @@ public class As2Runtime {
             return;
         }
         asyncMdnRepo.findByEventId(eventId).ifPresent(pending -> {
+            if (!Objects.equals(pending.partnerCode(), partnerCode)) {
+                return;
+            }
             if (pending.status() == AsyncMdnStatus.MDN_VERIFIED) {
                 propagateAsyncMdnToUpstream(partnerCode, eventId, true, "SENT", pending.detail());
             } else if (pending.status() == AsyncMdnStatus.MDN_NEGATIVE || pending.status() == AsyncMdnStatus.MDN_TIMEOUT) {
@@ -1407,7 +1717,9 @@ public class As2Runtime {
             return null;
         }
         var opt = asyncMdnRepo.findByEventId(eventId);
-        if (opt.isPresent() && opt.get().status() != AsyncMdnStatus.WAITING_MDN) {
+        if (opt.isPresent()
+                && Objects.equals(opt.get().partnerCode(), partnerCode)
+                && opt.get().status() != AsyncMdnStatus.WAITING_MDN) {
             try {
                 return event(partnerCode, eventId);
             } catch (Exception ignored) {
@@ -1492,11 +1804,15 @@ public class As2Runtime {
 
     private void propagateAsyncMdnToUpstream(
             String partnerCode, String eventId, boolean verified, String targetStatus, String detail) {
+        var hub = this.exceptionHub;
         if (inventoryRepo != null) {
             try {
                 var invJob = inventoryRepo.forEvent(partnerCode, eventId);
                 if (invJob != null && "WAITING_MDN".equals(invJob.status())) {
-                    inventoryRepo.transition(invJob.id(), "WAITING_MDN", targetStatus, invJob.items(), detail, eventId);
+                    if (inventoryRepo.completeAsyncMdn(partnerCode, eventId, targetStatus, detail)
+                            && hub != null) {
+                        hub.recordReplayDeliveryOutcome(partnerCode, "INVENTORY_846", invJob.id(), verified, detail);
+                    }
                 }
             } catch (Exception ex) {
                 log.warn("更新846异步MDN状态失败 partner={} event={}: {}", partnerCode, eventId, ex.getMessage());
@@ -1504,16 +1820,40 @@ public class As2Runtime {
         }
         if (order855Repo != null) {
             try {
-                order855Repo.completeAsyncMdn(partnerCode, eventId, targetStatus, detail);
+                if (order855Repo.completeAsyncMdn(partnerCode, eventId, targetStatus, detail) && hub != null) {
+                    order855Repo.findJobIdByEvent(partnerCode, eventId)
+                            .ifPresent(jobId -> hub.recordReplayDeliveryOutcome(partnerCode, "ORDER_855", jobId, verified, detail));
+                }
             } catch (Exception ex) {
                 log.warn("更新855异步MDN状态失败 partner={} event={}: {}", partnerCode, eventId, ex.getMessage());
             }
         }
         if (order856Repo != null) {
             try {
-                order856Repo.completeAsyncMdn(partnerCode, eventId, targetStatus, detail);
+                if (order856Repo.completeAsyncMdn(partnerCode, eventId, targetStatus, detail) && hub != null) {
+                    order856Repo.findJobIdByEvent(partnerCode, eventId)
+                            .ifPresent(jobId -> hub.recordReplayDeliveryOutcome(partnerCode, "ORDER_856", jobId, verified, detail));
+                }
             } catch (Exception ex) {
                 log.warn("更新856异步MDN状态失败 partner={} event={}: {}", partnerCode, eventId, ex.getMessage());
+            }
+        }
+        if (hub != null) {
+            try {
+                // 异步 MDN 失败/超时回调显式带入 targetStatus(UNCONFIRMED)，确保后续 AS2_TX 重放守卫可靠识别并阻断重复外发
+                String as2ReplayDetail = verified
+                        ? Objects.toString(detail, "")
+                        : targetStatus + " · " + Objects.toString(detail, "");
+                hub.recordReplayDeliveryOutcome(partnerCode, "AS2_TX", eventId, verified, as2ReplayDetail);
+                var outbound = exchanges.outbound(eventId);
+                if (outbound != null
+                        && Objects.equals(outbound.partner(), partnerCode)
+                        && outbound.sourceEventId() != null
+                        && !outbound.sourceEventId().isBlank()) {
+                    hub.recordReplayDeliveryOutcome(partnerCode, "AS2_TX", outbound.sourceEventId(), verified, as2ReplayDetail);
+                }
+            } catch (Exception ex) {
+                log.warn("回调AS2安全重放异步MDN终态失败 partner={} event={}: {}", partnerCode, eventId, ex.getMessage());
             }
         }
         for (AsyncMdnUpstreamListener listener : upstreamListeners) {

@@ -50,8 +50,39 @@ public class ExceptionHubRepository implements IExceptionHubRepository {
     }
 
     @Override
+    public Optional<ReplayAudit> findReplayByIdempotency(String orgId, String idempotencyKey) {
+        return mapper.findReplayByIdempotency(orgId, idempotencyKey);
+    }
+
+    @Override
+    public boolean markReplayDispatched(
+            long replayId,
+            String orgId,
+            String exceptionId,
+            String operatorAccount,
+            String resolutionNote,
+            String resultDetail,
+            long now) {
+        return mapper.markReplayDispatched(
+                replayId, orgId, exceptionId, operatorAccount, resolutionNote, resultDetail, now);
+    }
+
+    @Override
     public void completeReplay(long replayId, ReplayStatus status, String resultDetail, long completedAt) {
         mapper.completeReplay(replayId, status, resultDetail, completedAt);
+    }
+
+    @Override
+    public List<String> finalizeDispatchedReplays(
+            String orgId,
+            String partnerCode,
+            List<String> sourceStages,
+            String sourceRefId,
+            ReplayStatus terminalStatus,
+            String resultDetail,
+            long completedAt) {
+        return mapper.finalizeDispatchedReplays(
+                orgId, partnerCode, sourceStages, sourceRefId, terminalStatus, resultDetail, completedAt);
     }
 
     @Override

@@ -3,12 +3,14 @@ package com.yt.ai.as2;
 import com.yt.ai.as2.runtime.AgentTrace;
 import com.yt.ai.config.AiGovernanceSettings;
 import com.yt.ai.domain.ai.adapter.repository.IAiUsageRepository;
+import com.yt.ai.domain.ai.model.AgentTelemetry;
 import com.yt.ai.domain.ai.model.AiGatewayState;
 import com.yt.ai.domain.ai.model.AiHealthSnapshot;
 import com.yt.ai.domain.ai.model.AiHealthSnapshot.CapabilityHealth;
 import com.yt.ai.domain.ai.service.AiCircuitBreakerPolicy;
 import com.yt.ai.domain.governance.model.RbacModels;
 import com.yt.ai.domain.governance.service.AdminPrincipalContext;
+import com.yt.ai.governance.DataGovernanceService;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -58,6 +60,13 @@ public class AiGatewayService {
     private final Clock clock;
     private final AiCircuitBreakerPolicy circuitBreaker;
     private final ConcurrentHashMap<String, CacheEntry> cache = new ConcurrentHashMap<>();
+    private final ThreadLocal<Boolean> inGatewayCall = new ThreadLocal<>();
+    private volatile DataGovernanceService dataGovernance;
+
+    @Autowired(required = false)
+    void attachDataGovernance(DataGovernanceService dataGovernance) {
+        this.dataGovernance = dataGovernance;
+    }
 
     @Autowired
     public AiGatewayService(
@@ -84,6 +93,9 @@ public class AiGatewayService {
                 Math.max(1, settings.getCircuitWindowSize()),
                 Math.max(1, Math.min(settings.getCircuitFailureThreshold(), settings.getCircuitWindowSize())),
                 Duration.ofSeconds(Math.max(5, settings.getCircuitCooldownSeconds())));
+        if (models != null) {
+            models.attachDailyBudgetGuard(this::overDailyBudget, this::recordDirectModelCallUsage);
+        }
     }
 
     public boolean isCapabilityAvailable(String capabilityId) {
@@ -94,6 +106,9 @@ public class AiGatewayService {
             return false;
         }
         if (!endpointConfigured()) {
+            return false;
+        }
+        if (!isGovernanceEndpointAllowed()) {
             return false;
         }
         var status = circuitBreaker.status();
@@ -108,6 +123,13 @@ public class AiGatewayService {
         if (view == null || !view.enabled() || (!view.keyConfigured() && !AiModelService.isLoopbackHttpUrl(view.baseUrl()))) {
             return Optional.empty();
         }
+        if (dataGovernance != null && !dataGovernance.isModelEndpointAllowed(view.baseUrl())) {
+            log.warn("AI_GATEWAY_BLOCKED_LOCAL_ONLY capability={} baseUrl={}", request.capabilityId(), extractHost(view.baseUrl()));
+            return Optional.empty();
+        }
+        String effectiveUserPrompt = dataGovernance == null
+                ? request.userPrompt()
+                : dataGovernance.sanitizeText(request.userPrompt());
         String cacheKey = buildCacheKey(request.capabilityId(), request.cacheKey(), view.model());
         if (cacheKey != null) {
             GatewayReply hit = getCached(cacheKey);
@@ -123,15 +145,16 @@ public class AiGatewayService {
             effectiveTimeout = Math.min(request.timeoutMs(), settings.getTimeoutMs());
         }
         String host = extractHost(view.baseUrl());
+        inGatewayCall.set(Boolean.TRUE);
         try (var ignored = AgentTrace.scopedPhase(request.phase() == null || request.phase().isBlank() ? "DEFAULT" : request.phase())) {
             String answer = models.completeForHost(
                     request.systemPrompt(),
-                    request.userPrompt(),
+                    effectiveUserPrompt,
                     host,
                     request.outputLimit() == null ? 0 : request.outputLimit(),
                     effectiveTimeout);
             circuitBreaker.onSuccess();
-            TokenCounts tokens = extractLatestUsage(request.systemPrompt(), request.userPrompt(), answer);
+            TokenCounts tokens = extractLatestUsage(request.systemPrompt(), effectiveUserPrompt, answer);
             persistUsage(safeText(view.provider(), "default"), request.capabilityId(), tokens.promptTokens(), tokens.completionTokens());
             var reply = new GatewayReply(answer, view.model(), false, tokens.promptTokens(), tokens.completionTokens());
             if (cacheKey != null) {
@@ -140,16 +163,59 @@ public class AiGatewayService {
             return Optional.of(reply);
         } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
+            recordFailedGatewayCallUsage(view.provider(), request.capabilityId(), request.systemPrompt(), effectiveUserPrompt);
             circuitBreaker.onFailure("AI调用被中断");
             return Optional.empty();
         } catch (Exception ex) {
+            recordFailedGatewayCallUsage(view.provider(), request.capabilityId(), request.systemPrompt(), effectiveUserPrompt);
             recordFailure(request.capabilityId(), ex);
             return Optional.empty();
+        } finally {
+            inGatewayCall.remove();
         }
+    }
+
+    private void recordFailedGatewayCallUsage(String providerId, String capabilityId, String sys, String user) {
+        var snapshot = AgentTrace.snapshot();
+        if (snapshot == null || snapshot.modelCalls().isEmpty()) {
+            return;
+        }
+        var last = snapshot.modelCalls().get(snapshot.modelCalls().size() - 1);
+        long promptTokens = last.usage() != null && last.usage().inputTokens() != null
+                ? last.usage().inputTokens()
+                : Math.max(1L, (Objects.toString(sys, "") + Objects.toString(user, "")).getBytes(StandardCharsets.UTF_8).length / 4L);
+        long completionTokens = last.usage() != null && last.usage().outputTokens() != null
+                ? last.usage().outputTokens()
+                : 0L;
+        recordUsageOnly(capabilityId, providerId, promptTokens, completionTokens);
+    }
+
+    private void recordDirectModelCallUsage(AgentTelemetry.ModelCall call) {
+        if (Boolean.TRUE.equals(inGatewayCall.get()) || call == null) {
+            return;
+        }
+        long promptTokens = call.usage() != null && call.usage().inputTokens() != null
+                ? Math.max(0L, call.usage().inputTokens())
+                : Math.max(1L, call.inputBytes() / 4L);
+        long completionTokens = call.usage() != null && call.usage().outputTokens() != null
+                ? Math.max(0L, call.usage().outputTokens())
+                : 0L;
+        String capability = call.phase() != null && call.phase().startsWith("INTENT")
+                ? AiCapabilityRegistry.CAP_AGENT_INTENT
+                : AiCapabilityRegistry.CAP_AGENT_CHAT;
+        recordUsageOnly(capability, safeText(call.provider(), "agent"), promptTokens, completionTokens);
     }
 
     public void recordSuccess(String capabilityId, String providerId, long promptTokens, long completionTokens) {
         circuitBreaker.onSuccess();
+        persistUsage(safeText(providerId, "default"), safeText(capabilityId, "unknown"), promptTokens, completionTokens);
+    }
+
+    /** 记录失败/中断前已实际消耗的 Token，防止异常退出绕过日预算上限。 */
+    public void recordUsageOnly(String capabilityId, String providerId, long promptTokens, long completionTokens) {
+        if (promptTokens <= 0 && completionTokens <= 0) {
+            return;
+        }
         persistUsage(safeText(providerId, "default"), safeText(capabilityId, "unknown"), promptTokens, completionTokens);
     }
 
@@ -182,6 +248,9 @@ public class AiGatewayService {
         } else if (!configured) {
             effectiveState = AiGatewayState.AI_OFF;
             reason = "尚未启用模型或缺少供应商连接配置";
+        } else if (!isGovernanceEndpointAllowed()) {
+            effectiveState = AiGatewayState.AI_OFF;
+            reason = "当前数据治理策略要求仅使用本地模型端点";
         } else {
             effectiveState = circuit.state();
             reason = circuit.reason();
@@ -252,6 +321,17 @@ public class AiGatewayService {
         if (view == null || !view.enabled()) return false;
         if (view.baseUrl() == null || view.baseUrl().isBlank()) return false;
         return view.keyConfigured() || AiModelService.isLoopbackHttpUrl(view.baseUrl());
+    }
+
+    private boolean isGovernanceEndpointAllowed() {
+        if (dataGovernance == null) {
+            return true;
+        }
+        var view = safeTaskView();
+        if (view == null || view.baseUrl() == null || view.baseUrl().isBlank()) {
+            return true;
+        }
+        return dataGovernance.isModelEndpointAllowed(view.baseUrl());
     }
 
     private AiModelService.View safeTaskView() {

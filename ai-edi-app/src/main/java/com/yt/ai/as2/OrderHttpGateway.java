@@ -54,7 +54,9 @@ final class OrderHttpGateway {
     }
 
     Delivery postHttp(HttpNode n, String secret, JsonNode body, String idempotency) throws Exception {
-        var future = client.sendAsync(httpRequest(n, secret, body, idempotency, json), info -> new LimitedBody());
+        var req = httpRequest(n, secret, body, idempotency, json);
+        com.yt.ai.domain.security.OutboundUrlGuard.validateBeforeConnect(req.uri(), true);
+        var future = client.sendAsync(req, info -> new LimitedBody());
         try {
             var result = future.get(Order850DispatchTiming.responseWaitMs(n.timeoutMs()), TimeUnit.MILLISECONDS);
             return httpResponse(n, result.statusCode(), result.body(), json);
@@ -70,6 +72,7 @@ final class OrderHttpGateway {
 
     Delivery post(Configuration c, JsonNode body, String idempotencyKey) throws Exception {
         var request = httpRequest(new HttpNode(c.enabled(), false, c.endpoint(), "POST", "OBJECT", "HEADER", "token", "", null, Map.of(), Order850DispatchTiming.DEFAULT_HTTP_TIMEOUT_MS, "JSON_FIELDS"), c.token(), body, idempotencyKey, json);
+        com.yt.ai.domain.security.OutboundUrlGuard.validateBeforeConnect(request.uri(), true);
         var future = client.sendAsync(request, info -> new LimitedBody());
         try {
             var response = future.get(Order850DispatchTiming.DEFAULT_HTTP_TIMEOUT_MS, TimeUnit.MILLISECONDS);

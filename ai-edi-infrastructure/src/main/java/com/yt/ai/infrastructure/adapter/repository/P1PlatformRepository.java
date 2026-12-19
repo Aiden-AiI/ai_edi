@@ -37,6 +37,11 @@ public class P1PlatformRepository implements IP1PlatformRepository {
     }
 
     @Override
+    public int revokeSessionsForAccount(String orgId, String account, String authSource) {
+        return mapper.revokeSessionsForAccount(orgId, account, authSource);
+    }
+
+    @Override
     public int purgeExpiredSessions(long nowMs) {
         return mapper.purgeExpiredSessions(nowMs);
     }

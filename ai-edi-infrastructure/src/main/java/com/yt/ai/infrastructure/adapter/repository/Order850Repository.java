@@ -87,8 +87,18 @@ public class Order850Repository implements IOrder850Repository {
     }
 
     @Override
+    public List<Order850Models.Job> exactOrderJobs(String partner, String orderId, java.util.Set<String> allowedPartners) {
+        return mapper.exactOrderJobs(partner, orderId, allowedPartners);
+    }
+
+    @Override
     public Page<Order850Models.Job> receivedJobs(String partner, long start, long end, String status, int page, int size) {
         return mapper.receivedJobs(partner, start, end, status, page, size);
+    }
+
+    @Override
+    public Page<Order850Models.Job> receivedJobs(String partner, long start, long end, String status, int page, int size, java.util.Set<String> allowedPartners) {
+        return mapper.receivedJobs(partner, start, end, status, page, size, allowedPartners);
     }
 
     @Override
@@ -201,6 +211,18 @@ public class Order850Repository implements IOrder850Repository {
         });
     }
     @Override
+    public void finishBatch(List<Order850Models.Job> jobs, String owner, String status, String jobDetail, String attemptDetail) {
+        // 批次任务终态与 Attempt 终态必须在同一事务提交，防止 Attempt 滞留 DISPATCHING 永久毒化 uk_850_attempt_inflight
+        transaction(() -> {
+            long now = System.currentTimeMillis();
+            for (var job : jobs) {
+                mapper.finishOwnedJob(job.id(), owner, status, jobDetail, now);
+            }
+            mapper.finishAttempt(owner, status, attemptDetail);
+            return null;
+        });
+    }
+    @Override
     public Order850Models.Job recordResponseDecision(String code, String id, String status, String detail, String responseAttempt) {
         return transaction(() -> {
             var job=mapper.job(id);
@@ -214,9 +236,17 @@ public class Order850Repository implements IOrder850Repository {
     }
     @Override
     public boolean acquireSlots(String partner, String owner, int global, int perPartner, long lease) {
+        return acquireScopedSlots("", partner, owner, global, perPartner, lease);
+    }
+    @Override
+    public boolean acquireAckSlots(String partner, String owner, int global, int perPartner, long lease) {
+        // 997 ACK 使用独立槽位命名空间，避免与 850/855/856/810 业务流量互相抢占导致 ACK 饿死
+        return acquireScopedSlots("ack997:", partner, owner, global, perPartner, lease);
+    }
+    private boolean acquireScopedSlots(String scopePrefix, String partner, String owner, int global, int perPartner, long lease) {
         return transaction(() -> {
-            if (mapper.acquireSlot("global",owner,global,lease)==null) return false;
-            if (mapper.acquireSlot("partner:"+partner,owner,perPartner,lease)==null) {
+            if (mapper.acquireSlot(scopePrefix + "global", owner, global, lease) == null) return false;
+            if (mapper.acquireSlot(scopePrefix + "partner:" + partner, owner, perPartner, lease) == null) {
                 mapper.releaseSlots(owner);
                 return false;
             }

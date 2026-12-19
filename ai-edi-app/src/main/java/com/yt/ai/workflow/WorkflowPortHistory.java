@@ -15,7 +15,7 @@ import jakarta.annotation.PreDestroy;
 /** Lazy bounded background projection of original archives. No historical transformation or sending. */
 @Slf4j
 @Service
-public class WorkflowPortHistory {
+public class WorkflowPortHistory implements com.yt.ai.config.GracefulExecutors.Participant {
     public record State(boolean importing,String error) {}
     private final WorkflowPortArchive archive;
     private final IOrder850Repository orders;
@@ -121,5 +121,6 @@ public class WorkflowPortHistory {
         } catch(NoSuchElementException missing) { /* Deleted historical transport artifacts remain absent. */ }
     }
     private static long time(String value) { if(value==null)return 0;try{return Instant.parse(value).toEpochMilli();}catch(Exception e){return 0;} }
-    @PreDestroy public void shutdown() { worker.shutdownNow(); }
+    @Override public java.util.List<com.yt.ai.config.GracefulExecutors.Pool> managedExecutors() { return java.util.List.of(com.yt.ai.config.GracefulExecutors.primary("workflow-port-history", worker)); }
+    @PreDestroy public void shutdown() { com.yt.ai.config.GracefulExecutors.shutdown(worker, "workflow-port-history", 5); }
 }

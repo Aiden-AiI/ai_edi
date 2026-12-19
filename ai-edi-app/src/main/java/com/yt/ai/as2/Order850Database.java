@@ -75,8 +75,16 @@ public class Order850Database  {
         return repository.jobs(partner, status, query, page, size, allowedPartners);
     }
 
+    public List<Order850Models.Job> exactOrderJobs(String partner, String orderId, java.util.Set<String> allowedPartners) {
+        return repository.exactOrderJobs(partner, orderId, allowedPartners);
+    }
+
     public Page<Order850Models.Job> receivedJobs(String partner, long start, long end, String status, int page, int size) {
         return repository.receivedJobs(partner, start, end, status, page, size);
+    }
+
+    public Page<Order850Models.Job> receivedJobs(String partner, long start, long end, String status, int page, int size, java.util.Set<String> allowedPartners) {
+        return repository.receivedJobs(partner, start, end, status, page, size, allowedPartners);
     }
 
     public Page<Order850Models.Source> sources(String partner, int page, int size) {
@@ -127,6 +135,10 @@ public class Order850Database  {
         repository.finishJobs(jobs, owner, status, detail);
     }
 
+    public void finishBatch(List<Order850Models.Job> jobs, String owner, String status, String jobDetail, String attemptDetail) {
+        repository.finishBatch(jobs, owner, status, jobDetail, attemptDetail);
+    }
+
     public void recover() {
         repository.recover();
     }
@@ -153,6 +165,10 @@ public class Order850Database  {
 
     public boolean acquireSlots(String partner, String owner, int global, int perPartner, long lease) {
         return repository.acquireSlots(partner, owner, global, perPartner, lease);
+    }
+
+    public boolean acquireAckSlots(String partner, String owner, int global, int perPartner, long lease) {
+        return repository.acquireAckSlots(partner, owner, global, perPartner, lease);
     }
 
     public boolean acquireReceive(String id, String owner, long lease) {

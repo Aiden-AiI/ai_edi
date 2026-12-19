@@ -9,6 +9,7 @@ import com.yt.ai.domain.mapping.service.OrderMappingEngine;
 import com.yt.ai.domain.order.adapter.repository.IOrder850Repository;
 import com.yt.ai.domain.order.model.Order850Models;
 import com.yt.ai.domain.partner.service.PartnerConfigurationService;
+import com.yt.ai.domain.translation.service.ITranslationService;
 import com.yt.ai.domain.translation.service.Order850Translator;
 import com.yt.ai.infrastructure.transport.as2.As2FileStore;
 import com.yt.ai.types.enums.OrderJobState;
@@ -230,25 +231,34 @@ public class Order850Runtime extends Order850Models {
 
     @Autowired
     public Order850Runtime(PartnerConfigurationService partners, ObjectMapper json, As2Settings settings, Order850Database database, Order850Workers workers, IWorkflowMappingRepository mappings) {
-        this(partners, json, settings.getDataDir(), settings.getKeystorePassword(), null, database, workers, mappings);
+        this(partners, json, settings.getDataDir(), settings.effectiveCredentialKey(), settings.effectiveCredentialPreviousKey(), null, database, workers, mappings);
     }
 
     public Order850Runtime(PartnerConfigurationService partners, ObjectMapper json, String directory, String password, Order850Database database, Order850Workers workers, IWorkflowMappingRepository mappings) {
-        this(partners, json, directory, password, null, database, workers, mappings);
+        this(partners, json, directory, password, "", null, database, workers, mappings);
     }
 
     Order850Runtime(PartnerConfigurationService partners, ObjectMapper json, String directory, String password, Transport transport, Order850Database database, Order850Workers workers, IWorkflowMappingRepository mappings) {
+        this(partners, json, directory, password, "", transport, database, workers, mappings);
+    }
+
+    Order850Runtime(PartnerConfigurationService partners, ObjectMapper json, String directory, String password, String previousPassword, Transport transport, Order850Database database, Order850Workers workers, IWorkflowMappingRepository mappings) {
         this.partners = partners;
         this.json = json;
         this.store = new As2FileStore(Path.of(directory), json);
         this.database = database;
         this.workers = workers;
-        configurationStore = new OrderConfigurationStore(store, partners, database, password, mappings);
+        configurationStore = new OrderConfigurationStore(store, partners, database, password, previousPassword, mappings);
         inboxProcessor = new OrderInboxProcessor(store, json, partners, database, workers, configurationStore);
         httpGateway = new OrderHttpGateway(json);
         legacyMigration = new OrderLegacyMigration(store, json, database);
         this.transport = transport == null ? this::post : transport;
         this.injectedTransport = transport != null;
+    }
+
+    @Autowired(required = false)
+    void attachTranslation(ITranslationService translation) {
+        inboxProcessor.attachTranslation(translation);
     }
 
     @Value("${edi.order850.legacy-file-import-enabled:true}")
@@ -596,8 +606,7 @@ public class Order850Runtime extends Order850Models {
             } catch (Exception ex) {
                 log.warn("EDI_FAILURE stage=order-http partner={} attempt={} orderIds={} evidence={}", code, owner, jobs.stream().map(Job::orderId).toList(), TechnicalFailure.capture(ex));
                 store.write("order850/responses/" + owner + ".json", new ResponseSnapshot(code, null, null, false, "未收到HTTP响应：" + ex.getClass().getSimpleName(), Instant.now().toString()));
-                database.finishJobs(jobs, owner, "UNCONFIRMED", "未取得有效成功响应（" + ex.getClass().getSimpleName() + "），需核对内部系统；禁止自动重发");
-                database.finishAttempt(owner, "UNCONFIRMED", "响应不确定");
+                database.finishBatch(jobs, owner, "UNCONFIRMED", "未取得有效成功响应（" + ex.getClass().getSimpleName() + "），需核对内部系统；禁止自动重发", "响应不确定");
                 if(portArchive!=null) portArchive.capture(portContext,"REST","OUTPUT","response","HTTP","UNCONFIRMED",null,"未收到HTTP响应；未伪造响应内容");
                 for (Job j : jobs) {
                     reportFailure(code, "REST_PUSH", j.id(), j.orderId(), "UNCONFIRMED", "未取得有效成功响应（" + ex.getClass().getSimpleName() + "）");
@@ -607,8 +616,7 @@ public class Order850Runtime extends Order850Models {
             store.write("order850/responses/" + owner + ".json", new ResponseSnapshot(code, delivery.httpStatus(), redactHttp(delivery.responseBody(), node, token), delivery.truncated(), null, Instant.now().toString()));
             String status = OrderJobState.delivery(delivery.success(), delivery.uncertain()).name();
             String redactedDetail = redactHttp(delivery.detail(), node, token);
-            database.finishJobs(jobs, owner, status, redactedDetail);
-            database.finishAttempt(owner, status, redactedDetail);
+            database.finishBatch(jobs, owner, status, redactedDetail, redactedDetail);
             if (!"SYNCED".equals(status)) {
                 String excDetail = "HTTP " + delivery.httpStatus() + " " + redactedDetail;
                 for (Job j : jobs) {

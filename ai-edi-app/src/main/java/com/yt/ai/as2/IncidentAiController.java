@@ -1,6 +1,8 @@
 package com.yt.ai.as2;
 
 import com.yt.ai.api.response.Response;
+import com.yt.ai.types.enums.PermissionCode;
+import com.yt.ai.types.security.RequirePermission;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
@@ -22,6 +24,7 @@ public class IncidentAiController {
     }
 
     @PutMapping("/config")
+    @RequirePermission(value = PermissionCode.SYSTEM_ADMIN, auditAction = "INCIDENT_AI_CONFIG", resourceType = "AI")
     public Response<IncidentAiService.View> configure(@RequestBody Config c) throws Exception {
         return new Response<>("0000", "已保存", service.configure(c.automatic()));
     }

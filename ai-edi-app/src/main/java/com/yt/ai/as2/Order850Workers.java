@@ -1,7 +1,9 @@
 package com.yt.ai.as2;
 
+import com.yt.ai.config.GracefulExecutors;
 import com.yt.ai.config.OrderWorkerSettings;
 import jakarta.annotation.PreDestroy;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -9,7 +11,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 @Component
-public class Order850Workers {
+public class Order850Workers implements GracefulExecutors.Participant {
 
     final int global, perPartner;
 
@@ -63,15 +65,13 @@ public class Order850Workers {
         while (outstanding.get() > 0 && System.nanoTime() < until) Thread.sleep(5);
     }
 
+    @Override
+    public List<GracefulExecutors.Pool> managedExecutors() {
+        return List.of(GracefulExecutors.primary("order850-workers", executor));
+    }
+
     @PreDestroy
     public void close() {
-        executor.shutdown();
-        try {
-            if (!executor.awaitTermination(65, TimeUnit.SECONDS))
-                executor.shutdownNow();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            executor.shutdownNow();
-        }
+        GracefulExecutors.shutdown(executor, "order850-workers", 30);
     }
 }

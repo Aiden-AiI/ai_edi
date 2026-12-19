@@ -39,5 +39,8 @@ public interface IOrder856Repository {
     boolean owns(String id, String owner, long now);
     void finish(String id, String owner, String status, String eventId, String detail);
     boolean completeAsyncMdn(String partner, String eventId, String toStatus, String detail);
+    default java.util.Optional<String> findJobIdByEvent(String partner, String eventId) { return java.util.Optional.empty(); }
+    record ExpiredSending(String id, String partnerCode) {}
     void recover(long now);
+    default List<ExpiredSending> recoverAndReport(long now) { recover(now); return List.of(); }
 }

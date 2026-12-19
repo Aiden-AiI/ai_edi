@@ -352,6 +352,25 @@ public final class SynchronousAs2Channel {
         client.setAS2SenderModuleFactory(() -> new AS2SenderModule() {
 
             @Override
+            public com.helger.phase2.util.http.AS2HttpClient getHttpClient(
+                    String url, com.helger.http.EHttpMethod method, java.net.Proxy proxy)
+                    throws com.helger.phase2.exception.AS2Exception {
+                try {
+                    boolean ssl = isUseSSL(url);
+                    return new HardenedAs2HttpClient(
+                            url,
+                            getConnectTimeout(),
+                            getResponseTimeout(),
+                            method,
+                            proxy,
+                            ssl ? createSSLContext() : null,
+                            ssl ? createHostnameVerifier() : null);
+                } catch (java.security.GeneralSecurityException ex) {
+                    throw new com.helger.phase2.exception.AS2Exception("初始化 AS2 TLS 客户端失败", ex);
+                }
+            }
+
+            @Override
             protected void receiveSyncMDN(AS2Message message, AS2HttpClient connection,
                     MIC mic, IHTTPIncomingDumper dumper,
                     AS2ResourceHelper resources) throws AS2Exception, IOException {

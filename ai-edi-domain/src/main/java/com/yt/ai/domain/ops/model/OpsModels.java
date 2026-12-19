@@ -16,6 +16,7 @@ public final class OpsModels {
 
     public enum ReplayStatus {
         ACCEPTED,
+        DISPATCHED,
         SUCCEEDED,
         FAILED
     }

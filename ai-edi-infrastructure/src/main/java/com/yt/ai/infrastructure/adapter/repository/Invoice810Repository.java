@@ -109,7 +109,17 @@ public class Invoice810Repository implements IInvoice810Repository {
     }
 
     @Override
+    public java.util.Optional<String> findJobIdByEvent(String partner, String eventId) {
+        return mapper.findJobIdByEvent(partner, eventId);
+    }
+
+    @Override
     public void recover(long now) {
         mapper.recover(now);
+    }
+
+    @Override
+    public List<ExpiredSending> recoverAndReport(long now) {
+        return mapper.recoverAndReport(now);
     }
 }

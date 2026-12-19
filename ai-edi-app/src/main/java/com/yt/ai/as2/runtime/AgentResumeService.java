@@ -100,7 +100,15 @@ public final class AgentResumeService {
             store.put("MESSAGE",user.id(),conversationId,user);
             store.put("MESSAGE",childId,conversationId,pending);
             if(!store.createIfAbsent("AGENT_CHECKPOINT",key(childId),conversationId,child)) throw new IllegalStateException("CHECKPOINT_CONFLICT");
-            new AgentDispatchService(store).save(pending,user.id(),"RESUME");
+            var dispatchService = new AgentDispatchService(store);
+            var caller = com.yt.ai.domain.governance.service.AdminPrincipalContext.current().orElse(null);
+            if (caller == null) {
+                var parentDispatch = dispatchService.get(sourceId);
+                if (parentDispatch != null && parentDispatch.principal() != null) {
+                    caller = parentDispatch.principal().toPrincipal();
+                }
+            }
+            dispatchService.save(pending,user.id(),"RESUME",caller);
             store.recordTaskTransition(null,pending);
             return new Prepared(pending,child);
         });

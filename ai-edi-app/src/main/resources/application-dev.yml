@@ -18,7 +18,8 @@ spring:
   datasource:
     username: ${SPRING_DATASOURCE_USERNAME}
     password: ${SPRING_DATASOURCE_PASSWORD}
-    url: "${SPRING_DATASOURCE_URL:jdbc:mysql://193.112.200.12:13306/ai_edi?useUnicode=true&characterEncoding=utf8&autoReconnect=true&zeroDateTimeBehavior=convertToNull&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true}"
+    # 禁止硬编码任何公网 IP；本地开发通过 .env.local 注入 SPRING_DATASOURCE_URL，缺省仅指向本机回环 MySQL
+    url: "${SPRING_DATASOURCE_URL:jdbc:mysql://127.0.0.1:3306/ai_edi?useUnicode=true&characterEncoding=utf8&autoReconnect=true&zeroDateTimeBehavior=convertToNull&serverTimezone=Asia/Shanghai}"
     driver-class-name: com.mysql.cj.jdbc.Driver
     type: com.zaxxer.hikari.HikariDataSource
     hikari:

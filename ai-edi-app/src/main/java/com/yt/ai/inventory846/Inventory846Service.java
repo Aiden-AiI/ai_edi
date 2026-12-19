@@ -14,6 +14,7 @@ import com.yt.ai.workflow.WorkflowPortArchive;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import java.io.*;
+import java.time.Clock;
 import java.time.LocalDate;
 import java.util.*;
 import java.util.concurrent.*;
@@ -29,7 +30,12 @@ import org.springframework.web.server.ResponseStatusException;
 
 @Slf4j
 @Service
-public class Inventory846Service {
+public class Inventory846Service implements com.yt.ai.config.GracefulExecutors.Participant {
+
+    private static final long LEASE_DURATION_MS = 90_000L;
+    private static final long LEASE_RENEW_INTERVAL_MS = 30_000L;
+    /** 防止挂死工作线程无限续租阻塞全局队列：单次任务最长续租墙钟上限 30 分钟。 */
+    private static final long MAX_TOTAL_LEASE_MS = 30L * 60_000L;
 
     public record Snapshot(
             Inventory846Profile profile,
@@ -75,11 +81,27 @@ public class Inventory846Service {
         } catch (Exception ignored) {}
     }
 
+    private void notifyReplayOutcome(String partner, String jobId, boolean succeeded, String detail) {
+        var hub = this.exceptionHub;
+        if (hub == null || partner == null || jobId == null) return;
+        try {
+            hub.recordReplayDeliveryOutcome(partner, "INVENTORY_846", jobId, succeeded, detail);
+        } catch (Exception ignored) {}
+    }
+
+    private final Clock clock = Clock.systemUTC();
     private final Semaphore uploads = new Semaphore(2);
-    private final ExecutorService worker = Executors.newSingleThreadExecutor();
-    private final AtomicBoolean busy =
-            new AtomicBoolean();
-    private final String instanceOwner = "inv846-" + java.util.UUID.randomUUID();
+    private final ExecutorService worker = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "inv846-worker");
+        t.setDaemon(true);
+        return t;
+    });
+    private final ScheduledExecutorService leaseRenewer = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "inv846-lease-renewer");
+        t.setDaemon(true);
+        return t;
+    });
+    private final AtomicBoolean busy = new AtomicBoolean();
     private volatile com.yt.ai.as2.Order850Database orderQueue;
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -114,12 +136,41 @@ public class Inventory846Service {
 
     @PostConstruct
     void recover() {
-        repository.recover();
+        // 租约感知恢复：仅回收无租约或租约已过期的滞留任务，绝不误杀存活兄弟节点任务
+        recoverExpiredLeases();
+        if (as2 != null) {
+            as2.registerUpstreamListener((partnerCode, eventId, verified, targetJobStatus, detail) -> {
+                var job = repository.forEvent(partnerCode, eventId);
+                if (job != null && repository.completeAsyncMdn(partnerCode, eventId, targetJobStatus, detail)) {
+                    notifyReplayOutcome(partnerCode, job.id(), verified, detail);
+                }
+            });
+        }
+    }
+
+    @Scheduled(fixedDelay = 30_000)
+    void recoverExpiredLeases() {
+        for (var expired : repository.recoverAndReport(clock.millis())) {
+            if ("SENDING".equals(expired.fromStatus())) {
+                String msg = "846 发送租约过期，送达不明(UNCONFIRMED)；禁止自动重发";
+                reportFailure(expired.partner(), "INVENTORY_846", expired.id(), "UNCONFIRMED", msg);
+                notifyReplayOutcome(expired.partner(), expired.id(), false, msg);
+            }
+        }
+    }
+
+    @Override
+    public List<com.yt.ai.config.GracefulExecutors.Pool> managedExecutors() {
+        return List.of(
+                com.yt.ai.config.GracefulExecutors.primary("inventory846-worker", worker),
+                com.yt.ai.config.GracefulExecutors.postDrain("inventory846-lease-renewer", leaseRenewer));
     }
 
     @PreDestroy
     void close() {
-        worker.shutdown();
+        // 先排空在途 846 业务任务（保持租约续期心跳存活），待任务结束后再停租约续期线程
+        com.yt.ai.config.GracefulExecutors.shutdown(worker, "inventory846-worker", 30);
+        com.yt.ai.config.GracefulExecutors.shutdown(leaseRenewer, "inventory846-lease-renewer", 2);
     }
 
     public long maxBytes() {
@@ -286,47 +337,78 @@ public class Inventory846Service {
     @Scheduled(fixedDelay = 2000)
     public void poll() {
         if (!busy.compareAndSet(false, true)) return;
-        var queue = this.orderQueue;
-        if (queue != null && !queue.acquireReceive("inventory846:poll", instanceOwner, 60_000L)) {
-            busy.set(false);
-            return;
-        }
         try {
             var jobs = repository.pending();
             if (jobs.isEmpty()) {
-                if (queue != null) queue.releaseSlots(instanceOwner);
                 busy.set(false);
                 return;
             }
             worker.submit(
                     () -> {
                         try {
-                            process(jobs.get(0));
-                        } finally {
-                            try {
-                                if (queue != null) queue.releaseSlots(instanceOwner);
-                            } finally {
-                                busy.set(false);
+                            for (Job candidate : jobs) {
+                                if (process(candidate)) {
+                                    break;
+                                }
                             }
+                        } finally {
+                            busy.set(false);
                         }
                     });
         } catch (RuntimeException e) {
-            try {
-                if (queue != null) queue.releaseSlots(instanceOwner);
-            } finally {
-                busy.set(false);
-            }
+            busy.set(false);
             throw e;
         }
     }
 
-    private void process(Job job) {
+    private ScheduledFuture<?> startLeaseHeartbeat(String jobId, String owner, long fencingToken, long claimedAt) {
+        long hardDeadline = claimedAt + MAX_TOTAL_LEASE_MS;
+        return leaseRenewer.scheduleAtFixedRate(
+                () -> {
+                    try {
+                        long now = clock.millis();
+                        if (now >= hardDeadline) {
+                            log.warn("846 任务已达最长续租上限(30m)，停止续期等待租约回收 job={} owner={} token={}",
+                                    jobId, owner, fencingToken);
+                            return;
+                        }
+                        boolean renewed = repository.renewLease(
+                                jobId, owner, fencingToken, now, now + LEASE_DURATION_MS);
+                        if (!renewed) {
+                            log.warn("846 租约心跳续期未命中（任务已终态或租约易主） job={} owner={} token={}",
+                                    jobId, owner, fencingToken);
+                        }
+                    } catch (Exception ex) {
+                        log.warn("846 租约心跳续期异常 job={} owner={} token={}: {}",
+                                jobId, owner, fencingToken, ex.getMessage());
+                    }
+                },
+                LEASE_RENEW_INTERVAL_MS,
+                LEASE_RENEW_INTERVAL_MS,
+                TimeUnit.MILLISECONDS);
+    }
+
+    private boolean process(Job job) {
         if (job.status().equals("QUEUED")) {
-            send(job);
-            return;
+            return send(job);
         }
-        if (!repository.transition(
-                job.id(), "RECEIVED", "PROCESSING", 0, "CSV→XML→MAP→X12正在转换", null)) return;
+        String jobOwner = "inv846-" + UUID.randomUUID();
+        long now = clock.millis();
+        OptionalLong tokenOpt = repository.claimWithLease(
+                job.id(),
+                "RECEIVED",
+                "PROCESSING",
+                jobOwner,
+                now,
+                now + LEASE_DURATION_MS,
+                0,
+                "CSV→XML→MAP→X12正在转换",
+                null);
+        if (tokenOpt.isEmpty()) {
+            return false;
+        }
+        long fencingToken = tokenOpt.getAsLong();
+        ScheduledFuture<?> heartbeat = startLeaseHeartbeat(job.id(), jobOwner, fencingToken, now);
         try {
             var snapshot = snapshot(job);
             var context = snapshot.context();
@@ -413,9 +495,11 @@ public class Inventory846Service {
                     if (blockedDetail.length() > 900) {
                         blockedDetail = blockedDetail.substring(0, 900);
                     }
-                    repository.transition(
-                            job.id(), "PROCESSING", "BLOCKED", count[0], blockedDetail, null);
-                    return;
+                    if (!repository.finishOwned(
+                            job.id(), jobOwner, fencingToken, "PROCESSING", "BLOCKED", count[0], blockedDetail, null)) {
+                        log.warn("846 转换租约已失活，放弃写入 BLOCKED job={} owner={} token={}", job.id(), jobOwner, fencingToken);
+                    }
+                    return true;
                 }
                 if (evaluation.status()
                         == com.yt.ai.domain.inventory846.model.Inventory846GateModels.GateStatus
@@ -431,20 +515,28 @@ public class Inventory846Service {
                     }
                 }
             }
-            repository.transition(
+            if (!repository.finishOwned(
                     job.id(),
+                    jobOwner,
+                    fencingToken,
                     "PROCESSING",
                     targetStatus,
                     count[0],
                     detail,
-                    null);
+                    null)) {
+                log.warn("846 转换租约已失活，放弃写入 {} job={} owner={} token={}", targetStatus, job.id(), jobOwner, fencingToken);
+            }
         } catch (Exception e) {
             log.error("846 conversion failed job={}", job.id(), e);
-            repository.transition(job.id(), "PROCESSING", "ERROR", 0, safeError(e), null);
-            reportFailure(job.partner(), "INVENTORY_846", job.id(), "ERROR", safeError(e));
+            if (repository.finishOwned(
+                    job.id(), jobOwner, fencingToken, "PROCESSING", "ERROR", 0, safeError(e), null)) {
+                reportFailure(job.partner(), "INVENTORY_846", job.id(), "ERROR", safeError(e));
+            }
         } finally {
+            heartbeat.cancel(false);
             Inventory846Converter.clearLastMetrics();
         }
+        return true;
     }
 
     private void verifyEnvelope(String p, Snapshot snapshot) {
@@ -452,19 +544,36 @@ public class Inventory846Service {
         OutboundDocumentPolicy.requireEnvelopeMatches(snapshot.envelope(), partner);
     }
 
-    private void send(Job job) {
+    private boolean send(Job job) {
         try {
             requireEnabled(job.partner());
             verifyEnvelope(job.partner(), snapshot(job));
         } catch (Exception e) {
-            repository.transition(
-                    job.id(), "QUEUED", "SEND_FAILED", job.items(), safeError(e), null);
-            reportFailure(job.partner(), "INVENTORY_846", job.id(), "SEND_FAILED", safeError(e));
-            return;
+            if (repository.transition(
+                    job.id(), "QUEUED", "SEND_FAILED", job.items(), safeError(e), null)) {
+                reportFailure(job.partner(), "INVENTORY_846", job.id(), "SEND_FAILED", safeError(e));
+                notifyReplayOutcome(job.partner(), job.id(), false, safeError(e));
+            }
+            return true;
         }
         String event = UUID.randomUUID().toString();
-        if (!repository.transition(
-                job.id(), "QUEUED", "SENDING", job.items(), "正在发送完整846；禁止自动重发", event)) return;
+        String jobOwner = "inv846-" + UUID.randomUUID();
+        long now = clock.millis();
+        OptionalLong tokenOpt = repository.claimWithLease(
+                job.id(),
+                "QUEUED",
+                "SENDING",
+                jobOwner,
+                now,
+                now + LEASE_DURATION_MS,
+                job.items(),
+                "正在发送完整846；禁止自动重发",
+                event);
+        if (tokenOpt.isEmpty()) {
+            return false;
+        }
+        long fencingToken = tokenOpt.getAsLong();
+        ScheduledFuture<?> heartbeat = startLeaseHeartbeat(job.id(), jobOwner, fencingToken, now);
         try {
             var artifact = artifact(job.partner(), job.id(), "X12");
             archive.linkExecutions(job.partner(), "846", job.id(), event);
@@ -487,34 +596,49 @@ public class Inventory846Service {
                             snapshot(job).envelope());
             archive.captureFile(
                     sendContext, "AS2", "OUTPUT", "payload", "X12", result.status(), artifact);
-            repository.transition(
+            String nextStatus = ("MDN_VERIFIED".equals(result.status()) || "SENT_NO_MDN".equals(result.status()))
+                    ? "SENT"
+                    : result.status();
+            boolean finalized = repository.finishOwned(
                     job.id(),
+                    jobOwner,
+                    fencingToken,
                     "SENDING",
-                    ("MDN_VERIFIED".equals(result.status()) || "SENT_NO_MDN".equals(result.status()))
-                            ? "SENT"
-                            : result.status(),
+                    nextStatus,
                     job.items(),
                     result.detail(),
                     event);
+            if (!finalized) {
+                log.warn("846 发送租约/Fencing 已失活，放弃覆盖终态 job={} owner={} token={} status={}",
+                        job.id(), jobOwner, fencingToken, nextStatus);
+                return true;
+            }
             if ("WAITING_MDN".equals(result.status())) {
                 as2.reconcileAsyncMdnIfFinalized(job.partner(), event);
-            }
-            if (!"MDN_VERIFIED".equals(result.status())
-                    && !"SENT_NO_MDN".equals(result.status())
-                    && !"WAITING_MDN".equals(result.status())) {
+            } else if ("SENT".equals(nextStatus)) {
+                notifyReplayOutcome(job.partner(), job.id(), true, result.detail());
+            } else {
                 reportFailure(job.partner(), "INVENTORY_846", job.id(), result.status(), result.detail());
+                notifyReplayOutcome(job.partner(), job.id(), false, result.detail());
             }
         } catch (Exception e) {
             log.error("846 delivery failed job={}", job.id(), e);
-            repository.transition(
+            if (repository.finishOwned(
                     job.id(),
+                    jobOwner,
+                    fencingToken,
                     "SENDING",
                     "UNCONFIRMED",
                     job.items(),
                     safeError(e) + "；禁止自动重发",
-                    event);
-            reportFailure(job.partner(), "INVENTORY_846", job.id(), "UNCONFIRMED", safeError(e));
+                    event)) {
+                reportFailure(job.partner(), "INVENTORY_846", job.id(), "UNCONFIRMED", safeError(e));
+                notifyReplayOutcome(job.partner(), job.id(), false, safeError(e));
+            }
+        } finally {
+            heartbeat.cancel(false);
         }
+        return true;
     }
 
     private static String safeError(Exception e) {

@@ -37,12 +37,17 @@ final class OrderConfigurationStore {
     private static final List<String> NODES = List.of("AS2", "X12", "MAP", "REST");
 
     OrderConfigurationStore(As2FileStore store, PartnerConfigurationService partners, Order850Database database, String password, IWorkflowMappingRepository mappings) {
+        this(store, partners, database, password, "", mappings);
+    }
+
+    OrderConfigurationStore(As2FileStore store, PartnerConfigurationService partners, Order850Database database, String password, String previousPassword, IWorkflowMappingRepository mappings) {
         this.store = store;
         this.partners = partners;
         this.database = database;
         this.mappings = mappings;
-        encryptionConfigured = password.length() >= 16;
-        credentialCipher = new CredentialCipher("order850-token", password);
+        String safePrimary = password == null ? "" : password;
+        encryptionConfigured = safePrimary.length() >= 16;
+        credentialCipher = new CredentialCipher("order850-token", safePrimary, previousPassword);
     }
 
     HttpNode savedHttpNode(String code) throws Exception {
@@ -71,7 +76,8 @@ final class OrderConfigurationStore {
         var c = stored(code);
         var old = c == null ? savedHttpNode(code) : httpNode(code, c);
         boolean same = old != null && sameOrigin(old.url(), n.url()) && Objects.equals(old.authType(), n.authType()) && Objects.equals(old.authHeader(), n.authHeader()) && Objects.equals(old.username(), n.username());
-        String secret = "NONE".equals(n.authType()) ? null : n.secret() == null || n.secret().isBlank() ? same ? old.secret() : null : encrypt(n.secret());
+        String secret = "NONE".equals(n.authType()) ? null
+                : n.secret() == null || n.secret().isBlank() ? (same ? reencryptIfNeeded(old.secret()) : null) : encrypt(n.secret());
         if (!"NONE".equals(n.authType()) && (secret == null || secret.isBlank()))
             throw new IllegalArgumentException("请选择鉴权并填写凭证；更换Origin、鉴权方式或账号后请重新填写");
         store.write("order850/http/" + code + ".json", new HttpNode(n.enabled(), n.autoPush(), n.url(), n.method(), n.bodyMode(), n.authType(), n.authHeader(), n.username(), secret, n.headers() == null ? Map.of() : Map.copyOf(n.headers()), n.timeoutMs(), n.successMode()));
@@ -90,6 +96,7 @@ final class OrderConfigurationStore {
         }
         if (u.getScheme() == null || !Set.of("http", "https").contains(u.getScheme().toLowerCase(Locale.ROOT)) || u.getHost() == null || u.getUserInfo() != null || u.getFragment() != null || n.url().length() > 2048)
             throw new IllegalArgumentException("请填写完整HTTP或HTTPS地址，不包含账号和片段");
+        com.yt.ai.domain.security.OutboundUrlGuard.validateAtSave(n.url(), true);
         if (n.method() == null || n.bodyMode() == null || n.authType() == null || n.successMode() == null || !Set.of("POST", "PUT", "PATCH").contains(n.method()) || !Set.of("OBJECT", "ARRAY").contains(n.bodyMode()) || !Set.of("NONE", "HEADER", "BEARER", "BASIC").contains(n.authType()) || !Set.of("JSON_FIELDS", "HTTP_STATUS").contains(n.successMode()))
             throw new IllegalArgumentException("HTTP方法、请求格式、鉴权或成功规则无效");
         if (u.getPort() < -1 || u.getPort() == 0 || u.getPort() > 65535)
@@ -189,13 +196,16 @@ final class OrderConfigurationStore {
         }
         if (!"https".equals(uri.getScheme()) || uri.getHost() == null || uri.getUserInfo() != null || uri.getFragment() != null)
             throw new IllegalArgumentException("内部接口须为不含账号或片段的HTTPS地址");
+        com.yt.ai.domain.security.OutboundUrlGuard.validateAtSave(c.endpoint(), false);
         if (c.distributorId() == null || c.distributorId().isBlank() || c.distributorId().length() > 64)
             throw new IllegalArgumentException("请填写内部系统分销商编码（最多64位）");
         for (String field : new String[] { c.supplierId(), c.country(), c.shipVia(), c.storeName() }) if (field != null && field.length() > 256)
             throw new IllegalArgumentException("映射默认值不能超过256位");
         if ((c.token() == null || c.token().isBlank()) && old != null && old.token() != null && !old.token().isBlank() && !sameOrigin(old.endpoint(), c.endpoint()))
             throw new IllegalArgumentException("更换接口Origin后请重新填写凭据");
-        String token = c.token() == null || c.token().isBlank() ? old == null ? null : old.token() : encrypt(c.token());
+        String token = c.token() == null || c.token().isBlank()
+                ? (old == null ? null : reencryptIfNeeded(old.token()))
+                : encrypt(c.token());
         if (savedHttpNode(code) == null && c.enabled() && (token == null || token.isBlank()))
             throw new IllegalArgumentException("启用推送前请配置接口token");
         boolean forceBatch = c.forceBatch() || BATCH_TEST_ENDPOINT.equals(c.endpoint());
@@ -210,15 +220,29 @@ final class OrderConfigurationStore {
 
     String encrypt(String token) throws Exception {
         if (!encryptionConfigured)
-            throw new IllegalStateException("请先设置至少16位 EDI_AS2_KEYSTORE_PASSWORD");
+            throw new IllegalStateException("请先设置至少16位主密钥（EDI_CREDENTIAL_MASTER_KEY 或 EDI_AS2_KEYSTORE_PASSWORD）");
         if (token.length() > 4096 || token.contains("\r") || token.contains("\n"))
             throw new IllegalArgumentException("token格式无效");
         return credentialCipher.encrypt(token);
     }
 
     String decrypt(String token) throws Exception {
-        var parts = token.split(":", -1);
-        return credentialCipher.decrypt(parts[0], parts[1]);
+        if (!encryptionConfigured)
+            throw new IllegalStateException("请先设置至少16位主密钥（EDI_CREDENTIAL_MASTER_KEY 或 EDI_AS2_KEYSTORE_PASSWORD）");
+        if (token != null && !token.startsWith(CredentialCipher.VERSION_V2 + ":")) {
+            String[] parts = token.split(":", -1);
+            if (parts.length >= 2) {
+                return credentialCipher.decrypt(parts[0], parts[1]);
+            }
+        }
+        return credentialCipher.decrypt(token);
+    }
+
+    private String reencryptIfNeeded(String existing) throws Exception {
+        if (existing == null || existing.isBlank() || !encryptionConfigured || !credentialCipher.needsReencrypt(existing)) {
+            return existing;
+        }
+        return encrypt(decrypt(existing));
     }
 
     public OrderMappingEngine.Config mapConfiguration(String code) throws Exception {

@@ -122,5 +122,5 @@ public final class HttpConnector implements NodeHandler,AutoCloseable {
         catch(ExecutionException failure){Throwable cause=failure.getCause();boolean refused=cause instanceof ConnectException&&!dispatched.get();return new Result(refused?(t.semantics()==Semantics.NON_IDEMPOTENT?Status.FAILED:Status.RETRYABLE):Status.UNCONFIRMED,null,null,refused?"Connection refused before request":"Request result unavailable; reconcile before retry");}
         finally {cancelled.set(true);boolean unfinished=!future.isDone();future.cancel(true);executor.remove((Runnable)future);HttpURLConnection http=connection.get();if(unfinished&&http!=null)try{cleanup.execute(http::disconnect);}catch(RejectedExecutionException saturated){/* Worker also closes in finally; outcome remains unconfirmed. */}}
     }
-    public void close(){executor.shutdownNow();cleanup.shutdownNow();}
+    public void close(){com.yt.ai.config.GracefulExecutors.shutdown(executor, "http-connector-exec", 10);com.yt.ai.config.GracefulExecutors.shutdown(cleanup, "http-connector-cleanup", 3);}
 }

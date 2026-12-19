@@ -18,6 +18,7 @@ import type { ColumnDef } from "@tanstack/react-table"
 import { DataTable } from "@/components/common/DataTable"
 import { PartnerForm } from "./PartnerForm"
 import { PartnerConfigurationTabs } from "./PartnerConfiguration"
+import { PartnerOnboardingWizard } from "./PartnerOnboardingWizard"
 import { As2Panel } from "./As2Panel"
 import { PageHeader } from "@/components/layout/PageHeader"
 const initial: Partner = {
@@ -49,6 +50,7 @@ export function PartnersPage({ partner }: { partner: string }) {
     [page, setPage] = useState(1),
     [size, setSize] = useState(10),
     [draft, setDraft] = useState(false),
+    [wizardOpen, setWizardOpen] = useState(false),
     [selfOpen, setSelfOpen] = useState(false),
     [notice, setNotice] = useState("")
   const selected = draft
@@ -70,6 +72,7 @@ export function PartnersPage({ partner }: { partner: string }) {
   )
   const openPartner = (code: string) => {
     setDraft(false)
+    setWizardOpen(false)
     setSelfOpen(false)
     goPartner("partners", code)
   }
@@ -210,14 +213,27 @@ export function PartnersPage({ partner }: { partner: string }) {
               刷新伙伴
             </Button>
           </div>
-          <Button
-            onClick={() => {
-              setSelfOpen(false)
-              setDraft(true)
-            }}
-          >
-            新建伙伴
-          </Button>
+          <div className="flex gap-2">
+            <Button
+              variant="outline"
+              onClick={() => {
+                setSelfOpen(false)
+                setDraft(false)
+                setWizardOpen(true)
+              }}
+            >
+              一键接入向导
+            </Button>
+            <Button
+              onClick={() => {
+                setSelfOpen(false)
+                setWizardOpen(false)
+                setDraft(true)
+              }}
+            >
+              新建伙伴
+            </Button>
+          </div>
         </div>
         <DataTable
           rows={filtered.slice((currentPage - 1) * size, currentPage * size)}
@@ -236,10 +252,11 @@ export function PartnersPage({ partner }: { partner: string }) {
         />
       </section>
       <Dialog
-        open={!!selected || draft || selfOpen}
+        open={!!selected || draft || wizardOpen || selfOpen}
         onOpenChange={(open) => {
           if (!open) {
             setDraft(false)
+            setWizardOpen(false)
             setSelfOpen(false)
             goPartner("partners", "")
           }
@@ -254,9 +271,11 @@ export function PartnersPage({ partner }: { partner: string }) {
               <DialogTitle className="text-lg font-semibold">
                 {selfOpen
                   ? "本方 AS2 身份与接收地址"
-                  : draft
-                    ? "新建交易伙伴"
-                    : "交易伙伴配置 · " + (selected?.partnerName || partner)}
+                  : wizardOpen
+                    ? "伙伴一键接入向导"
+                    : draft
+                      ? "新建交易伙伴"
+                      : "交易伙伴配置 · " + (selected?.partnerName || partner)}
               </DialogTitle>
               <Button
                 variant="ghost"
@@ -264,6 +283,7 @@ export function PartnersPage({ partner }: { partner: string }) {
                 aria-label="关闭配置弹窗"
                 onClick={() => {
                   setDraft(false)
+                  setWizardOpen(false)
                   setSelfOpen(false)
                   goPartner("partners", "")
                 }}
@@ -274,12 +294,25 @@ export function PartnersPage({ partner }: { partner: string }) {
             <DialogDescription>
               {selfOpen
                 ? "管理本方身份、公钥与对外接收地址"
-                : "伙伴档案与工作流节点配置"}
+                : wizardOpen
+                  ? "四步完成伙伴档案、公钥证书解析、就绪度校验与 AS2 测试发送"
+                  : "伙伴档案与工作流节点配置"}
             </DialogDescription>
           </DialogHeader>
           <div className="min-h-0 overflow-y-auto overscroll-contain px-6 py-5">
             {selfOpen ? (
               <As2Panel code="" />
+            ) : wizardOpen ? (
+              <PartnerOnboardingWizard
+                initialPartner={selected ?? null}
+                emptyDraft={initial}
+                onPartnerChanged={() => list.refresh()}
+                onFinished={(code) => {
+                  setWizardOpen(false)
+                  list.refresh()
+                  goPartner("partners", code)
+                }}
+              />
             ) : draft ? (
               <PartnerForm
                 partner={initial}

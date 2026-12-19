@@ -13,12 +13,14 @@ import com.yt.ai.domain.governance.model.RbacModels;
 import com.yt.ai.domain.governance.model.RbacModels.AdminPrincipal;
 import com.yt.ai.domain.governance.service.DataGovernanceRedactor;
 import com.yt.ai.domain.ops.adapter.repository.IExceptionHubRepository;
+import com.yt.ai.governance.DataGovernanceService;
 import com.yt.ai.domain.ops.model.OpsModels.ErrorCodePlaybook;
 import com.yt.ai.domain.ops.model.OpsModels.ExceptionCase;
 import com.yt.ai.domain.ops.model.OpsModels.ExceptionPage;
 import com.yt.ai.domain.ops.model.OpsModels.ExceptionQuery;
 import com.yt.ai.domain.ops.model.OpsModels.ExceptionStatus;
 import com.yt.ai.domain.ops.model.OpsModels.ReplayAudit;
+import com.yt.ai.domain.ops.model.OpsModels.ReplayStatus;
 import com.yt.ai.domain.ops.model.OpsModels.UpsertOutcome;
 import com.yt.ai.domain.ops.service.ErrorCodePlaybookCatalog;
 import com.yt.ai.domain.translation.model.valobj.PartnerGuideSpec;
@@ -64,6 +66,7 @@ public class ExceptionHubService {
     private final Clock clock;
     private volatile AiGatewayService aiGateway;
     private volatile PartnerGuideService partnerGuides;
+    private volatile DataGovernanceService dataGovernance;
 
     @Autowired
     public ExceptionHubService(IExceptionHubRepository repository, AlertDispatchService alerts) {
@@ -84,6 +87,11 @@ public class ExceptionHubService {
     @Autowired(required = false)
     void attachPartnerGuides(PartnerGuideService partnerGuides) {
         this.partnerGuides = partnerGuides;
+    }
+
+    @Autowired(required = false)
+    void attachDataGovernance(DataGovernanceService dataGovernance) {
+        this.dataGovernance = dataGovernance;
     }
 
     /** 幂等写入/聚拢异常单；若为首次触发或已关闭后复发，则派发运维告警（绝不向主链路抛错）。 */
@@ -205,11 +213,13 @@ public class ExceptionHubService {
     public ContextualDiagnosisView diagnose(AdminPrincipal principal, String id) {
         ExceptionCase item = requireAccessibleCase(principal, id);
         ErrorCodePlaybook playbook = ErrorCodePlaybookCatalog.get(item.errorCode());
-        String redactedSummary =
-                DataGovernanceRedactor.redact(
+        // 仅从原始摘要抽取不含数据值的固定段/元素标签名，确保脱敏剔除整段后仍保留定位线索
+        List<String> hints = extractSegmentHints(item.summary());
+        String redactedSummary = dataGovernance != null
+                ? dataGovernance.sanitizeText(item.summary())
+                : DataGovernanceRedactor.redact(
                                 item.summary(), DataGovernancePolicy.defaults(RbacModels.DEFAULT_ORG_ID))
                         .sanitizedText();
-        List<String> hints = extractSegmentHints(redactedSummary);
         Optional<PartnerGuideSpec> guideOpt =
                 partnerGuides == null
                         ? Optional.empty()
@@ -336,7 +346,7 @@ public class ExceptionHubService {
             throw new IllegalArgumentException("请指定目标状态");
         }
         String cleanAssignee = cleanField(assignee, "", 128);
-        String cleanNote = cleanField(resolutionNote, "", 1024);
+        String cleanNote = cleanField(resolutionNote, "", 512);
         return repository.updateCase(
                         RbacModels.DEFAULT_ORG_ID,
                         current.id(),
@@ -345,6 +355,71 @@ public class ExceptionHubService {
                         cleanNote,
                         clock.millis())
                 .orElseThrow(() -> new NoSuchElementException("异常单不存在: " + current.id()));
+    }
+
+    /**
+     * 接收异步单据（846/855/856/810）或异步 MDN 的真实投递终态，按 partnerCode 严格隔离并幂等闭环处于 DISPATCHED 的安全重放审计：
+     * - 仅真实成功（MDN_VERIFIED / SENT_NO_MDN / 异步 MDN 验证通过）时将异常单推进为 RESOLVED；
+     * - 后台发送或异步 MDN 失败时将审计标 FAILED，并将 IN_PROGRESS 异常单回退为 OPEN，严禁假关闭生产异常。
+     */
+    public void recordReplayDeliveryOutcome(
+            String partnerCode, String sourceStage, String sourceRefId, boolean succeeded, String detail) {
+        String cleanPartner = safeTrim(partnerCode);
+        if (cleanPartner.isEmpty() || sourceRefId == null || sourceRefId.isBlank()) {
+            return;
+        }
+        List<String> stages = stageAliases(sourceStage);
+        if (stages.isEmpty()) {
+            return;
+        }
+        long now = clock.millis();
+        String cleanDetail = cleanField(
+                Objects.toString(detail, "").replaceAll("[\\r\\n]+", " "),
+                succeeded ? "后台发送及回执确认成功" : "后台发送或回执确认失败",
+                1000);
+        ReplayStatus terminal = succeeded ? ReplayStatus.SUCCEEDED : ReplayStatus.FAILED;
+        List<String> affectedCases = repository.finalizeDispatchedReplays(
+                RbacModels.DEFAULT_ORG_ID, cleanPartner, stages, sourceRefId.trim(), terminal, cleanDetail, now);
+        for (String excId : affectedCases) {
+            repository.find(RbacModels.DEFAULT_ORG_ID, excId).ifPresent(item -> {
+                if (!Objects.equals(item.partnerCode(), cleanPartner)) {
+                    return;
+                }
+                if (succeeded) {
+                    if (item.status() == ExceptionStatus.OPEN || item.status() == ExceptionStatus.IN_PROGRESS) {
+                        repository.updateCase(
+                                RbacModels.DEFAULT_ORG_ID,
+                                item.id(),
+                                ExceptionStatus.RESOLVED,
+                                item.assignee(),
+                                cleanField("异步重放已真实送达确认：" + cleanDetail, "异步重放已送达", 512),
+                                now);
+                    }
+                } else {
+                    if (item.status() == ExceptionStatus.IN_PROGRESS) {
+                        repository.updateCase(
+                                RbacModels.DEFAULT_ORG_ID,
+                                item.id(),
+                                ExceptionStatus.OPEN,
+                                item.assignee(),
+                                cleanField("异步重放后台发送失败（未关闭异常单）：" + cleanDetail, "异步重放失败", 512),
+                                now);
+                    }
+                }
+            });
+        }
+    }
+
+    private static List<String> stageAliases(String sourceStage) {
+        String s = safeTrim(sourceStage).toUpperCase(Locale.ROOT);
+        return switch (s) {
+            case "INVENTORY_846", "INVENTORY846", "846" -> List.of("INVENTORY_846", "INVENTORY846", "846");
+            case "ORDER_855", "855" -> List.of("ORDER_855", "855");
+            case "ORDER_856", "856" -> List.of("ORDER_856", "856");
+            case "INVOICE_810", "810" -> List.of("INVOICE_810", "810");
+            case "AS2_TX" -> List.of("AS2_TX");
+            default -> s.isEmpty() ? List.of() : List.of(s);
+        };
     }
 
     public static boolean canAccessPartner(AdminPrincipal principal, String partnerCode) {
@@ -382,7 +457,7 @@ public class ExceptionHubService {
         if (text.isEmpty()) {
             text = safeTrim(statusOrCode).isEmpty() ? errorCode : safeTrim(statusOrCode);
         }
-        return text.length() <= 1000 ? text : text.substring(0, 1000);
+        return text.length() <= 512 ? text : text.substring(0, 512);
     }
 
     private static String cleanField(String val, String fallback, int maxLen) {

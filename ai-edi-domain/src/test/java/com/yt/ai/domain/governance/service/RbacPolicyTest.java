@@ -35,10 +35,15 @@ class RbacPolicyTest {
     }
 
     @Test
-    void resolvesBindingBeforeBootstrapAndFallsBackToViewer() {
+    void resolvesBindingBeforeBootstrapAndDefaultsUnboundToEmptyScopes() {
         var bootstrap = Set.of("E_BOOT");
-        assertEquals(RbacRole.VIEWER, RbacPolicy.resolveRole("E_NEW", null, bootstrap, RbacRole.VIEWER).role());
+        var unbound = RbacPolicy.resolveRole("E_NEW", null, bootstrap, RbacRole.VIEWER);
+        assertEquals(RbacRole.VIEWER, unbound.role());
+        assertEquals(Set.of(), unbound.partnerScopes());
         assertEquals(RbacRole.ADMIN, RbacPolicy.resolveRole("E_BOOT", null, bootstrap, RbacRole.VIEWER).role());
+
+        var migrated = RbacPolicy.resolveRole("E_NEW", null, bootstrap, RbacRole.VIEWER, Set.of("*"));
+        assertEquals(Set.of("*"), migrated.partnerScopes());
 
         var binding = new UserRoleBinding("default", "E_BOOT", RbacRole.OPERATOR, List.of("P1"), "sys", 1L);
         var resolved = RbacPolicy.resolveRole("E_BOOT", binding, bootstrap, RbacRole.VIEWER);

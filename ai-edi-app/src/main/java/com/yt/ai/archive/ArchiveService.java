@@ -14,7 +14,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 /** Independent bounded archival worker; no partner IO and no NAS reads. */
 @Service
-public class ArchiveService {
+public class ArchiveService implements com.yt.ai.config.GracefulExecutors.Participant {
     private final IArchiveRepository repository;
     private final ThreadPoolExecutor worker=new ThreadPoolExecutor(1,1,0,TimeUnit.MILLISECONDS,new ArrayBlockingQueue<>(1),new ThreadPoolExecutor.AbortPolicy());
     public ArchiveService(IArchiveRepository repository){this.repository=repository;}
@@ -36,5 +36,6 @@ public class ArchiveService {
         finally{try{repository.finish(owner,System.currentTimeMillis(),result,error);}catch(Exception failure){LoggerFactory.getLogger(getClass()).warn("EDI_FAILURE stage=archive-finish evidence={}",TechnicalFailure.capture(failure));}}
     }
     @Scheduled(initialDelay=10000,fixedDelay=10000) public void scheduled(){try{request(false);}catch(Exception failure){LoggerFactory.getLogger(getClass()).warn("EDI_FAILURE stage=archive-schedule evidence={}",TechnicalFailure.capture(failure));}}
-    @PreDestroy public void close(){worker.shutdownNow();}
+    @Override public java.util.List<com.yt.ai.config.GracefulExecutors.Pool> managedExecutors(){return java.util.List.of(com.yt.ai.config.GracefulExecutors.primary("archive-worker", worker));}
+    @PreDestroy public void close(){com.yt.ai.config.GracefulExecutors.shutdown(worker, "archive-worker", 10);}
 }

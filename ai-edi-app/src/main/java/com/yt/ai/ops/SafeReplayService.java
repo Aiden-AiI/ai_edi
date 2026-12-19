@@ -149,29 +149,67 @@ public class SafeReplayService {
         }
 
         ReplayAudit accepted = lock.audit();
-        ReplayStatus finalStatus;
+        ReplayStatus targetStatus;
         String detail;
+        String trackedRefId = null;
         try {
             DispatchOutcome outcome = executeResendOutsideTx(current, cleanReason);
-            finalStatus = outcome.success() ? ReplayStatus.SUCCEEDED : ReplayStatus.FAILED;
+            targetStatus = outcome.status();
             detail = truncate(outcome.detail(), 1000);
+            trackedRefId = outcome.trackedRefId();
         } catch (Exception ex) {
-            finalStatus = ReplayStatus.FAILED;
+            targetStatus = ReplayStatus.FAILED;
             detail = truncate(Objects.toString(ex.getMessage(), ex.getClass().getSimpleName()), 1000);
             log.warn("安全重放执行异常 exceptionId={} stage={}: {}", current.id(), current.sourceStage(), detail);
         }
 
-        long completedAt = clock.millis();
-        repository.completeReplay(accepted.id(), finalStatus, detail, completedAt);
+        long now = clock.millis();
+        if (targetStatus == ReplayStatus.DISPATCHED) {
+            String note = truncate("已安全入队/发起异步发送，待后台回执终态确认（" + cleanReason + "）：" + detail, 512);
+            boolean marked = repository.markReplayDispatched(
+                    accepted.id(),
+                    RbacModels.DEFAULT_ORG_ID,
+                    current.id(),
+                    principal.account(),
+                    note,
+                    detail,
+                    now);
+            if (marked && "AS2_TX".equalsIgnoreCase(current.sourceStage()) && trackedRefId != null && !trackedRefId.isBlank()) {
+                as2.reconcileAsyncMdnIfFinalized(current.partnerCode(), trackedRefId);
+            }
+            // 重新读取最新持久化记录，防止异步发送线程或异步 MDN 已在窗口期内推进至终态
+            ReplayAudit latestAudit = repository
+                    .findReplayByIdempotency(RbacModels.DEFAULT_ORG_ID, cleanKey)
+                    .orElse(new ReplayAudit(
+                            accepted.id(),
+                            accepted.orgId(),
+                            accepted.idempotencyKey(),
+                            accepted.exceptionId(),
+                            accepted.partnerCode(),
+                            accepted.sourceStage(),
+                            accepted.sourceRefId(),
+                            accepted.operatorAccount(),
+                            accepted.confirmReason(),
+                            ReplayStatus.DISPATCHED,
+                            detail,
+                            accepted.createdAt(),
+                            null));
+            ExceptionCase latestCase = repository
+                    .find(RbacModels.DEFAULT_ORG_ID, current.id())
+                    .orElse(current);
+            return new ReplayResult(latestAudit, latestCase, false);
+        }
+
+        repository.completeReplay(accepted.id(), targetStatus, detail, now);
         ExceptionCase latestCase = current;
-        if (finalStatus == ReplayStatus.SUCCEEDED) {
+        if (targetStatus == ReplayStatus.SUCCEEDED) {
             latestCase = repository.updateCase(
                             RbacModels.DEFAULT_ORG_ID,
                             current.id(),
                             ExceptionStatus.RESOLVED,
                             principal.account(),
-                            truncate("安全重放完成（" + cleanReason + "）：" + detail, 1024),
-                            completedAt)
+                            truncate("安全重放完成（" + cleanReason + "）：" + detail, 512),
+                            now)
                     .orElse(current);
         } else if (current.status() == ExceptionStatus.OPEN) {
             latestCase = repository.updateCase(
@@ -179,8 +217,8 @@ public class SafeReplayService {
                             current.id(),
                             ExceptionStatus.IN_PROGRESS,
                             principal.account(),
-                            truncate("重放未成功：" + detail, 1024),
-                            completedAt)
+                            truncate("重放未成功：" + detail, 512),
+                            now)
                     .orElse(current);
         }
 
@@ -194,10 +232,10 @@ public class SafeReplayService {
                 accepted.sourceRefId(),
                 accepted.operatorAccount(),
                 accepted.confirmReason(),
-                finalStatus,
+                targetStatus,
                 detail,
                 accepted.createdAt(),
-                completedAt);
+                now);
         return new ReplayResult(finished, latestCase, false);
     }
 
@@ -207,54 +245,98 @@ public class SafeReplayService {
             case "REST_PUSH", "ORDER_850" -> {
                 var job = order850.push(item.partnerCode(), item.sourceRefId(), true);
                 boolean ok = !"ERROR".equalsIgnoreCase(job.status()) && !"UNCONFIRMED".equalsIgnoreCase(job.status());
-                return new DispatchOutcome(ok, "850状态=" + job.status() + " · " + Objects.toString(job.detail(), ""));
+                return new DispatchOutcome(
+                        ok ? ReplayStatus.SUCCEEDED : ReplayStatus.FAILED,
+                        "850状态=" + job.status() + " · " + Objects.toString(job.detail(), ""),
+                        null);
             }
             case "INVENTORY_846", "INVENTORY846", "846" -> {
                 var job = inventory846.queue(item.partnerCode(), item.sourceRefId(), true);
-                boolean ok = !"ERROR".equalsIgnoreCase(job.status())
-                        && !"SEND_FAILED".equalsIgnoreCase(job.status())
-                        && !"UNCONFIRMED".equalsIgnoreCase(job.status());
-                return new DispatchOutcome(ok, "846状态=" + job.status() + " · " + Objects.toString(job.detail(), ""));
+                boolean queued = "QUEUED".equalsIgnoreCase(job.status());
+                boolean alreadySent = "SENT".equalsIgnoreCase(job.status());
+                ReplayStatus st = alreadySent
+                        ? ReplayStatus.SUCCEEDED
+                        : queued ? ReplayStatus.DISPATCHED : ReplayStatus.FAILED;
+                return new DispatchOutcome(st, "846状态=" + job.status() + " · " + Objects.toString(job.detail(), ""), job.id());
             }
             case "ORDER_855", "855" -> {
+                var existing855 = order855.get(item.partnerCode(), item.sourceRefId());
+                if (existing855 != null) {
+                    requireReplayableOutboundStatus("855", existing855.status());
+                }
                 var job = order855.queue(item.partnerCode(), item.sourceRefId(), true, reason);
-                boolean ok = !"FAILED".equalsIgnoreCase(job.status())
-                        && !"SEND_FAILED".equalsIgnoreCase(job.status())
-                        && !"UNCONFIRMED".equalsIgnoreCase(job.status());
-                return new DispatchOutcome(ok, "855状态=" + job.status() + " · " + Objects.toString(job.detail(), ""));
+                boolean queued = "QUEUED".equalsIgnoreCase(job.status());
+                boolean alreadySent = "SENT".equalsIgnoreCase(job.status());
+                ReplayStatus st = alreadySent
+                        ? ReplayStatus.SUCCEEDED
+                        : queued ? ReplayStatus.DISPATCHED : ReplayStatus.FAILED;
+                return new DispatchOutcome(st, "855状态=" + job.status() + " · " + Objects.toString(job.detail(), ""), job.id());
             }
             case "ORDER_856", "856" -> {
+                var existing856 = order856.get(item.partnerCode(), item.sourceRefId());
+                if (existing856 != null) {
+                    requireReplayableOutboundStatus("856", existing856.status());
+                }
                 var job = order856.queue(item.partnerCode(), item.sourceRefId(), true, reason);
-                boolean ok = !"FAILED".equalsIgnoreCase(job.status())
-                        && !"SEND_FAILED".equalsIgnoreCase(job.status())
-                        && !"UNCONFIRMED".equalsIgnoreCase(job.status());
-                return new DispatchOutcome(ok, "856状态=" + job.status() + " · " + Objects.toString(job.detail(), ""));
+                boolean queued = "QUEUED".equalsIgnoreCase(job.status());
+                boolean alreadySent = "SENT".equalsIgnoreCase(job.status());
+                ReplayStatus st = alreadySent
+                        ? ReplayStatus.SUCCEEDED
+                        : queued ? ReplayStatus.DISPATCHED : ReplayStatus.FAILED;
+                return new DispatchOutcome(st, "856状态=" + job.status() + " · " + Objects.toString(job.detail(), ""), job.id());
             }
             case "INVOICE_810", "810" -> {
                 if (invoice810 == null) {
                     throw new IllegalStateException("810发票服务未挂载");
                 }
+                var existing810 = invoice810.get(item.partnerCode(), item.sourceRefId());
+                if (existing810 != null) {
+                    requireReplayableOutboundStatus("810", existing810.status());
+                }
                 var job = invoice810.queue(item.partnerCode(), item.sourceRefId(), true, reason);
-                boolean ok = !"ERROR".equalsIgnoreCase(job.status())
-                        && !"SEND_FAILED".equalsIgnoreCase(job.status())
-                        && !"UNCONFIRMED".equalsIgnoreCase(job.status());
-                return new DispatchOutcome(ok, "810状态=" + job.status() + " · " + Objects.toString(job.detail(), ""));
+                boolean queued = "QUEUED".equalsIgnoreCase(job.status());
+                boolean alreadySent = "SENT".equalsIgnoreCase(job.status());
+                ReplayStatus st = alreadySent
+                        ? ReplayStatus.SUCCEEDED
+                        : queued ? ReplayStatus.DISPATCHED : ReplayStatus.FAILED;
+                return new DispatchOutcome(st, "810状态=" + job.status() + " · " + Objects.toString(job.detail(), ""), job.id());
             }
             case "AS2_TX" -> {
                 var outbound = as2Exchanges.outbound(item.sourceRefId());
                 if (outbound == null || outbound.payload() == null || outbound.payload().length == 0) {
                     throw new IllegalStateException("未找到历史出站报文载荷，无法执行 AS2 重放");
                 }
-                var event = as2.send(item.partnerCode(), outbound.payload(), true);
-                boolean ok = Set.of("MDN_VERIFIED", "SENT_NO_MDN", "WAITING_MDN")
-                        .contains(Objects.toString(event.status(), "").toUpperCase(Locale.ROOT));
-                return new DispatchOutcome(ok, "AS2状态=" + event.status() + " · " + Objects.toString(event.detail(), ""));
+                if (!Objects.equals(outbound.partner(), item.partnerCode())) {
+                    throw new IllegalStateException("历史出站报文归属伙伴与异常单不匹配，已拒绝重放");
+                }
+                // 走正式业务通道 replayOutbound（支持生产 usageIndicator=P 伙伴并关联原事件 ID）
+                var event = as2.replayOutbound(item.partnerCode(), outbound.payload(), item.sourceRefId(), true);
+                String evStatus = Objects.toString(event.status(), "").toUpperCase(Locale.ROOT);
+                ReplayStatus st;
+                if (Set.of("MDN_VERIFIED", "SENT_NO_MDN").contains(evStatus)) {
+                    st = ReplayStatus.SUCCEEDED;
+                } else if ("WAITING_MDN".equals(evStatus)) {
+                    st = ReplayStatus.DISPATCHED;
+                } else {
+                    st = ReplayStatus.FAILED;
+                }
+                String detail = "AS2状态=" + event.status() + " · as2EventId=" + event.id() + " · " + Objects.toString(event.detail(), "");
+                return new DispatchOutcome(st, detail, event.id());
             }
             default -> throw new IllegalStateException("来源阶段 " + stage + " 暂不支持自动安全重放，请参照处置手册人工核实");
         }
     }
 
-    private record DispatchOutcome(boolean success, String detail) {}
+    /** 安全重放严禁绕过 UNCONFIRMED / WAITING_MDN / SENT / 在途状态限制直接二次入队。 */
+    private static void requireReplayableOutboundStatus(String docType, String status) {
+        String s = Objects.toString(status, "").trim().toUpperCase(Locale.ROOT);
+        if (Set.of("UNCONFIRMED", "WAITING_MDN", "SENT", "QUEUED", "SENDING").contains(s)) {
+            throw new IllegalStateException(
+                    docType + " 单据当前状态为 " + s + "，禁止通过安全重放直接二次入队；请人工核对回执后再决定");
+        }
+    }
+
+    private record DispatchOutcome(ReplayStatus status, String detail, String trackedRefId) {}
 
     private static String truncate(String val, int maxLen) {
         if (val == null) {

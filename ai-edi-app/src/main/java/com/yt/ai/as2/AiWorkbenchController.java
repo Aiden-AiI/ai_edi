@@ -1,6 +1,7 @@
 package com.yt.ai.as2;
 
 import com.yt.ai.api.response.Response;
+import com.yt.ai.domain.security.InputValidation;
 import java.util.List;
 import org.springframework.web.bind.annotation.*;
 
@@ -56,6 +57,11 @@ public class AiWorkbenchController {
 
     @PostMapping("/order-logs")
     public Response<OpenObserveLogService.Result> search(@RequestBody LogQuery q) throws Exception {
-        return ok(logs.search(q.order(), q.start(), q.end()));
+        if (q == null) {
+            throw new IllegalArgumentException("查询参数不能为空");
+        }
+        String order = InputValidation.requireText(q.order(), "订单号", 128);
+        activity.requireOrderLogAccess(order);
+        return ok(logs.search(order, q.start(), q.end()));
     }
 }

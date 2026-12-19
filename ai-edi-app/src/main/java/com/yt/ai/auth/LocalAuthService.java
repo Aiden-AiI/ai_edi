@@ -1,5 +1,7 @@
 package com.yt.ai.auth;
 
+import com.yt.ai.config.RbacSettings;
+import com.yt.ai.domain.governance.adapter.repository.IRbacRepository;
 import com.yt.ai.domain.governance.model.RbacModels;
 import com.yt.ai.types.enums.RbacRole;
 import com.yt.ai.domain.governance.service.RbacPolicy;
@@ -27,6 +29,8 @@ public class LocalAuthService {
     private final IP1PlatformRepository repo;
     private final AdminSessionStore sessions;
     private final RbacService rbac;
+    private volatile RbacSettings rbacSettings;
+    private volatile IRbacRepository rbacRepository;
 
     @Autowired
     public LocalAuthService(IP1PlatformRepository repo, AdminSessionStore sessions, RbacService rbac) {
@@ -35,8 +39,25 @@ public class LocalAuthService {
         this.rbac = rbac;
     }
 
+    @Autowired(required = false)
+    public void attachRbacGuard(RbacSettings rbacSettings, IRbacRepository rbacRepository) {
+        this.rbacSettings = rbacSettings;
+        this.rbacRepository = rbacRepository;
+    }
+
+    private void assertAccountNotReservedForExternalAuth(String cleanAccount) {
+        if (rbacSettings != null && rbacSettings.bootstrapAdminSet().stream()
+                .anyMatch(admin -> admin.equalsIgnoreCase(cleanAccount))) {
+            throw new IllegalArgumentException("该账号保留给统一身份管理员，不能注册为本地账号");
+        }
+        if (rbacRepository != null && rbacRepository.find(RbacModels.DEFAULT_ORG_ID, cleanAccount).isPresent()) {
+            throw new IllegalArgumentException("该账号已在角色权限体系中登记，不能注册冲突的本地账号");
+        }
+    }
+
     public AuthUserRecord register(String account, String password, String displayName, String email) {
         String cleanAccount = normalizeAccount(account);
+        assertAccountNotReservedForExternalAuth(cleanAccount);
         if (repo.findUserByAccount(RbacModels.DEFAULT_ORG_ID, AUTH_SOURCE_LOCAL, cleanAccount).isPresent()) {
             throw new IllegalArgumentException("账号已存在");
         }
@@ -66,6 +87,7 @@ public class LocalAuthService {
     public AuthUserRecord registerWithInvite(
             String account, String password, String displayName, String email, String inviteCode) {
         String cleanAccount = normalizeAccount(account);
+        assertAccountNotReservedForExternalAuth(cleanAccount);
         if (inviteCode == null || inviteCode.isBlank()) {
             throw new IllegalArgumentException("请填写邀请码");
         }
@@ -150,6 +172,9 @@ public class LocalAuthService {
     public void approveUser(String userId, String actor, RbacRole role, List<String> partnerScopes) {
         AuthUserRecord user = repo.findUserById(RbacModels.DEFAULT_ORG_ID, userId)
                 .orElseThrow(() -> new IllegalArgumentException("账号不存在"));
+        if (!AUTH_SOURCE_LOCAL.equals(user.authSource())) {
+            throw new IllegalArgumentException("仅本地账号可在此审批");
+        }
         long now = System.currentTimeMillis();
         repo.updateUserStatus(RbacModels.DEFAULT_ORG_ID, userId, "ACTIVE", actor, now, now);
         rbac.saveBinding(user.account(), role == null ? RbacRole.OPERATOR : role, partnerScopes, actor);
@@ -165,7 +190,7 @@ public class LocalAuthService {
         long now = System.currentTimeMillis();
         repo.updateUserStatus(RbacModels.DEFAULT_ORG_ID, userId, s, actor, now, now);
         if (!"ACTIVE".equals(s)) {
-            sessions.revokeAccount(user.account());
+            sessions.revokeAccount(user.account(), AUTH_SOURCE_LOCAL);
         }
     }
 
@@ -174,7 +199,7 @@ public class LocalAuthService {
                 .orElseThrow(() -> new IllegalArgumentException("账号不存在"));
         String hash = PasswordHasher.hash(temporaryPassword);
         repo.updateUserPassword(RbacModels.DEFAULT_ORG_ID, userId, hash, true, System.currentTimeMillis());
-        sessions.revokeAccount(user.account());
+        sessions.revokeAccount(user.account(), AUTH_SOURCE_LOCAL);
     }
 
     public record CreatedInvite(AuthInviteRecord invite, String rawCode) {}

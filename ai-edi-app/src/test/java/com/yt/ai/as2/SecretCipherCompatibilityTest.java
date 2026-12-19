@@ -53,11 +53,15 @@ class SecretCipherCompatibilityTest {
             assertThrows(Exception.class, () -> decrypt(domain, fixture));
         }
     }
-    @Test void newCiphertextsKeepLegacyWireFormatAndRandomIv() {
+    @Test void newCiphertextsUseVersionedV2FormatWithRandomSaltAndIv() {
         for (int i = 0; i < 3; i++) {
             String first = encrypt(i, PLAIN), second = encrypt(i, PLAIN);
             assertNotEquals(first, second);
-            assertEquals(12, Base64.getDecoder().decode(first.split(":")[0]).length);
+            String[] parts = first.split(":", -1);
+            assertEquals(4, parts.length);
+            assertEquals("v2", parts[0]);
+            assertEquals(16, Base64.getDecoder().decode(parts[1]).length);
+            assertEquals(12, Base64.getDecoder().decode(parts[2]).length);
             assertEquals(PLAIN, decrypt(i, first));
             assertFalse(first.contains(PLAIN));
         }

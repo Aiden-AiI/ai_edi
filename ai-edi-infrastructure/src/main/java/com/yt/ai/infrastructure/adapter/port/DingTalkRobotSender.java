@@ -34,7 +34,7 @@ public class DingTalkRobotSender implements AlertChannelSender {
 
     @Autowired
     public DingTalkRobotSender(ObjectMapper json) {
-        this(json, HttpClient.newBuilder().connectTimeout(TIMEOUT).build(), Clock.systemUTC());
+        this(json, HttpClient.newBuilder().connectTimeout(TIMEOUT).followRedirects(HttpClient.Redirect.NEVER).build(), Clock.systemUTC());
     }
 
     public DingTalkRobotSender(ObjectMapper json, HttpClient http, Clock clock) {
@@ -55,6 +55,7 @@ public class DingTalkRobotSender implements AlertChannelSender {
             String webhookUrl = cfg.path("webhookUrl").asText("").trim();
             String secret = cfg.path("secret").asText("").trim();
             validateWebhookUrl(webhookUrl);
+            com.yt.ai.domain.security.OutboundUrlGuard.validateBeforeConnect(URI.create(webhookUrl), true);
             String target = signUrl(webhookUrl, secret, clock.millis());
 
             String markdownText = formatMarkdown(message);
@@ -99,6 +100,7 @@ public class DingTalkRobotSender implements AlertChannelSender {
         if (!("https".equalsIgnoreCase(scheme) || loopbackHttp) || host.isBlank() || uri.getUserInfo() != null) {
             throw new IllegalArgumentException("钉钉 Webhook 必须使用 HTTPS 地址（本地测试仅限 127.0.0.1）");
         }
+        com.yt.ai.domain.security.OutboundUrlGuard.validateAtSave(webhookUrl.trim(), loopbackHttp);
     }
 
     static String signUrl(String webhookUrl, String secret, long timestamp) throws Exception {

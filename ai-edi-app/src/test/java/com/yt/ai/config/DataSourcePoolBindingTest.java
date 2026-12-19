@@ -24,9 +24,10 @@ class DataSourcePoolBindingTest {
                 .run(context->{
                     assertNull(context.getStartupFailure());
                     var pool=context.getBean(HikariDataSource.class);
+                    boolean isProd = "application-prod.yml".equals(profile);
                     assertEquals("AiEdi_HikariCP",pool.getPoolName());
-                    assertEquals(2,pool.getMinimumIdle());
-                    assertEquals(10,pool.getMaximumPoolSize());
+                    assertEquals(isProd ? 4 : 2,pool.getMinimumIdle());
+                    assertEquals(isProd ? 32 : 10,pool.getMaximumPoolSize());
                     assertEquals(60000,pool.getKeepaliveTime());
                     assertEquals(300000,pool.getMaxLifetime());
                     assertEquals(60000,pool.getIdleTimeout());

@@ -20,6 +20,15 @@ spring:
   # 停机等待在途请求结束；与 server.shutdown=graceful 配合使用。
   lifecycle:
     timeout-per-shutdown-phase: 65s
+  # 打破 Spring 默认单线程 @Scheduled 瓶颈，避免 IMAP/异步 MDN 阻塞 997 ACK 与业务轮询。
+  task:
+    scheduling:
+      pool:
+        size: ${EDI_SCHEDULER_POOL_SIZE:8}
+      thread-name-prefix: edi-sched-
+      shutdown:
+        await-termination: true
+        await-termination-period: 30s
 
 # 联调文件持久化；密钥密码和管理令牌不入库、不返回前端。
 edi:
@@ -37,8 +46,26 @@ edi:
     max-sessions: ${EDI_SESSION_MAX:5000}
     # TLS 在 nginx 终止时需显式开启，否则浏览器不会保存 Secure Cookie。
     cookie-secure: ${EDI_SESSION_COOKIE_SECURE:false}
+    trusted-proxies: ${EDI_AUTH_TRUSTED_PROXIES:}
+    # 独立本地账号登录（开发默认开启，生产通过 application-prod.yml 默认关闭）
+    local:
+      enabled: ${EDI_LOCAL_AUTH_ENABLED:true}
+    rate-limit:
+      window-seconds: ${EDI_AUTH_RATE_LIMIT_WINDOW_SECONDS:300}
+      max-per-ip: ${EDI_AUTH_RATE_LIMIT_MAX_PER_IP:20}
+      max-per-account: ${EDI_AUTH_RATE_LIMIT_MAX_PER_ACCOUNT:10}
+  security:
+    outbound:
+      allow-loopback: ${EDI_OUTBOUND_ALLOW_LOOPBACK:true}
+      require-dns-at-save: ${EDI_OUTBOUND_REQUIRE_DNS_AT_SAVE:false}
+      allowed-hosts: ${EDI_OUTBOUND_ALLOWED_HOSTS:}
+      allowed-cidrs: ${EDI_OUTBOUND_ALLOWED_CIDRS:}
+    mcp:
+      allow-query-auth: ${EDI_MCP_ALLOW_QUERY_AUTH:false}
   inventory846:
     max-upload-bytes: ${EDI_INVENTORY846_MAX_UPLOAD_BYTES:268435456}
+    imap:
+      allow-plain: ${EDI_INVENTORY846_IMAP_ALLOW_PLAIN:false}
   webhook:
     # Only explicitly trusted socket peers may supply X-Forwarded-For (comma-separated numeric IP/CIDR).
     trusted-proxies: ${EDI_WEBHOOK_TRUSTED_PROXIES:}
@@ -46,6 +73,8 @@ edi:
   as2:
     data-dir: ${EDI_AS2_DATA_DIR:data/as2}
     keystore-password: ${EDI_AS2_KEYSTORE_PASSWORD:}
+    credential-master-key: ${EDI_CREDENTIAL_MASTER_KEY:}
+    credential-previous-key: ${EDI_CREDENTIAL_PREVIOUS_KEY:}
     admin-token: ${EDI_AS2_ADMIN_TOKEN:}
 
     # Each receiver bounds crypto/memory use; duplicate Message-ID uses a database receive lock.
@@ -53,6 +82,7 @@ edi:
     allow-empty-cidr: ${EDI_AS2_ALLOW_EMPTY_CIDR:false}
     allow-unsigned-inbound: ${EDI_AS2_ALLOW_UNSIGNED_INBOUND:false}
     allow-unencrypted-inbound: ${EDI_AS2_ALLOW_UNENCRYPTED_INBOUND:false}
+    trusted-proxies: ${EDI_AS2_TRUSTED_PROXIES:}
   order850:
     schema-init-enabled: ${EDI_ORDER850_SCHEMA_INIT_ENABLED:true}
     schema-guard-enabled: ${EDI_ORDER850_SCHEMA_GUARD_ENABLED:true}
@@ -65,6 +95,7 @@ edi:
   rbac:
     default-role: ${EDI_RBAC_DEFAULT_ROLE:VIEWER}
     bootstrap-admins: ${EDI_RBAC_BOOTSTRAP_ADMINS:}
+    unbound-default-scopes: ${EDI_RBAC_UNBOUND_DEFAULT_SCOPES:}
   ai:
     enabled: ${EDI_AI_ENABLED:true}
     base-url: ${EDI_AI_BASE_URL:}

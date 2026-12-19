@@ -15,6 +15,7 @@ import com.yt.ai.domain.translation.service.ITranslationService;
 import com.yt.ai.domain.translation.service.PartnerGuideDiffPolicy;
 import com.yt.ai.domain.translation.service.PartnerGuideDiffPolicy.DiffSummary;
 import com.yt.ai.governance.AuditLogService;
+import com.yt.ai.governance.DataGovernanceService;
 import com.yt.ai.ops.ExceptionHubService;
 import com.yt.ai.ops.OpsForbiddenException;
 import java.io.ByteArrayInputStream;
@@ -80,10 +81,16 @@ public class PartnerGuideService {
             String mappingDraftAdvice) {}
 
     private volatile AiGatewayService aiGateway;
+    private volatile DataGovernanceService dataGovernance;
 
     @Autowired(required = false)
     void attachAiGateway(AiGatewayService aiGateway) {
         this.aiGateway = aiGateway;
+    }
+
+    @Autowired(required = false)
+    void attachDataGovernance(DataGovernanceService dataGovernance) {
+        this.dataGovernance = dataGovernance;
     }
 
     private final IPartnerGuideRepository repository;
@@ -335,8 +342,9 @@ public class PartnerGuideService {
         boolean aiUsed = false;
         if (aiGateway != null && aiGateway.isCapabilityAvailable(AiCapabilityRegistry.CAP_MAPPING_DRAFT)
                 && !summary.mappingActionHints().isEmpty()) {
-            String safeHints =
-                    DataGovernanceRedactor.redact(advice, DataGovernancePolicy.defaults(RbacModels.DEFAULT_ORG_ID))
+            String safeHints = dataGovernance != null
+                    ? dataGovernance.sanitizeText(advice)
+                    : DataGovernanceRedactor.redact(advice, DataGovernancePolicy.defaults(RbacModels.DEFAULT_ORG_ID))
                             .sanitizedText();
             var reply =
                     aiGateway.invoke(

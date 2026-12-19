@@ -29,19 +29,26 @@ public class RbacService {
     }
 
     public AdminPrincipal resolveOaPrincipal(String account, String displayName) {
+        return resolveSessionPrincipal(account, displayName, "OA_SESSION");
+    }
+
+    public AdminPrincipal resolveSessionPrincipal(String account, String displayName, String authSource) {
         String cleanAccount = Objects.toString(account, "").trim();
+        String source = (authSource == null || authSource.isBlank()) ? "OA_SESSION" : authSource.trim();
         UserRoleBinding binding = cleanAccount.isEmpty()
                 ? null
                 : repository.find(RbacModels.DEFAULT_ORG_ID, cleanAccount).orElse(null);
+        // 仅 OA 会话允许走可选迁移默认伙伴范围；本地账号未绑定一律 Fail-Closed 空集合
+        Set<String> unboundScopes = "OA_SESSION".equals(source) ? settings.unboundDefaultScopeSet() : Set.of();
         var resolved = RbacPolicy.resolveRole(
-                cleanAccount, binding, settings.bootstrapAdminSet(), settings.getDefaultRole());
+                cleanAccount, binding, settings.bootstrapAdminSet(), settings.getDefaultRole(), unboundScopes);
         return new AdminPrincipal(
                 RbacModels.DEFAULT_ORG_ID,
                 cleanAccount,
                 displayName == null || displayName.isBlank() ? cleanAccount : displayName,
                 resolved.role(),
                 resolved.partnerScopes(),
-                "OA_SESSION");
+                source);
     }
 
     public AdminPrincipal resolveTokenPrincipal() {

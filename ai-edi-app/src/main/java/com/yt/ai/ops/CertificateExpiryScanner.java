@@ -164,7 +164,8 @@ public class CertificateExpiryScanner {
 
     private void collectSelfCert(Instant now, List<CertificateExpiryItem> items) {
         try {
-            As2Runtime.SelfView self = as2.self();
+            As2Runtime.SelfCertificatesView certs = as2.selfCertificates();
+            As2Runtime.SelfView self = certs != null && certs.active() != null ? certs.active() : as2.self();
             if (self == null || !self.configured() || self.expiresAt() == null || self.expiresAt().isBlank()) {
                 return;
             }
@@ -181,9 +182,31 @@ public class CertificateExpiryScanner {
                     expiresAt,
                     days,
                     AlertDedupPolicy.certBucket(days)));
+            if (certs != null) {
+                addSelfSlot(now, as2Id, certs.next(), items);
+                addSelfSlot(now, as2Id, certs.previous(), items);
+            }
         } catch (Exception ex) {
             log.warn("读取本方 AS2 证书到期时间失败: {}", ex.getMessage());
         }
+    }
+
+    private void addSelfSlot(Instant now, String as2Id, As2Runtime.SelfCertSlot slot, List<CertificateExpiryItem> items) {
+        if (slot == null || slot.expiresAt() == null || slot.expiresAt().isBlank()) {
+            return;
+        }
+        Instant expiresAt = Instant.parse(slot.expiresAt());
+        long days = daysBetweenSigned(now, expiresAt);
+        items.add(new CertificateExpiryItem(
+                "SELF:" + as2Id + ":" + slot.slot(),
+                "SELF",
+                "SELF",
+                as2Id + " (" + slot.slot() + ")",
+                safeText(slot.fingerprint(), ""),
+                slot.slot(),
+                expiresAt,
+                days,
+                AlertDedupPolicy.certBucket(days)));
     }
 
     private void collectPartnerCerts(Instant now, List<CertificateExpiryItem> items) {

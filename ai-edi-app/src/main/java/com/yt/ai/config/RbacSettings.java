@@ -20,12 +20,26 @@ public class RbacSettings {
     /** 逗号分隔的初始管理员账号，首次上线无需先操作数据库即可进入治理页。 */
     private String bootstrapAdmins = "";
 
+    /**
+     * OA 已登录但未在 edi_rbac_user_role 分配角色时的默认伙伴范围。
+     * 默认留空（Fail-Closed，零伙伴权限）；仅在灰度迁移期间可由运维显式配置为 "*"。
+     */
+    private String unboundDefaultScopes = "";
+
     public Set<String> bootstrapAdminSet() {
-        if (bootstrapAdmins == null || bootstrapAdmins.isBlank()) {
+        return parseCsv(bootstrapAdmins);
+    }
+
+    public Set<String> unboundDefaultScopeSet() {
+        return parseCsv(unboundDefaultScopes);
+    }
+
+    private static Set<String> parseCsv(String raw) {
+        if (raw == null || raw.isBlank()) {
             return Set.of();
         }
         var result = new LinkedHashSet<String>();
-        Arrays.stream(bootstrapAdmins.split(","))
+        Arrays.stream(raw.split(","))
                 .map(String::trim)
                 .filter(s -> !s.isEmpty())
                 .forEach(result::add);

@@ -44,8 +44,20 @@ public class OrderLifecycleService {
 
     public Lifecycle lookup(String orderId, String partner) throws Exception {
         if (orderId == null || orderId.isBlank() || orderId.length() > 128) throw new IllegalArgumentException("请提供完整订单号");
-        var page = orders.jobs(partner == null || partner.isBlank() ? null : partner, null, orderId, 1, 100);
-        var found = page.items().stream().filter(j -> j.orderId().equals(orderId)).toList();
+        com.yt.ai.governance.PartnerScopeFilter.requirePartner(partner);
+        var allowed = com.yt.ai.governance.PartnerScopeFilter.allowedPartners();
+        String p = (partner == null || partner.isBlank()) ? null : partner;
+        var page = allowed == null
+                ? orders.jobs(p, null, orderId, 1, 100)
+                : orders.jobs(p, null, orderId, 1, 100, allowed);
+        var found = page.items().stream()
+                .filter(j -> j.orderId().equals(orderId) && com.yt.ai.governance.PartnerScopeFilter.allows(j.partnerCode()))
+                .toList();
+        if (found.isEmpty() && page.total() > page.items().size()) {
+            found = orders.exactOrderJobs(p, orderId, allowed).stream()
+                    .filter(j -> j.orderId().equals(orderId) && com.yt.ai.governance.PartnerScopeFilter.allows(j.partnerCode()))
+                    .toList();
+        }
         var data = json.createObjectNode().put("orderId", orderId).put("count", found.size());
         if (found.isEmpty())
             return new Lifecycle("没有找到订单号 " + orderId + " 的850订单" + (partner == null || partner.isBlank() ? "" : "（伙伴 " + partner + "）")

@@ -1,5 +1,8 @@
 package com.yt.ai.auth;
 
+import com.yt.ai.domain.workflow.webhook.WebhookAccessPolicy;
+import java.util.Arrays;
+import java.util.List;
 import lombok.Data;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
@@ -36,6 +39,45 @@ public class AdminAuthSettings {
 
     /** TLS 在 nginx 终止时 request.isSecure() 为 false，需显式开启 Secure Cookie。 */
     private boolean cookieSecure = false;
+
+    /** 独立本地账号认证配置（生产默认关闭，仅开发或显式开启时暴露 /api/admin/auth/local/*）。 */
+    private Local local = new Local();
+
+    /** 登录与注册防爆破滑动窗口限流配置。 */
+    private RateLimit rateLimit = new RateLimit();
+
+    @Data
+    public static class Local {
+        private boolean enabled = true;
+    }
+
+    @Data
+    public static class RateLimit {
+        private int windowSeconds = 300;
+        private int maxPerIp = 20;
+        private int maxPerAccount = 10;
+    }
+
+    public boolean isLocalEnabled() {
+        return local != null && local.isEnabled();
+    }
+
+    public void setLocalEnabled(boolean enabled) {
+        if (local == null) {
+            local = new Local();
+        }
+        local.setEnabled(enabled);
+    }
+
+    /** 仅当远端 Socket Peer 属于此可信代理 IP/CIDR 列表时，才信任 X-Forwarded-For 解析客户端真实 IP。 */
+    private String trustedProxies = "";
+
+    public List<String> trustedProxyList() {
+        if (trustedProxies == null || trustedProxies.isBlank()) {
+            return List.of();
+        }
+        return WebhookAccessPolicy.validateIps(Arrays.stream(trustedProxies.split(",")).map(String::trim).toList());
+    }
 
     public boolean configured() {
         return enabled && oaBaseUrl != null && !oaBaseUrl.isBlank();

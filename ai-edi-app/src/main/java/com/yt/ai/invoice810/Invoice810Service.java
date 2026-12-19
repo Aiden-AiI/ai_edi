@@ -66,7 +66,7 @@ import org.springframework.web.server.ResponseStatusException;
  */
 @Slf4j
 @Service
-public class Invoice810Service {
+public class Invoice810Service implements com.yt.ai.config.GracefulExecutors.Participant {
 
     private static final Set<String> VALID_STATUSES =
             Set.of("READY", "QUEUED", "SENDING", "WAITING_MDN", "SENT", "ERROR", "UNCONFIRMED");
@@ -157,8 +157,21 @@ public class Invoice810Service {
 
     @PostConstruct
     void registerAsyncMdnCallback() {
-        as2.registerUpstreamListener((partnerCode, eventId, verified, targetJobStatus, detail) ->
-                repository.completeAsyncMdn(partnerCode, eventId, targetJobStatus, detail));
+        as2.registerUpstreamListener((partnerCode, eventId, verified, targetJobStatus, detail) -> {
+            if (repository.completeAsyncMdn(partnerCode, eventId, targetJobStatus, detail)) {
+                repository.findJobIdByEvent(partnerCode, eventId)
+                        .ifPresent(jobId -> notifyReplayOutcome(partnerCode, jobId, verified, detail));
+            }
+        });
+    }
+
+    private void notifyReplayOutcome(String partnerCode, String jobId, boolean succeeded, String detail) {
+        var hub = this.exceptionHub;
+        if (hub == null || partnerCode == null || jobId == null) return;
+        try {
+            hub.recordReplayDeliveryOutcome(partnerCode, "INVOICE_810", jobId, succeeded, detail);
+        } catch (Exception ignored) {
+        }
     }
 
     private void reportFailure(String partner, String refId, String orderNo, String statusOrCode, String detail) {
@@ -520,7 +533,9 @@ public class Invoice810Service {
 
     @Scheduled(fixedDelay = 2000)
     public void poll() {
-        repository.recover(System.currentTimeMillis());
+        for (var expired : repository.recoverAndReport(System.currentTimeMillis())) {
+            notifyReplayOutcome(expired.partnerCode(), expired.id(), false, "810 发送租约过期，送达不明(UNCONFIRMED)");
+        }
         for (var job : repository.candidates(16)) {
             if (workers.getQueue().remainingCapacity() == 0) break;
             try {
@@ -568,11 +583,11 @@ public class Invoice810Service {
             repository.finish(job.id(), owner, result.state(), event.id(), result.detail());
             if ("WAITING_MDN".equals(event.status())) {
                 as2.reconcileAsyncMdnIfFinalized(job.partnerCode(), event.id());
-            }
-            if (!"MDN_VERIFIED".equals(event.status())
-                    && !"SENT_NO_MDN".equals(event.status())
-                    && !"WAITING_MDN".equals(event.status())) {
+            } else if ("MDN_VERIFIED".equals(event.status()) || "SENT_NO_MDN".equals(event.status())) {
+                notifyReplayOutcome(job.partnerCode(), job.id(), true, result.detail());
+            } else {
                 reportFailure(job.partnerCode(), job.id(), job.poNumber(), result.state(), result.detail());
+                notifyReplayOutcome(job.partnerCode(), job.id(), false, result.detail());
             }
         } catch (Exception e) {
             log.warn("EDI_FAILURE stage=invoice810-send partner={} job={} evidence={}",
@@ -582,15 +597,21 @@ public class Invoice810Service {
                 String errDetail = result.detail() + " (" + Objects.toString(e.getMessage(), e.getClass().getSimpleName()) + ")";
                 repository.finish(job.id(), owner, result.state(), null, errDetail);
                 reportFailure(job.partnerCode(), job.id(), job.poNumber(), result.state(), errDetail);
+                notifyReplayOutcome(job.partnerCode(), job.id(), false, errDetail);
             }
         } finally {
             slots.releaseSlots(owner);
         }
     }
 
+    @Override
+    public List<com.yt.ai.config.GracefulExecutors.Pool> managedExecutors() {
+        return List.of(com.yt.ai.config.GracefulExecutors.primary("invoice810-workers", workers));
+    }
+
     @PreDestroy
     public void shutdown() {
-        workers.shutdown();
+        com.yt.ai.config.GracefulExecutors.shutdown(workers, "invoice810-workers", 15);
     }
 
     private JsonNode canonical(JsonNode value) {

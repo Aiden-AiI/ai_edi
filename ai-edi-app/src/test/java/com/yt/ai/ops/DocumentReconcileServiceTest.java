@@ -184,4 +184,30 @@ class DocumentReconcileServiceTest {
         var afterManual = service.pageIssues(admin, "ACME", "PO-9001", ReconcileRuleCode.INV810_AMOUNT_MISMATCH, IssueStatus.OPEN, 1, 10);
         assertEquals(0, afterManual.items().size());
     }
+
+    @Test
+    void scheduledScanAndDailyReportUseDistinctLockOwners() {
+        var mapper = new ObjectMapper();
+        var ds = new DriverManagerDataSource(
+                "jdbc:h2:mem:reconcile_lock_" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
+                "sa", "");
+        var queue = new com.yt.ai.as2.Order850Database(
+                new com.yt.ai.infrastructure.adapter.repository.Order850Repository(
+                        new com.yt.ai.infrastructure.dao.Order850Mapper(ds, mapper, true)));
+        var repo = new DocumentReconcileRepository(new DocumentReconcileMapper(ds, mapper, true));
+        IOrder850Repository order850 = mock(IOrder850Repository.class);
+        when(order850.receivedJobs(isNull(), anyLong(), anyLong(), isNull(), org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.anyInt()))
+                .thenReturn(new IOrder850Repository.Page<>(List.of(), 0, 1, 100, Map.of()));
+        var service = new DocumentReconcileService(
+                repo, order850, mock(IOrder855Repository.class), mock(IOrder856Repository.class),
+                mock(IInvoice810Repository.class), null, null, null, mapper, Clock.systemUTC());
+        service.attachOrderQueue(queue);
+
+        // 先外部持有一把 ops:reconcile-daily 锁，再执行 scheduledScan()，释放 scan 锁绝不能误删 daily 锁
+        assertTrue(queue.acquireReceive("ops:reconcile-daily", "daily-holder", 120_000L));
+        service.scheduledScan();
+        assertFalse(queue.acquireReceive("ops:reconcile-daily", "intruder", 120_000L),
+                "scheduledScan 释放自身锁不得误删并行的 daily 分布式锁");
+        queue.releaseSlots("daily-holder");
+    }
 }

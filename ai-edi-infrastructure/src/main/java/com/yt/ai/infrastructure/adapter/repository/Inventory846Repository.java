@@ -6,6 +6,7 @@ import com.yt.ai.infrastructure.dao.Inventory846Mapper;
 import org.springframework.stereotype.Repository;
 
 import java.util.List;
+import java.util.OptionalLong;
 
 @Repository
 public class Inventory846Repository implements IInventory846Repository {
@@ -57,8 +58,55 @@ public class Inventory846Repository implements IInventory846Repository {
         return mapper.transition(id, from, to, items, detail, event);
     }
 
+    @Override
+    public OptionalLong claimWithLease(
+            String id,
+            String from,
+            String to,
+            String owner,
+            long now,
+            long leaseUntil,
+            long items,
+            String detail,
+            String event) {
+        return mapper.claimWithLease(id, from, to, owner, now, leaseUntil, items, detail, event);
+    }
+
+    @Override
+    public boolean renewLease(String id, String owner, long fencingToken, long now, long newLeaseUntil) {
+        return mapper.renewLease(id, owner, fencingToken, now, newLeaseUntil);
+    }
+
+    @Override
+    public boolean finishOwned(
+            String id,
+            String owner,
+            long fencingToken,
+            String from,
+            String to,
+            long items,
+            String detail,
+            String event) {
+        return mapper.finishOwned(id, owner, fencingToken, from, to, items, detail, event);
+    }
+
+    @Override
+    public boolean completeAsyncMdn(String partner, String eventId, String toStatus, String detail) {
+        return mapper.completeAsyncMdn(partner, eventId, toStatus, detail);
+    }
+
     public void recover() {
         mapper.recover();
+    }
+
+    @Override
+    public void recover(long now) {
+        mapper.recover(now);
+    }
+
+    @Override
+    public List<ExpiredJob> recoverAndReport(long now) {
+        return mapper.recoverAndReport(now);
     }
 
     public void artifact(Artifact a) {

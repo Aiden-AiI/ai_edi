@@ -9,15 +9,19 @@ import java.util.*;
 import javax.sql.DataSource;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /** Inventory SQL and CAS task transitions are confined to the mapper. */
 public class Inventory846Mapper {
     private final JdbcTemplate jdbc;
     private final ObjectMapper json;
+    private final TransactionTemplate tx;
 
     public Inventory846Mapper(DataSource source, ObjectMapper json, boolean initialize) {
         jdbc = new JdbcTemplate(source);
         this.json = json;
+        this.tx = new TransactionTemplate(new DataSourceTransactionManager(source));
         if (initialize)
             try (var input = getClass().getResourceAsStream("/db/inventory846.sql")) {
                 for (String sql :
@@ -195,7 +199,7 @@ public class Inventory846Mapper {
     public List<Job> pending() {
         return jdbc.query(
                 "SELECT * FROM edi_inventory846_job WHERE status IN ('RECEIVED','QUEUED') ORDER BY"
-                    + " created_at LIMIT 1",
+                    + " created_at LIMIT 8",
                 this::job);
     }
 
@@ -215,17 +219,144 @@ public class Inventory846Mapper {
                 == 1;
     }
 
+    public OptionalLong claimWithLease(
+            String id,
+            String from,
+            String to,
+            String owner,
+            long now,
+            long leaseUntil,
+            long items,
+            String detail,
+            String event) {
+        return tx.execute(status -> {
+            int updated = jdbc.update(
+                    "UPDATE edi_inventory846_job SET"
+                            + " status=?,item_count=?,detail=?,event_id=?,owner=?,lease_until=?,"
+                            + "fencing_token=fencing_token+1,updated_at=?"
+                            + " WHERE id=? AND status=? AND (lease_until IS NULL OR lease_until<=?)",
+                    to,
+                    items,
+                    detail,
+                    event,
+                    owner,
+                    leaseUntil,
+                    now,
+                    id,
+                    from,
+                    now);
+            if (updated != 1) {
+                return OptionalLong.empty();
+            }
+            Long token = jdbc.queryForObject(
+                    "SELECT fencing_token FROM edi_inventory846_job WHERE id=? AND owner=?",
+                    Long.class,
+                    id,
+                    owner);
+            return token == null ? OptionalLong.empty() : OptionalLong.of(token);
+        });
+    }
+
+    public boolean renewLease(String id, String owner, long fencingToken, long now, long newLeaseUntil) {
+        return jdbc.update(
+                        "UPDATE edi_inventory846_job SET lease_until=?,updated_at=?"
+                                + " WHERE id=? AND owner=? AND fencing_token=?"
+                                + " AND status IN ('PROCESSING','SENDING') AND lease_until>?",
+                        newLeaseUntil,
+                        now,
+                        id,
+                        owner,
+                        fencingToken,
+                        now)
+                == 1;
+    }
+
+    public boolean finishOwned(
+            String id,
+            String owner,
+            long fencingToken,
+            String from,
+            String to,
+            long items,
+            String detail,
+            String event) {
+        return jdbc.update(
+                        "UPDATE edi_inventory846_job SET"
+                                + " status=?,item_count=?,detail=?,event_id=?,owner=NULL,lease_until=NULL,updated_at=?"
+                                + " WHERE id=? AND status=? AND owner=? AND fencing_token=?",
+                        to,
+                        items,
+                        detail,
+                        event,
+                        System.currentTimeMillis(),
+                        id,
+                        from,
+                        owner,
+                        fencingToken)
+                == 1;
+    }
+
+    public boolean completeAsyncMdn(String partner, String eventId, String toStatus, String detail) {
+        return jdbc.update(
+                        "UPDATE edi_inventory846_job SET"
+                                + " status=?,detail=?,owner=NULL,lease_until=NULL,updated_at=?"
+                                + " WHERE partner_code=? AND event_id=? AND status='WAITING_MDN'",
+                        toStatus,
+                        detail,
+                        System.currentTimeMillis(),
+                        partner,
+                        eventId)
+                > 0;
+    }
+
     public void recover() {
-        jdbc.update(
-                "UPDATE edi_inventory846_job SET"
-                    + " status='ERROR',detail='转换因服务重启中断；原文件已保留，请重新转换',updated_at=? WHERE"
-                    + " status='PROCESSING'",
-                System.currentTimeMillis());
-        jdbc.update(
-                "UPDATE edi_inventory846_job SET"
-                    + " status='UNCONFIRMED',detail='发送因服务重启中断，请核对MDN与997后处理；禁止自动重发',updated_at=?"
-                    + " WHERE status='SENDING'",
-                System.currentTimeMillis());
+        recoverAndReport(System.currentTimeMillis());
+    }
+
+    public void recover(long now) {
+        recoverAndReport(now);
+    }
+
+    public List<ExpiredJob> recoverAndReport(long now) {
+        // 仅回收无租约（历史旧数据/测试）或租约已过期的任务，绝不误杀存活兄弟节点在途任务
+        return tx.execute(status -> {
+            List<ExpiredJob> recovered = new ArrayList<>();
+            var procRows = jdbc.query(
+                    "SELECT id,partner_code FROM edi_inventory846_job WHERE status='PROCESSING' AND (lease_until IS NULL OR lease_until<=?)",
+                    (rs, n) -> new ExpiredJob(rs.getString("id"), rs.getString("partner_code"), "PROCESSING"),
+                    now);
+            for (ExpiredJob row : procRows) {
+                if (jdbc.update(
+                                "UPDATE edi_inventory846_job SET"
+                                        + " status='ERROR',detail='转换租约过期或因服务重启中断；原文件已保留，请重新转换',"
+                                        + "owner=NULL,lease_until=NULL,updated_at=? WHERE"
+                                        + " id=? AND status='PROCESSING' AND (lease_until IS NULL OR lease_until<=?)",
+                                now,
+                                row.id(),
+                                now)
+                        == 1) {
+                    recovered.add(row);
+                }
+            }
+            var sendRows = jdbc.query(
+                    "SELECT id,partner_code FROM edi_inventory846_job WHERE status='SENDING' AND (lease_until IS NULL OR lease_until<=?)",
+                    (rs, n) -> new ExpiredJob(rs.getString("id"), rs.getString("partner_code"), "SENDING"),
+                    now);
+            for (ExpiredJob row : sendRows) {
+                if (jdbc.update(
+                                "UPDATE edi_inventory846_job SET"
+                                        + " status='UNCONFIRMED',detail='发送租约过期或因服务重启中断，请核对MDN与997后处理；禁止自动重发',"
+                                        + "owner=NULL,lease_until=NULL,updated_at=?"
+                                        + " WHERE id=? AND status='SENDING' AND (lease_until IS NULL OR lease_until<=?)",
+                                now,
+                                row.id(),
+                                now)
+                        == 1) {
+                    recovered.add(row);
+                }
+            }
+            return List.copyOf(recovered);
+        });
     }
 
     public void artifact(Artifact a) {

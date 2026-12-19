@@ -101,6 +101,7 @@ public class OpenObserveLogService {
         var u = URI.create(c.baseUrl());
         if (!"https".equals(u.getScheme()) || u.getHost() == null || u.getUserInfo() != null || u.getQuery() != null || u.getFragment() != null || !(u.getPath().isEmpty() || u.getPath().equals("/")))
             throw new IllegalArgumentException("日志地址须为HTTPS主机地址，不含路径或凭据");
+        com.yt.ai.domain.security.OutboundUrlGuard.validateAtSave(c.baseUrl(), false);
         for (String x : List.of(c.organization(), c.stream(), c.messageField(), c.serviceField(), traceField(c))) if (!x.matches("[a-zA-Z_][a-zA-Z0-9_]{0,63}"))
             throw new IllegalArgumentException("组织、stream及字段名格式无效");
         if (c.orderField() != null && !c.orderField().isBlank() && !c.orderField().matches("[a-zA-Z_][a-zA-Z0-9_]{0,63}"))
@@ -162,9 +163,11 @@ public class OpenObserveLogService {
     }
 
     private JsonNode query(Config c, String sql, long start, long end) throws Exception {
+        URI targetUri = URI.create(c.baseUrl() + "/api/" + c.organization() + "/_search");
+        com.yt.ai.domain.security.OutboundUrlGuard.validateBeforeConnect(targetUri, false);
         String auth = c.authType().equals("BASIC") ? "Basic " + Base64.getEncoder().encodeToString((c.username() + ":" + vault.open(c.secret())).getBytes(StandardCharsets.UTF_8)) : "Bearer " + vault.open(c.secret());
         String body = json.writeValueAsString(Map.of("query", Map.of("sql", sql, "start_time", start * 1000, "end_time", end * 1000, "from", 0, "size", 100)));
-        var req = HttpRequest.newBuilder(URI.create(c.baseUrl() + "/api/" + c.organization() + "/_search")).timeout(Duration.ofSeconds(10)).header("Authorization", auth).header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body)).build();
+        var req = HttpRequest.newBuilder(targetUri).timeout(Duration.ofSeconds(10)).header("Authorization", auth).header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body)).build();
         var pending = client.sendAsync(req, info -> new LimitedBody(1024 * 1024));
         HttpResponse<byte[]> response;
         try {

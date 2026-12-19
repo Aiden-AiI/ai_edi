@@ -23,7 +23,16 @@ import org.springframework.stereotype.Component;
 @Component
 public class AdminSessionStore {
 
-    public record Session(String account, String displayName, Instant createdAt, Instant expiresAt, long sequence) {
+    public record Session(
+            String account,
+            String displayName,
+            Instant createdAt,
+            Instant expiresAt,
+            long sequence,
+            String authSource) {
+        public Session(String account, String displayName, Instant createdAt, Instant expiresAt, long sequence) {
+            this(account, displayName, createdAt, expiresAt, sequence, "LOCAL");
+        }
         public boolean expired(Instant now) { return !now.isBefore(expiresAt); }
     }
 
@@ -67,18 +76,19 @@ public class AdminSessionStore {
         Instant expiresAt = now.plus(ttl);
         long seq = sequence.incrementAndGet();
         String hash = digest(token);
+        String cleanSource = (authSource == null || authSource.isBlank()) ? "LOCAL" : authSource.trim();
         var repo = this.platformRepo;
         if (repo != null) {
             repo.createSession(
                     new com.yt.ai.domain.platform.adapter.repository.IP1PlatformRepository.SessionRecord(
-                            hash, "default", account, authSource == null ? "LOCAL" : authSource,
+                            hash, "default", account, cleanSource,
                             displayName, now.toEpochMilli(), expiresAt.toEpochMilli(), seq),
                     maxSessions);
             return token;
         }
         evictExpired();
         if (sessions.size() >= maxSessions) evictOldest();
-        sessions.put(hash, new Session(account, displayName, now, expiresAt, seq));
+        sessions.put(hash, new Session(account, displayName, now, expiresAt, seq, cleanSource));
         return token;
     }
 
@@ -93,7 +103,8 @@ public class AdminSessionStore {
                             r.displayName(),
                             Instant.ofEpochMilli(r.createdAt()),
                             Instant.ofEpochMilli(r.expiresAt()),
-                            r.sequenceNo()));
+                            r.sequenceNo(),
+                            r.authSource() == null || r.authSource().isBlank() ? "LOCAL" : r.authSource()));
         }
         Session session = sessions.get(key);
         if (session == null) return Optional.empty();
@@ -115,13 +126,20 @@ public class AdminSessionStore {
     }
 
     public int revokeAccount(String account) {
+        return revokeAccount(account, null);
+    }
+
+    public int revokeAccount(String account, String authSource) {
         if (account == null || account.isBlank()) return 0;
         int removed = 0;
         var repo = this.platformRepo;
         if (repo != null) {
-            removed += repo.revokeSessionsForAccount("default", account);
+            removed += (authSource == null || authSource.isBlank())
+                    ? repo.revokeSessionsForAccount("default", account)
+                    : repo.revokeSessionsForAccount("default", account, authSource);
         }
-        sessions.entrySet().removeIf(e -> account.equals(e.getValue().account()));
+        sessions.entrySet().removeIf(e -> account.equals(e.getValue().account())
+                && (authSource == null || authSource.isBlank() || authSource.equals(e.getValue().authSource())));
         return removed;
     }
 

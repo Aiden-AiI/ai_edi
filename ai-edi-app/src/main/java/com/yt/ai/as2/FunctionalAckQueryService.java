@@ -2,6 +2,7 @@ package com.yt.ai.as2;
 
 import com.yt.ai.domain.x12.adapter.repository.IX12ProtocolRepository;
 import com.yt.ai.domain.x12.service.FunctionalAckPolicy;
+import com.yt.ai.governance.PartnerScopeFilter;
 import java.util.*;
 import org.springframework.stereotype.Service;
 
@@ -15,7 +16,9 @@ public class FunctionalAckQueryService {
     public Map<String,View> events(List<String> events) {
         if(events.size()>100||events.stream().anyMatch(id->id==null||!id.matches("[a-zA-Z0-9-]{1,64}")))throw new IllegalArgumentException("997查询须提供最多100个有效通信ID");
         var ids=events.stream().distinct().toList();
-        var expected=repository.forEvents(ids);
+        var expected=repository.forEvents(ids).stream()
+                .filter(e->PartnerScopeFilter.allows(e.partner()))
+                .toList();
         var result=new LinkedHashMap<String,View>();
         for(String id:ids) {
             var groups=expected.stream().filter(e->e.event().equals(id)).map(e->new Group(e.partner(),e.functionalId(),e.groupControl(),e.usage(),FunctionalAckPolicy.receiptStatus(e.status(),e.detail()),e.detail(),e.dueAt(),e.updatedAt())).toList();

@@ -33,7 +33,7 @@ import org.springframework.stereotype.Service;
 
 /** Bounded ReAct harness. Publishes concise decisions and observations, never provider reasoning_content. */
 @Service
-public class AgentRuntimeService {
+public class AgentRuntimeService implements com.yt.ai.config.GracefulExecutors.Participant {
     public record Config(int revision, int maxIterations, int maxToolCalls, int timeoutMs) {}
     public record Step(int sequence, int iteration, String kind, String status, String title, String tool,
                        String summary, String arguments, String result, String startedAt, long elapsedMs,
@@ -69,7 +69,8 @@ public class AgentRuntimeService {
     private final AiModelService model;
     private final ObjectMapper json;
     private final ExecutorService toolWorker = new ThreadPoolExecutor(2,2,0L,TimeUnit.MILLISECONDS,new ArrayBlockingQueue<>(8),r->{var t=new Thread(r,"edi-agent-tool");t.setDaemon(true);return t;},new ThreadPoolExecutor.AbortPolicy());
-    @PreDestroy public void stop() { toolWorker.shutdownNow(); }
+    @Override public java.util.List<com.yt.ai.config.GracefulExecutors.Pool> managedExecutors() { return java.util.List.of(com.yt.ai.config.GracefulExecutors.primary("agent-tool-worker", toolWorker)); }
+    @PreDestroy public void stop() { com.yt.ai.config.GracefulExecutors.shutdown(toolWorker, "agent-tool-worker", 5); }
     public AgentRuntimeService(AiEvidenceRepository store, AiModelService model, ObjectMapper json) {
         this.store=store; this.model=model; this.json=json;
     }

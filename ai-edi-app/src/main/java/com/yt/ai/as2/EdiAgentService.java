@@ -63,9 +63,17 @@ import org.springframework.stereotype.Service;
 
 @Service
 @Slf4j
-public class EdiAgentService {
+public class EdiAgentService implements com.yt.ai.config.GracefulExecutors.Participant {
 
-    public record Conversation(String id, String partner, String title, String timestamp) {
+    public record Conversation(
+            String id,
+            String partner,
+            String title,
+            String timestamp,
+            @JsonInclude(JsonInclude.Include.NON_NULL) String ownerAccount) {
+        public Conversation(String id, String partner, String title, String timestamp) {
+            this(id, partner, title, timestamp, null);
+        }
     }
 
     public record Message(String id, String conversationId, String role, String text, String status, String planId, List<Map<String, String>> references, String timestamp, @JsonInclude(JsonInclude.Include.NON_NULL) AgentRuntimeService.Execution execution,
@@ -257,15 +265,30 @@ public class EdiAgentService {
     public ExecutionCapacity executionCapacity() { return new ExecutionCapacity(store.activeAgentExecutions(),store.maxRunningTasks()); }
 
     public Conversation create(String partner) {
-        if (partner != null && !partner.isBlank())
-            partners.get(partner);
-        var c = new Conversation(UUID.randomUUID().toString(), Objects.toString(partner, ""), "新对话", Instant.now().toString());
+        String cleanPartner = Objects.toString(partner, "").trim();
+        PartnerScopeFilter.requirePartner(cleanPartner);
+        if (PartnerScopeFilter.isEmptyDenied()) {
+            throw new OpsForbiddenException("当前账号未授予任何伙伴访问权限");
+        }
+        if (!cleanPartner.isEmpty())
+            partners.get(cleanPartner);
+        String owner = AdminPrincipalContext.current().map(AdminPrincipal::account).orElse(null);
+        var c = new Conversation(UUID.randomUUID().toString(), cleanPartner, "新对话", Instant.now().toString(), owner);
         store.put("CONVERSATION", c.id(), c.partner(), c);
         return c;
     }
 
     public List<Conversation> conversations(String partner) {
-        return store.list("CONVERSATION", partner, Conversation.class);
+        PartnerScopeFilter.requirePartner(partner);
+        var list = store.list("CONVERSATION", partner, Conversation.class);
+        var principal = AdminPrincipalContext.current().orElse(null);
+        if (principal == null) {
+            return list;
+        }
+        if (PartnerScopeFilter.isEmptyDenied()) {
+            return List.of();
+        }
+        return list.stream().filter(c -> canAccessConversation(principal, c)).toList();
     }
 
     public List<Message> messages(String id) {
@@ -343,7 +366,39 @@ public class EdiAgentService {
         var c = store.get("CONVERSATION", id, Conversation.class);
         if (c == null)
             throw new IllegalArgumentException("会话不存在");
+        var principal = AdminPrincipalContext.current().orElse(null);
+        if (principal != null && !canAccessConversation(principal, c)) {
+            throw new OpsForbiddenException("无权访问该对话会话");
+        }
         return c;
+    }
+
+    private Conversation conversationInternal(String id) {
+        var c = store.get("CONVERSATION", id, Conversation.class);
+        if (c == null)
+            throw new IllegalArgumentException("会话不存在");
+        return c;
+    }
+
+    private static boolean canAccessConversation(AdminPrincipal principal, Conversation c) {
+        if (principal == null) {
+            return true;
+        }
+        boolean isAdminAll = principal.role() == com.yt.ai.types.enums.RbacRole.ADMIN && principal.allPartners();
+        if (isAdminAll) {
+            return true;
+        }
+        if (PartnerScopeFilter.isEmptyDenied()) {
+            return false;
+        }
+        if (c.partner() != null && !c.partner().isBlank() && !PartnerScopeFilter.allows(c.partner())) {
+            return false;
+        }
+        if (c.ownerAccount() != null && !c.ownerAccount().isBlank()) {
+            return c.ownerAccount().equals(principal.account());
+        }
+        // 历史未记录 ownerAccount 的全局空伙伴会话，仅允许全伙伴账号访问
+        return c.partner() != null && !c.partner().isBlank() || principal.allPartners();
     }
 
     public synchronized Message send(String id, String text) {
@@ -389,7 +444,7 @@ public class EdiAgentService {
             catch (RuntimeException e) { throw e; }
             catch (Exception e) { throw new IllegalStateException("读取模型配置失败", e); }
         }
-        if (selected != null && dataGovernance != null) {
+        if (dataGovernance != null) {
             String targetUrl = resolveModelBaseUrl(selected);
             if (!targetUrl.isBlank() && !dataGovernance.isModelEndpointAllowed(targetUrl))
                 throw new IllegalStateException("当前数据治理策略要求仅使用本地模型端点，已拦截外发模型请求");
@@ -404,21 +459,21 @@ public class EdiAgentService {
             if (active.size() >= 8) throw new IllegalStateException("当前会话待处理消息已达上限（8条）");
             if (active.isEmpty()) leases.acquire(id, pending.id());
             store.put("MESSAGE", user.id(), id, user);
-            store.put("CONVERSATION", id, c.partner(), new Conversation(id, c.partner(), text.substring(0, Math.min(30, text.length())), c.timestamp()));
+            store.put("CONVERSATION", id, c.partner(), new Conversation(id, c.partner(), text.substring(0, Math.min(30, text.length())), c.timestamp(), c.ownerAccount()));
             store.put("MESSAGE", pending.id(), id, pending);
             store.recordTaskTransition(null,pending);
             return active.isEmpty();
         });
         log.info("AI_CHAT_QUEUED taskId={} conversationId={}", pending.id(), id);
-        if (startNow) enqueue(pending,()->respond(c,pending,user));
+        if (startNow) enqueue(pending, AdminPrincipalContext.current().orElse(null), ()->respond(c,pending,user));
         return pending;
     }
 
-    private void enqueue(Message pending,Runnable work) {
-        final AdminPrincipal caller = AdminPrincipalContext.current().orElse(null);
+    private void enqueue(Message pending, AdminPrincipal caller, Runnable work) {
         try {
             var task = new FutureTask<Void>(() -> {
                 if (caller != null) AdminPrincipalContext.set(caller);
+                else AdminPrincipalContext.clear();
                 try {
                     work.run();
                 } finally {
@@ -433,6 +488,23 @@ public class EdiAgentService {
         } catch (RejectedExecutionException e) {
             log.info("AI_CHAT_DISPATCH_DEFERRED taskId={}",pending.id());
         }
+    }
+
+    /** 后台队列回放时恢复原调用方 Principal；历史缺失快照且运行于完整 RBAC 环境时默认 Fail-Closed 空范围主体。 */
+    private AdminPrincipal resolveDispatchPrincipal(AgentDispatchService.Dispatch dispatch) {
+        if (dispatch != null && dispatch.principal() != null) {
+            return dispatch.principal().toPrincipal();
+        }
+        if (rbacService != null) {
+            return new AdminPrincipal(
+                    com.yt.ai.domain.governance.model.RbacModels.DEFAULT_ORG_ID,
+                    "background-unscoped",
+                    "后台无归属任务",
+                    com.yt.ai.types.enums.RbacRole.VIEWER,
+                    Set.of(),
+                    "DISPATCH_FALLBACK");
+        }
+        return null;
     }
 
     @Scheduled(initialDelay = 1000, fixedDelay = 5000)
@@ -452,17 +524,18 @@ public class EdiAgentService {
                 if(queued==null || !queued.status().equals("QUEUED")) { dispatches.closeTerminal(dispatch.taskId()); continue; }
                 if(!queued.conversationId().equals(dispatch.conversationId())) continue;
                 if(!leases.owns(queued) && !claimWaitingTask(queued)) continue;
-                var c=conversation(dispatch.conversationId());
+                var c=conversationInternal(dispatch.conversationId());
+                var dispatchPrincipal = resolveDispatchPrincipal(dispatch);
                 if(dispatch.type().equals("REQUEST")) {
                     var request=store.get("MESSAGE",dispatch.requestId(),Message.class);
                     if(request==null || !request.role().equals("user") || !request.conversationId().equals(c.id())) throw new IllegalStateException("派发请求归属无效");
-                    enqueue(queued,()->respond(c,queued,request));
+                    enqueue(queued, dispatchPrincipal, ()->respond(c,queued,request));
                 } else if(dispatch.type().equals("RESUME")) {
                     if(runtime==null) continue;
                     var checkpoint=resumes.checkpoint(queued.id());
                     if(checkpoint==null || checkpoint.parentTaskId().isBlank() || !checkpoint.conversationId().equals(c.id())) throw new IllegalStateException("派发检查点归属无效");
                     var prepared=new AgentResumeService.Prepared(queued,checkpoint);
-                    enqueue(queued,()->respondResumed(c,prepared));
+                    enqueue(queued, dispatchPrincipal, ()->respondResumed(c,prepared));
                 } else throw new IllegalStateException("派发类型无效");
             } catch(Exception failure) {
                 log.warn("AI_CHAT_DISPATCH_FAILURE dispatchId={} exceptionType={}",record.id(),failure.getClass().getSimpleName());
@@ -492,6 +565,7 @@ public class EdiAgentService {
     }
 
     public AgentResumeService.Availability resumeStatus(String conversationId,String sourceId) {
+        conversation(conversationId);
         var state=resumes.availability(conversationId,sourceId,builtInTools());
         if(runtime==null || intentSettings().mode()!=IntentRecognitionService.Mode.ENFORCE)
             return new AgentResumeService.Availability(false,"ENFORCE_REQUIRED",0,0,0,"");
@@ -501,7 +575,7 @@ public class EdiAgentService {
         var c=conversation(conversationId);
         if(runtime==null || intentSettings().mode()!=IntentRecognitionService.Mode.ENFORCE) throw new IllegalStateException("ENFORCE_REQUIRED");
         var prepared=resumes.prepare(conversationId,sourceId,builtInTools());
-        enqueue(prepared.message(),()->respondResumed(c,prepared));
+        enqueue(prepared.message(), AdminPrincipalContext.current().orElse(null), ()->respondResumed(c,prepared));
         return prepared.message();
     }
     private void respondResumed(Conversation conversation,AgentResumeService.Prepared prepared) {
@@ -529,7 +603,11 @@ public class EdiAgentService {
                         + "\n" + PromptCatalog.AGENT_RESUME.render(Map.of("sourceTaskId",checkpoint.parentTaskId(),"rootTaskId",checkpoint.rootTaskId(),"resumeDepth",String.valueOf(checkpoint.resumeDepth())));
                 outcome=runtime.run(checkpoint.request(),context,tools,(name,args,deadline)->executeBuiltIn(conversation,name,args,deadline),
                         execution->publishExecution(task,execution),()->cancelled(task.id()),budget,contract,retained);
-            } catch(Exception failure) { outcome=runtime.intentFailure(failure,budget); }
+                recordAgentGatewayUsage(outcome, null);
+            } catch(Exception failure) {
+                recordAgentGatewayUsage(null, failure);
+                outcome=runtime.intentFailure(failure,budget);
+            }
             finishRuntime(task,outcome,prepared.checkpoint().decision());
             audit(task,"resume-read-only",outcome.status());
         } finally { MDC.remove("aiTaskId"); dispatches.closeTerminal(task.id()); leases.release(task); if(live!=null) live.clear(task.id()); dispatchPending(); }
@@ -612,6 +690,7 @@ public class EdiAgentService {
             var i = intent(json, reply);
             String action = i.path("action").asText();
             String scope = i.path("partner").asText(c.partner());
+            PartnerScopeFilter.requirePartner(scope);
             if (!scope.isBlank() && !action.equals("get_self_as2_config"))
                 partners.get(scope);
             if (action.equals("get_self_as2_config") || action.equals("get_partner_config")) {
@@ -621,7 +700,7 @@ public class EdiAgentService {
                 return;
             }
             if (action.equals("list_partners")) {
-                var list = partners.list();
+                var list = PartnerScopeFilter.filter(partners.list(), PartnerEntity::getPartnerCode);
                 finish(m, "COMPLETED", list.isEmpty() ? "暂无交易伙伴。" : String.join("\n", list.stream().map(p -> p.getPartnerCode() + " · " + p.getPartnerName() + " · " + p.getStatus()).toList()), "", List.of());
                 audit(m, action, "COMPLETED");
                 return;
@@ -781,17 +860,9 @@ public class EdiAgentService {
             } else {
                 outcome=runtime.run(latestUser.text(),context,tools,(name,args,deadline)->executeRuntimeTool(c,name,args,deadline,searches),e->publishExecution(m,e),()->cancelled(m.id()),budget,webSearch);
             }
-            if (aiGateway != null) {
-                if ("COMPLETED".equals(outcome.status())) {
-                    aiGateway.recordSuccess(AiCapabilityRegistry.CAP_AGENT_CHAT, "agent", 0L, 0L);
-                } else if ("ERROR".equals(outcome.status())) {
-                    aiGateway.recordFailure(AiCapabilityRegistry.CAP_AGENT_CHAT, new IllegalStateException(outcome.text()));
-                }
-            }
+            recordAgentGatewayUsage(outcome, null);
         } catch (Exception ex) {
-            if (aiGateway != null) {
-                aiGateway.recordFailure(AiCapabilityRegistry.CAP_AGENT_CHAT, ex);
-            }
+            recordAgentGatewayUsage(null, ex);
             outcome = runtime.intentFailure(ex,budget);
         }
         var decision = contract == null ? null : contract.decision();
@@ -799,11 +870,25 @@ public class EdiAgentService {
         audit(m,"react-loop",outcome.status());
     }
 
+    private void recordAgentGatewayUsage(AgentRuntimeService.Outcome outcome, Exception failure) {
+        if (aiGateway == null) {
+            return;
+        }
+        // directUsageSink 已在每次底层 ModelCall 完成时即时入账；此处仅记录补差或断路器成功/失败状态，绝不重复累计 Token
+        if (failure != null) {
+            aiGateway.recordFailure(AiCapabilityRegistry.CAP_AGENT_CHAT, failure);
+        } else if (outcome != null && "COMPLETED".equals(outcome.status())) {
+            aiGateway.recordSuccess(AiCapabilityRegistry.CAP_AGENT_CHAT, "agent", 0L, 0L);
+        } else if (outcome != null && "ERROR".equals(outcome.status())) {
+            aiGateway.recordFailure(AiCapabilityRegistry.CAP_AGENT_CHAT, new IllegalStateException(outcome.text()));
+        }
+    }
+
     private IntentRecognitionService.PartnerInventory partnerInventory() {
         try {
             var names=new LinkedHashMap<String,String>();
             var disabled=new LinkedHashMap<String,String>();
-            for(var p:partners.list()) if(p.getPartnerCode()!=null) {
+            for(var p:partners.list()) if(p.getPartnerCode()!=null && PartnerScopeFilter.allows(p.getPartnerCode())) {
                 names.put(p.getPartnerCode(),Objects.toString(p.getPartnerName(),""));
                 if(p.getStatus()==EdiEnum.PartnerStatus.DISABLED)
                     disabled.put(p.getPartnerCode(),Objects.toString(p.getPartnerName(),""));
@@ -895,11 +980,15 @@ public class EdiAgentService {
         var definition=toolCatalog.require(name);
         AgentToolSchema.validate(definition.tool().inputSchema(),args);
         String scope=args.path("partner").asText(c.partner());
-        if(name.equals("get_self_as2_config")) return selfConfigResult();
+        PartnerScopeFilter.requirePartner(scope);
+        if(name.equals("get_self_as2_config")) {
+            if (PartnerScopeFilter.isEmptyDenied()) throw new OpsForbiddenException("当前账号未授予任何伙伴访问权限");
+            return selfConfigResult();
+        }
         if(name.equals("get_partner_config")) return partnerConfigResult(scope);
         if(!scope.isBlank()) partners.get(scope);
         if(name.equals("list_partners")) {
-            var list=partners.list();
+            var list=PartnerScopeFilter.filter(partners.list(), PartnerEntity::getPartnerCode);
             return new AgentRuntimeService.Result(list.isEmpty() ? "暂无交易伙伴。" : String.join("\n",list.stream().map(p->p.getPartnerCode()+" · "+p.getPartnerName()+" · "+p.getStatus()).toList()),"",List.of(),false,
                     new ToolOutcome(list.isEmpty() ? ToolOutcome.Status.EMPTY : ToolOutcome.Status.SUCCESS,"NOT_APPLICABLE","",false,json.createObjectNode().put("count",list.size())));
         }
@@ -973,6 +1062,8 @@ public class EdiAgentService {
     private Plan prepareConfigurationDraft(Conversation conversation, JsonNode intent, String action, String scope) throws Exception {
         String kind = action.equals("prepare_partner") ? "PARTNER" : "WORKFLOW";
         Map<String, Object> fields = kind.equals("PARTNER") ? partnerDraftFields(intent) : workflowDraftFields(intent, scope);
+        String targetPartner = Objects.toString(fields.get("partnerCode"), scope);
+        PartnerScopeFilter.requirePartner(targetPartner);
         String parentId=intent.path("parentDraftId").asText("");
         Plan parent=null;
         if(!parentId.isBlank()) {
@@ -1084,9 +1175,10 @@ public class EdiAgentService {
         return fields;
     }
 
+    /** 严禁在上下文缺失 Principal 时回退到 localDevPrincipal()，防止后台任务或无认证路径越权提权为全伙伴管理员。 */
     private AdminPrincipal currentPrincipalOrFallback() {
         return AdminPrincipalContext.current()
-                .orElseGet(() -> rbacService != null ? rbacService.localDevPrincipal() : null);
+                .orElseThrow(() -> new OpsForbiddenException("未认证主体无权执行该操作"));
     }
 
     private AgentRuntimeService.Result listExceptionsTool(JsonNode args, String scope) {
@@ -1299,8 +1391,12 @@ public class EdiAgentService {
         String number = intent.path("orderId").asText();
         if (number.isBlank() || number.length() > 128)
             throw new IllegalArgumentException("请提供完整订单号");
-        var candidates=db.jobs(scope, null, number, 1, 100);
-        var found = candidates.items().stream().filter(x -> x.orderId().equals(number)).toList();
+        PartnerScopeFilter.requirePartner(scope);
+        var allowed = PartnerScopeFilter.allowedPartners();
+        var candidates = allowed == null
+                ? db.jobs(scope, null, number, 1, 100)
+                : db.jobs(scope, null, number, 1, 100, allowed);
+        var found = candidates.items().stream().filter(x -> x.orderId().equals(number) && PartnerScopeFilter.allows(x.partnerCode())).toList();
         var refs = new ArrayList<Map<String, String>>();
         var parts = new ArrayList<String>();
         boolean partial=candidates.total()>candidates.items().size();
@@ -1339,8 +1435,12 @@ public class EdiAgentService {
     }
 
     private OrderSearchReply searchOrdersByTime(Conversation conversation, JsonNode intent, String scope) {
+        PartnerScopeFilter.requirePartner(scope);
         var window = resolveOrderQueryWindow(conversation.id(), intent, scope);
-        var found = db.receivedJobs(window.partner(), window.start(), window.end(), window.status(), window.page(), 50);
+        var allowed = PartnerScopeFilter.allowedPartners();
+        var found = allowed == null
+                ? db.receivedJobs(window.partner(), window.start(), window.end(), window.status(), window.page(), 50)
+                : db.receivedJobs(window.partner(), window.start(), window.end(), window.status(), window.page(), 50, allowed);
         taskWrite(() -> { store.put("ORDER_QUERY", "order-query:" + conversation.id(), scope, window); return null; });
         return formatOrderSearchReply(window, found);
     }
@@ -1420,6 +1520,7 @@ public class EdiAgentService {
                 throw new IllegalArgumentException("只能补充当前缺少的字段");
             fields.put(entry.getKey(), supplementValue(entry.getKey(), entry.getValue()));
         }
+        PartnerScopeFilter.requirePartner(Objects.toString(fields.get("partnerCode"), ""));
         var missing = missing(fields);
         var next = new Plan(plan.id(), plan.conversationId(), plan.kind(), plan.status(), Map.copyOf(fields), missing, partnerDraftDetail(fields), plan.timestamp(), plan.parentPlanId());
         if (!store.replace("PLAN", id, plan, next))
@@ -1460,6 +1561,19 @@ public class EdiAgentService {
         var p = store.get("PLAN", id, Plan.class);
         if (p == null)
             throw new IllegalArgumentException("草稿不存在");
+        var principal = AdminPrincipalContext.current().orElse(null);
+        if (principal != null) {
+            var conv = store.get("CONVERSATION", p.conversationId(), Conversation.class);
+            if (conv != null) {
+                if (!canAccessConversation(principal, conv)) {
+                    throw new OpsForbiddenException("无权访问该草稿所属对话");
+                }
+            } else if (!principal.allPartners()) {
+                throw new OpsForbiddenException("无权访问未知对话归属的草稿");
+            }
+        }
+        String targetPartner = Objects.toString(p.fields().get("partnerCode"), "");
+        PartnerScopeFilter.requirePartner(targetPartner);
         return p;
     }
 
@@ -1615,8 +1729,13 @@ public class EdiAgentService {
         store.put("TOOL", UUID.randomUUID().toString(), m.conversationId(), Map.of("messageId", m.id(), "tool", tool, "status", status, "timestamp", Instant.now().toString()));
     }
 
+    @Override
+    public java.util.List<com.yt.ai.config.GracefulExecutors.Pool> managedExecutors() {
+        return java.util.List.of(com.yt.ai.config.GracefulExecutors.primary("edi-agent-worker", worker));
+    }
+
     @PreDestroy
     public void stop() {
-        worker.shutdownNow();
+        com.yt.ai.config.GracefulExecutors.shutdown(worker, "edi-agent-worker", 5);
     }
 }

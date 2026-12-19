@@ -5,6 +5,7 @@ import com.yt.ai.as2.runtime.AgentTrace;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yt.ai.config.As2Settings;
 import com.yt.ai.domain.partner.service.PartnerConfigurationService;
+import com.yt.ai.governance.PartnerScopeFilter;
 import com.yt.ai.infrastructure.transport.as2.As2FileStore;
 import jakarta.annotation.PreDestroy;
 import java.net.URI;
@@ -25,7 +26,7 @@ import org.springframework.stereotype.Service;
  */
 @Service
 @DependsOn("configurationWriterLease")
-public class IncidentAiService {
+public class IncidentAiService implements com.yt.ai.config.GracefulExecutors.Participant {
 
     public record Incident(String key, String partner, String reference, String stage, String status, String timestamp, String category, String summary) {
     }
@@ -115,8 +116,27 @@ public class IncidentAiService {
     }
 
     public View view(String partner) {
+        PartnerScopeFilter.requirePartner(partner);
         var s = reloadFromRepo();
-        return new View(s.automatic(), running.get(), lastScan, error, incidents.stream().filter(i -> partner == null || partner.isBlank() || partner.equals(i.partner())).limit(20).map(i -> new Finding(i, s.playbooks().stream().filter(p -> Objects.equals(p.fingerprint(), fingerprint(i))).findFirst().orElse(null))).toList());
+        if (PartnerScopeFilter.isEmptyDenied()) {
+            return new View(s.automatic(), running.get(), lastScan, error, List.of());
+        }
+        return new View(
+                s.automatic(),
+                running.get(),
+                lastScan,
+                error,
+                incidents.stream()
+                        .filter(i -> PartnerScopeFilter.allows(i.partner()))
+                        .filter(i -> partner == null || partner.isBlank() || partner.equals(i.partner()))
+                        .limit(20)
+                        .map(i -> new Finding(
+                                i,
+                                s.playbooks().stream()
+                                        .filter(p -> Objects.equals(p.fingerprint(), fingerprint(i)))
+                                        .findFirst()
+                                        .orElse(null)))
+                        .toList());
     }
 
     public synchronized View configure(boolean enabled) throws Exception {
@@ -359,8 +379,13 @@ public class IncidentAiService {
         state = s;
     }
 
+    @Override
+    public java.util.List<com.yt.ai.config.GracefulExecutors.Pool> managedExecutors() {
+        return java.util.List.of(com.yt.ai.config.GracefulExecutors.primary("incident-ai-worker", worker));
+    }
+
     @PreDestroy
     public void stop() {
-        worker.shutdownNow();
+        com.yt.ai.config.GracefulExecutors.shutdown(worker, "incident-ai-worker", 5);
     }
 }

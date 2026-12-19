@@ -4,6 +4,9 @@ import com.yt.ai.as2.AgentRuntimeService;
 import com.yt.ai.as2.AiEvidenceRepository;
 import com.yt.ai.domain.ai.model.IntentDecision;
 import com.yt.ai.domain.ai.model.IntentType;
+import com.yt.ai.domain.governance.service.AdminPrincipalContext;
+import com.yt.ai.governance.PartnerScopeFilter;
+import com.yt.ai.ops.OpsForbiddenException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -29,9 +32,16 @@ public class AgentMemoryService {
     public AgentMemoryService(AiEvidenceRepository store) { this(store,Clock.systemUTC()); }
     public AgentMemoryService(AiEvidenceRepository store,Clock clock) { this.store=store;this.clock=clock; }
     private static String scope(String value) {
-        String scope=Objects.toString(value,"GLOBAL");
-        if(scope.isBlank() || scope.length()>80 || !(scope.equals("GLOBAL") || scope.startsWith("PARTNER:") && scope.length()>8) || scope.contains("\n") || !AgentRuntimeService.clean(scope).equals(scope)) throw new IllegalArgumentException("长期记忆范围无效");
-        return scope;
+        String scope=Objects.toString(value,"GLOBAL").trim();
+        if(scope.isBlank() || scope.length()>80 || scope.contains("\n") || !AgentRuntimeService.clean(scope).equals(scope))
+            throw new IllegalArgumentException("长期记忆范围无效");
+        if("GLOBAL".equals(scope)) return scope;
+        if(scope.startsWith("PARTNER:")) {
+            String partner=scope.substring("PARTNER:".length()).trim();
+            if(!partner.matches("[A-Za-z0-9._-]{1,64}")) throw new IllegalArgumentException("长期记忆伙伴范围无效");
+            return "PARTNER:"+partner;
+        }
+        throw new IllegalArgumentException("长期记忆范围无效");
     }
     private static String digest(String value) {
         try { return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8))); }
@@ -44,8 +54,29 @@ public class AgentMemoryService {
         if(value.startsWith("https://") || value.startsWith("http://"))
             if(URI.create(value).getRawUserInfo()!=null) throw new IllegalArgumentException("记忆不能包含带凭据的URL");
     }
+    private static void enforceScopeAccess(String scope, boolean write) {
+        if (scope.startsWith("PARTNER:")) {
+            String partner = scope.substring("PARTNER:".length());
+            PartnerScopeFilter.requirePartner(partner);
+            return;
+        }
+        // GLOBAL 写/删仅限全伙伴权限；读在无任何伙伴权限时亦拦截
+        var principal = AdminPrincipalContext.current().orElse(null);
+        if (principal == null) {
+            return;
+        }
+        if (write && !principal.allPartners()) {
+            throw new OpsForbiddenException("全局长期记忆仅限全伙伴权限管理员修改");
+        }
+        if (PartnerScopeFilter.isEmptyDenied()) {
+            throw new OpsForbiddenException("当前账号未授予任何伙伴访问权限");
+        }
+    }
+
     public synchronized List<Entry> list(String requestedScope) {
-        String scope=scope(requestedScope); long now=clock.millis();
+        String scope=scope(requestedScope);
+        enforceScopeAccess(scope, false);
+        long now=clock.millis();
         var active=new ArrayList<Entry>();
         for(var entry:store.list("AGENT_MEMORY",partition(scope),Entry.class)) {
             if(!entry.scope().equals(scope)) continue;
@@ -57,6 +88,7 @@ public class AgentMemoryService {
     public synchronized Entry save(Save request) {
         if(request==null || !request.confirmed()) throw new IllegalArgumentException("长期记忆必须人工核验并确认保存");
         String scope=scope(request.scope());
+        enforceScopeAccess(scope, true);
         if(request.key()==null || !request.key().matches("[A-Za-z0-9._-]{1,80}") || request.intents()==null || request.intents().isEmpty() || request.intents().stream().anyMatch(Objects::isNull) || request.intents().size()>12
                 || new HashSet<>(request.intents()).size()!=request.intents().size() || request.ttlHours()<1 || request.ttlHours()>8760) throw new IllegalArgumentException("记忆键、适用意图或有效期无效");
         text(request.content(),800);text(request.source(),512);
@@ -82,7 +114,9 @@ public class AgentMemoryService {
         });
     }
     public synchronized boolean delete(String requestedScope,String key,int revision) {
-        String scope=scope(requestedScope); var current=store.get("AGENT_MEMORY",id(scope,key),Entry.class);
+        String scope=scope(requestedScope);
+        enforceScopeAccess(scope, true);
+        var current=store.get("AGENT_MEMORY",id(scope,key),Entry.class);
         if(current==null) return false;
         if(!current.scope().equals(scope) || current.revision()!=revision || !store.delete("AGENT_MEMORY",id(scope,key),current)) throw new IllegalStateException("长期记忆已变化，请刷新");
         return true;
@@ -120,8 +154,8 @@ public class AgentMemoryService {
         var types=new HashSet<IntentType>();
         for(var goal:decision.goals()) {
             types.add(goal.type());
-            String partner=goal.slots().path("partnerScope").path("partnerCode").asText("");
-            if(!partner.isBlank()) scopes.add("PARTNER:"+partner);
+            String partner=goal.slots().path("partnerScope").path("partnerCode").asText("").trim();
+            if(!partner.isBlank() && partner.matches("[A-Za-z0-9._-]{1,64}") && PartnerScopeFilter.allows(partner)) scopes.add("PARTNER:"+partner);
         }
         var found=new ArrayList<Entry>();int budget=0;
         for(String scope:scopes) for(var entry:list(scope)) {

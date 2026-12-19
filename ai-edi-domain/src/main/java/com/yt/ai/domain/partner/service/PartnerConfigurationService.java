@@ -18,10 +18,57 @@ import org.springframework.stereotype.Service;
 @RequiredArgsConstructor
 public class PartnerConfigurationService {
 
+    private static final long LIST_CACHE_TTL_NANOS = 5_000_000_000L;
+    private static final long MISS_REFRESH_COOLDOWN_NANOS = 1_000_000_000L;
+
+    private record CachedPartnerList(List<PartnerEntity> items, long loadedAtNanos) {}
+
     private final IPartnerRepository repository;
 
+    private final java.util.concurrent.atomic.AtomicLong cacheEpoch = new java.util.concurrent.atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicLong lastMissRefreshNanos =
+            new java.util.concurrent.atomic.AtomicLong(System.nanoTime() - MISS_REFRESH_COOLDOWN_NANOS);
+    // 仅串行化慢速回源加载，不阻塞 create/update 失效缓存，避免冷却期未满或冷启动并发击穿 DB
+    private final Object listLoadLock = new Object();
+
+    private volatile CachedPartnerList listCache;
+
     public List<PartnerEntity> list() {
-        return repository.listAll();
+        CachedPartnerList cached = this.listCache;
+        long now = System.nanoTime();
+        if (cached != null && (now - cached.loadedAtNanos()) < LIST_CACHE_TTL_NANOS) {
+            return cached.items();
+        }
+        return reloadList(false);
+    }
+
+    /** 入站按 AS2 身份未命中本地缓存时受冷却期保护地回源刷新，兼顾多实例实时性与防未知身份扫描穿透 DB。 */
+    public List<PartnerEntity> refreshListOnMiss() {
+        long now = System.nanoTime();
+        long prev = lastMissRefreshNanos.get();
+        // 无论缓存当前是否已填充，冷却期内一律不重置代际或清空缓存，防止并发未知身份造成缓存回填活锁
+        if ((now - prev) >= MISS_REFRESH_COOLDOWN_NANOS
+                && lastMissRefreshNanos.compareAndSet(prev, now)) {
+            return reloadList(true);
+        }
+        return list();
+    }
+
+    private List<PartnerEntity> reloadList(boolean forceRefresh) {
+        synchronized (listLoadLock) {
+            CachedPartnerList current = this.listCache;
+            long now = System.nanoTime();
+            if (!forceRefresh && current != null && (now - current.loadedAtNanos()) < LIST_CACHE_TTL_NANOS) {
+                return current.items();
+            }
+            // 记录读取前的代际号，若并发发生 create/update 则放弃回填旧快照，防止读-失效竞态污染缓存
+            long epoch = cacheEpoch.get();
+            List<PartnerEntity> fresh = List.copyOf(repository.listAll());
+            if (cacheEpoch.get() == epoch) {
+                this.listCache = new CachedPartnerList(fresh, now);
+            }
+            return fresh;
+        }
     }
 
     public PartnerEntity get(String code) {
@@ -31,6 +78,8 @@ public class PartnerConfigurationService {
     public PartnerEntity create(PartnerEntity entity) {
         validate(entity);
         repository.create(entity);
+        cacheEpoch.incrementAndGet();
+        this.listCache = null;
         return get(entity.getPartnerCode());
     }
 
@@ -40,6 +89,8 @@ public class PartnerConfigurationService {
         validate(entity);
         if (!repository.update(entity))
             throw new NoSuchElementException("伙伴不存在");
+        cacheEpoch.incrementAndGet();
+        this.listCache = null;
         return get(code);
     }
 
@@ -66,6 +117,7 @@ public class PartnerConfigurationService {
         }
         if (!List.of("http", "https").contains(uri.getScheme()) || uri.getHost() == null || uri.getUserInfo() != null || uri.getFragment() != null)
             throw new IllegalArgumentException("伙伴接收地址必须为不含密码或片段的 HTTP / HTTPS 地址");
+        com.yt.ai.domain.security.OutboundUrlGuard.validateAtSave(p.getAs2Url(), true);
         if (p.getStatus() == null || p.getMode() == null || p.getMdnMode() == null)
             throw new IllegalArgumentException("状态、模式与 MDN 必须明确选择");
         if (!Set.of("SHA-256", "SHA-384", "SHA-512").contains(Objects.toString(p.getSignAlgorithm(), "")))

@@ -112,12 +112,19 @@ public class Inventory846ImapService {
         this.inventory846 = inventory846;
         this.partners = partners;
         this.slots = slots;
-        String secret = (settings.getKeystorePassword() == null || settings.getKeystorePassword().isBlank())
-                ? "dev-local-imap-cipher-key-only"
-                : settings.getKeystorePassword();
-        this.cipher = new CredentialCipher("edi-846-imap", secret);
+        // Fail-Closed：严禁硬编码回退密钥，未配置>=16位主密钥时在加解密操作拒绝执行（不阻塞无IMAP场景的上下文启动）
+        String secret = Objects.toString(settings.effectiveCredentialKey(), "");
+        String prevSecret = Objects.toString(settings.effectiveCredentialPreviousKey(), "");
+        this.cipher = secret.length() >= 16 ? new CredentialCipher("edi-846-imap", secret, prevSecret) : null;
         this.stagingDir = Path.of(settings.getDataDir(), "imap846-quarantine");
         this.clock = clock;
+    }
+
+    private volatile boolean allowPlainSsl = false;
+
+    @org.springframework.beans.factory.annotation.Value("${edi.inventory846.imap.allow-plain:false}")
+    void setAllowPlainSsl(boolean allowPlainSsl) {
+        this.allowPlainSsl = allowPlainSsl;
     }
 
     private final java.util.concurrent.ConcurrentHashMap<String, Long> lastPollAt =
@@ -145,6 +152,9 @@ public class Inventory846ImapService {
         int port = req.port() == null ? 993 : req.port();
         if (port < 1 || port > 65535) throw new IllegalArgumentException("IMAP端口须在1至65535之间");
         SslMode sslMode = req.sslMode() == null ? SslMode.IMAPS : req.sslMode();
+        if (sslMode == SslMode.PLAIN && !allowPlainSsl) {
+            throw new IllegalArgumentException("安全策略禁止使用明文 IMAP（PLAIN），请使用 IMAPS 或 STARTTLS");
+        }
         int pollSec = req.pollIntervalSeconds() == null ? 120 : Math.max(15, Math.min(86400, req.pollIntervalSeconds()));
         long maxBytes = req.maxAttachmentBytes() == null ? 64L * 1024 * 1024 : req.maxAttachmentBytes();
         if (maxBytes < 1024 || maxBytes > 256L * 1024 * 1024) {
@@ -176,7 +186,9 @@ public class Inventory846ImapService {
             if (endpointChanged) {
                 throw new IllegalArgumentException("修改IMAP服务器、端口、账号或降级加密模式时必须重新输入邮箱密码");
             }
-            encPwd = prev.encryptedPassword();
+            encPwd = requireCipher().needsReencrypt(prev.encryptedPassword())
+                    ? encryptPassword(decryptPassword(prev.encryptedPassword()))
+                    : prev.encryptedPassword();
         } else {
             throw new IllegalArgumentException("新建IMAP通道必须提供邮箱密码或授权码");
         }
@@ -241,12 +253,15 @@ public class Inventory846ImapService {
                 return new PollSummary(ch.id(), 0, 0, 0, "通道正由其他节点轮询，已跳过");
             }
         }
+        MailboxBatch batch = null;
         try {
             Optional<ImapCursor> cursorOpt = repository.findCursor(ch.id(), ch.folder());
             long afterUid = cursorOpt.map(ImapCursor::lastUid).orElse(0L);
             ConnectionSpec spec = toSpec(ch);
-            MailboxBatch batch = mailClient.fetchSinceUid(spec, afterUid, 50);
+            batch = mailClient.fetchSinceUid(spec, afterUid, 50);
             if (cursorOpt.isPresent() && cursorOpt.get().uidValidity() != batch.uidValidity()) {
+                batch.close();
+                batch = null;
                 afterUid = 0L;
                 batch = mailClient.fetchSinceUid(spec, 0L, 50);
             }
@@ -282,9 +297,12 @@ public class Inventory846ImapService {
                                 OutputStream out = Files.newOutputStream(tmp)) {
                             size = bounded.transferTo(out);
                         } catch (BoundedInputStream.PayloadTooLargeException overflow) {
+                            String reason = overflow.maxBytes() == ch.maxAttachmentBytes()
+                                    ? "附件超过大小上限(" + ch.maxAttachmentBytes() + " bytes)"
+                                    : "邮件附件总暂存大小超过单轮上限(" + overflow.maxBytes() + " bytes)，已隔离防阻塞";
                             saveQuarantine(UUID.randomUUID().toString(), ch, batch.uidValidity(), mail, att.index(),
                                     att.filename(), att.sizeHint(), "", QuarantineReason.INVALID_ATTACHMENT, List.of(),
-                                    "附件超过大小上限(" + ch.maxAttachmentBytes() + " bytes)");
+                                    reason);
                             quarantined++;
                             continue;
                         }
@@ -344,6 +362,12 @@ public class Inventory846ImapService {
         } catch (Exception ex) {
             throw new IllegalStateException("轮询IMAP邮箱失败: " + Objects.toString(ex.getMessage(), ex.getClass().getSimpleName()), ex);
         } finally {
+            if (batch != null) {
+                try {
+                    batch.close();
+                } catch (Exception ignored) {
+                }
+            }
             if (locked && slots != null) {
                 slots.releaseSlots(owner);
             }
@@ -455,9 +479,13 @@ public class Inventory846ImapService {
     }
 
     private ConnectionSpec toSpec(ImapChannel ch) {
+        if (ch.sslMode() == SslMode.PLAIN && !allowPlainSsl) {
+            throw new IllegalStateException("安全策略禁止连接明文 IMAP（PLAIN），请升级通道为 IMAPS 或 STARTTLS");
+        }
         return new ConnectionSpec(
                 ch.host(), ch.port(), ch.sslMode(), ch.username(), decryptPassword(ch.encryptedPassword()),
-                ch.folder(), 15_000, 30_000, ch.maxAttachmentBytes());
+                ch.folder(), 15_000, 30_000, ch.maxAttachmentBytes(),
+                ch.allowedSenders(), ch.allowedExtensions(), ConnectionSpec.DEFAULT_MAX_BATCH_SPOOL_BYTES);
     }
 
     private static void validateImapHost(String host) {
@@ -501,17 +529,26 @@ public class Inventory846ImapService {
                 cursor.map(ImapCursor::updatedAt).orElse(null));
     }
 
+    private CredentialCipher requireCipher() {
+        if (cipher == null) {
+            throw new IllegalStateException("保存或读取IMAP凭据需要配置至少16位主密钥（EDI_CREDENTIAL_MASTER_KEY 或 EDI_AS2_KEYSTORE_PASSWORD）");
+        }
+        return cipher;
+    }
+
     private String encryptPassword(String plain) {
-        try { return cipher.encrypt(plain); }
+        try { return requireCipher().encrypt(plain); }
+        catch (IllegalStateException ise) { throw ise; }
         catch (Exception ex) { throw new IllegalStateException("加密IMAP密码失败", ex); }
     }
 
     private String decryptPassword(String encrypted) {
         try {
-            String[] parts = Objects.toString(encrypted, "").split(":", 2);
-            if (parts.length != 2) throw new IllegalStateException("IMAP密文格式无效");
-            return cipher.decrypt(parts[0], parts[1]);
-        } catch (Exception ex) { throw new IllegalStateException("解密IMAP密码失败", ex); }
+            String raw = Objects.toString(encrypted, "");
+            if (!raw.contains(":")) throw new IllegalStateException("IMAP密文格式无效");
+            return requireCipher().decrypt(raw);
+        } catch (IllegalStateException ise) { throw ise; }
+        catch (Exception ex) { throw new IllegalStateException("解密IMAP密码失败", ex); }
     }
 
     private static List<String> sanitizeList(List<String> items) {

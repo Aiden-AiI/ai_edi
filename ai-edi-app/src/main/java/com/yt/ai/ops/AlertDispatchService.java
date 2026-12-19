@@ -372,6 +372,7 @@ public class AlertDispatchService {
         if (!("https".equalsIgnoreCase(scheme) || loopbackHttp) || host.isBlank() || uri.getUserInfo() != null) {
             throw new IllegalArgumentException("告警 Webhook 必须使用 HTTPS 地址（本地测试仅限 127.0.0.1）");
         }
+        com.yt.ai.domain.security.OutboundUrlGuard.validateAtSave(webhookUrl.trim(), loopbackHttp);
     }
 
     public static String maskWebhookUrl(String url) {

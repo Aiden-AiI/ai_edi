@@ -168,6 +168,70 @@ public final class As2FileStore {
         }
     }
     public Path pathForRead(String name) { return path(name); }
+    /** 安全原子写入大文件入站载荷至 inbox-large/{key}.x12（严格单段键名、禁符号链接、0700/0600 权限、原子替换）。 */
+    public Path writeLargeInbound(String key, Path sourceFile) throws IOException {
+        Path dest = largeInboundPath(key);
+        Path dir = dest.getParent();
+        var lock = lockFor("inbox-large/" + key + ".x12");
+        lock.lock();
+        try {
+            Files.createDirectories(dir);
+            privatePermissions(root, true);
+            privatePermissions(dir, true);
+            Path temp = Files.createTempFile(dir, ".pending-", ".x12");
+            privatePermissions(temp, false);
+            try {
+                Files.copy(sourceFile, temp, StandardCopyOption.REPLACE_EXISTING);
+                try (var channel = FileChannel.open(temp, WRITE)) {
+                    channel.force(true);
+                }
+                privatePermissions(temp, false);
+                try {
+                    Files.move(temp, dest, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                } catch (AtomicMoveNotSupportedException fallback) {
+                    Files.move(temp, dest, StandardCopyOption.REPLACE_EXISTING);
+                }
+                try (var directory = FileChannel.open(dir, READ)) {
+                    directory.force(true);
+                }
+            } finally {
+                Files.deleteIfExists(temp);
+            }
+            return dest;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** 校验并返回已落盘的大文件入站路径（拒绝非法键名、路径穿越与符号链接）。 */
+    public java.util.Optional<Path> resolveLargeInbound(String key) throws IOException {
+        Path file = largeInboundPath(key);
+        if (!Files.exists(file, LinkOption.NOFOLLOW_LINKS)) {
+            return java.util.Optional.empty();
+        }
+        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IllegalArgumentException("大文件入站路径须为普通文件");
+        }
+        return java.util.Optional.of(file);
+    }
+
+    private Path largeInboundPath(String key) {
+        if (key == null || !key.matches("[A-Za-z0-9_-]{1,128}")) {
+            throw new IllegalArgumentException("大文件入站键名无效");
+        }
+        Path dir = root.resolve("inbox-large").normalize();
+        Path file = dir.resolve(key + ".x12").normalize();
+        if (!dir.startsWith(root) || !file.startsWith(dir)) {
+            throw new IllegalArgumentException("大文件入站路径越界");
+        }
+        for (Path p = file; p != null && p.startsWith(root); p = p.getParent()) {
+            if (Files.isSymbolicLink(p)) {
+                throw new IllegalArgumentException("AS2 storage cannot contain symbolic links");
+            }
+        }
+        return file;
+    }
+
     public Stream<Path> files(String directory) throws IOException {
         if (!directory.matches("[a-zA-Z0-9_/-]+")) throw new IllegalArgumentException("Invalid archive directory");
         return ShardedJsonLayout.files(root, directory);

@@ -4,10 +4,13 @@ import com.yt.ai.api.response.Response;
 import com.yt.ai.config.As2Settings;
 import com.yt.ai.domain.evidence.adapter.repository.IEventIndexRepository;
 import com.yt.ai.domain.translation.service.X12TestMessageGenerator;
+import com.yt.ai.domain.workflow.webhook.WebhookAccessPolicy;
 import com.yt.ai.infrastructure.transport.as2.BoundedInputStream;
 import com.yt.ai.infrastructure.transport.as2.StreamingAs2Channel;
 import com.yt.ai.infrastructure.transport.as2.SynchronousAs2Channel;
+import com.yt.ai.types.enums.PermissionCode;
 import com.yt.ai.types.paging.ArchiveTier;
+import com.yt.ai.types.security.RequirePermission;
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -30,6 +33,11 @@ public class As2Controller {
 
     private Semaphore intake = new Semaphore(8);
     private Semaphore mdnIntake = new Semaphore(8);
+    private List<String> trustedProxies = List.of();
+
+    void trustedProxies(List<String> proxies) {
+        this.trustedProxies = WebhookAccessPolicy.validateIps(proxies);
+    }
 
     void intakeLimit(int limit) {
         if (limit < 1 || limit > 64)
@@ -42,6 +50,7 @@ public class As2Controller {
     public As2Controller(As2Runtime runtime, As2Settings settings, ObjectProvider<QuickTunnelService> tunnels) {
         this(runtime);
         this.tunnels = tunnels;
+        this.trustedProxies = settings.trustedProxyList();
         intakeLimit(settings.getReceiveConcurrency());
     }
 
@@ -95,15 +104,71 @@ public class As2Controller {
     }
 
     @PostMapping(value = "/api/admin/as2/self", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
-    public Response<As2Runtime.SelfView> create(@RequestParam String as2Id, @RequestParam String publicBaseUrl, @RequestParam(required = false) MultipartFile file, @RequestParam(required = false) String importPassword) throws Exception {
-        if (file != null && file.getSize() > 65536)
-            throw new IllegalArgumentException("PKCS12 文件不能超过64KB");
-        return ok(runtime.create(as2Id, publicBaseUrl, file == null ? null : file.getBytes(), importPassword));
+    public Response<As2Runtime.SelfView> create(
+            @RequestParam String as2Id,
+            @RequestParam String publicBaseUrl,
+            @RequestParam(required = false) MultipartFile file,
+            @RequestParam(required = false) String importPassword,
+            @RequestParam(required = false, defaultValue = "RSA") String algorithm,
+            HttpServletRequest request) throws Exception {
+        validateImportParams(file, importPassword, request);
+        return ok(runtime.create(as2Id, publicBaseUrl, file == null ? null : file.getBytes(), importPassword, algorithm));
     }
 
     @GetMapping("/api/admin/as2/self/certificate")
     public ResponseEntity<byte[]> certificate() throws Exception {
         return ResponseEntity.ok().header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=ai-edi-as2-public.pem").contentType(MediaType.parseMediaType("application/x-pem-file")).body(runtime.publicCertificate());
+    }
+
+    @GetMapping("/api/admin/as2/self/certificates")
+    @RequirePermission(PermissionCode.VIEW)
+    public Response<As2Runtime.SelfCertificatesView> selfCertificates() throws Exception {
+        return ok(runtime.selfCertificates());
+    }
+
+    @GetMapping("/api/admin/as2/self/certificate/next")
+    @RequirePermission(PermissionCode.VIEW)
+    public ResponseEntity<byte[]> nextCertificate() throws Exception {
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=ai-edi-as2-next-public.pem")
+                .contentType(MediaType.parseMediaType("application/x-pem-file"))
+                .body(runtime.publicCertificate("next"));
+    }
+
+    @PostMapping("/api/admin/as2/self/certificate/stage")
+    @RequirePermission(value = PermissionCode.SYSTEM_ADMIN, auditAction = "AS2_SELF_CERT_STAGE", resourceType = "AS2_SELF_CERT")
+    public Response<As2Runtime.SelfCertificatesView> stageSelfCertificate(
+            @RequestParam(required = false) MultipartFile file,
+            @RequestParam(required = false) String importPassword,
+            @RequestParam(required = false, defaultValue = "RSA") String algorithm,
+            HttpServletRequest request) throws Exception {
+        validateImportParams(file, importPassword, request);
+        return ok(runtime.stageSelfCertificate(file == null ? null : file.getBytes(), importPassword, algorithm));
+    }
+
+    private static void validateImportParams(MultipartFile file, String importPassword, HttpServletRequest request) {
+        String qs = request == null ? null : request.getQueryString();
+        if (qs != null && qs.toLowerCase(Locale.ROOT).contains("importpassword=")) {
+            throw new IllegalArgumentException("禁止通过 URL 查询参数传递 PKCS12 密码，请改用 multipart 表单字段");
+        }
+        if (importPassword != null && !importPassword.isBlank() && (file == null || file.isEmpty())) {
+            throw new IllegalArgumentException("提供了 PKCS12 密码但未上传证书文件");
+        }
+        if (file != null && file.getSize() > 65536) {
+            throw new IllegalArgumentException("PKCS12 文件不能超过64KB");
+        }
+    }
+
+    @PostMapping("/api/admin/as2/self/certificate/activate")
+    @RequirePermission(value = PermissionCode.SYSTEM_ADMIN, auditAction = "AS2_SELF_CERT_ACTIVATE", resourceType = "AS2_SELF_CERT")
+    public Response<As2Runtime.SelfCertificatesView> activateSelfCertificate() throws Exception {
+        return ok(runtime.activateStagedSelfCertificate());
+    }
+
+    @DeleteMapping("/api/admin/as2/self/certificate/previous")
+    @RequirePermission(value = PermissionCode.SYSTEM_ADMIN, auditAction = "AS2_SELF_CERT_RETIRE_PREVIOUS", resourceType = "AS2_SELF_CERT")
+    public Response<As2Runtime.SelfCertificatesView> retirePreviousSelfCertificate() throws Exception {
+        return ok(runtime.retirePreviousSelfCertificate());
     }
 
     @GetMapping("/api/admin/as2/partners/{code}/policy")
@@ -172,10 +237,24 @@ public class As2Controller {
         return headers;
     }
 
+    private String resolveClientIp(HttpServletRequest request) {
+        return WebhookAccessPolicy.clientIp(
+                request.getRemoteAddr(),
+                request.getHeader("X-Forwarded-For"),
+                trustedProxies);
+    }
+
     private ResponseEntity<byte[]> receiveBounded(HttpServletRequest request) throws Exception {
         Map<String, List<String>> headers = requestHeaders(request);
-        if (!runtime.isRemoteAddressAllowed(headers, request.getRemoteAddr())) {
-            runtime.recordReceiveFailure(headers, "RECEIVE_FAILED", "来源IP不在伙伴白名单中: " + request.getRemoteAddr(), 0);
+        String clientIp;
+        try {
+            clientIp = resolveClientIp(request);
+        } catch (IllegalArgumentException badProxyHeader) {
+            runtime.recordReceiveFailure(headers, "RECEIVE_REJECTED", "代理转发头格式无效: " + badProxyHeader.getMessage(), 0);
+            return ResponseEntity.status(400).build();
+        }
+        if (!runtime.isRemoteAddressAllowed(headers, clientIp)) {
+            runtime.recordReceiveFailure(headers, "RECEIVE_FAILED", "来源IP不在伙伴白名单中或AS2身份未登记: " + clientIp, 0);
             return ResponseEntity.status(403).build();
         }
         long maxBytes = runtime.resolveMaxInboundBytes(headers);
@@ -200,7 +279,7 @@ public class As2Controller {
                 runtime.recordReceiveFailure(headers, "RECEIVE_REJECTED", "AS2请求体为空；返回HTTP 400", 0);
                 return ResponseEntity.status(400).build();
             }
-            var reply = runtime.receiveStream(headers, tempWire, request.getRemoteAddr());
+            var reply = runtime.receiveStream(headers, tempWire, clientIp);
             return toResponseEntity(reply);
         } finally {
             Files.deleteIfExists(tempWire);
@@ -214,7 +293,14 @@ public class As2Controller {
         }
         try {
             Map<String, List<String>> headers = requestHeaders(request);
-            if (!runtime.isRemoteAddressAllowed(headers, request.getRemoteAddr())) {
+            String clientIp;
+            try {
+                clientIp = resolveClientIp(request);
+            } catch (IllegalArgumentException badProxyHeader) {
+                runtime.recordReceiveFailure(headers, "RECEIVE_REJECTED", "代理转发头格式无效: " + badProxyHeader.getMessage(), 0);
+                return ResponseEntity.status(400).build();
+            }
+            if (!runtime.isRemoteAddressAllowed(headers, clientIp)) {
                 return ResponseEntity.status(403).build();
             }
             if (request.getContentLengthLong() > StreamingAs2Channel.MAX_MDN_WIRE_BYTES) {
@@ -226,7 +312,7 @@ public class As2Controller {
                 runtime.recordReceiveFailure(headers, "RECEIVE_REJECTED", "异步MDN为空或超过2MiB上限", wire.length);
                 return ResponseEntity.status(wire.length == 0 ? 400 : 413).build();
             }
-            var reply = runtime.receiveAsyncMdn(headers, wire, request.getRemoteAddr());
+            var reply = runtime.receiveAsyncMdn(headers, wire, clientIp);
             return toResponseEntity(reply);
         } finally {
             mdnIntake.release();

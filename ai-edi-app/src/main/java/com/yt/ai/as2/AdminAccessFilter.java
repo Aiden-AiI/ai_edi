@@ -39,6 +39,7 @@ public class AdminAccessFilter extends OncePerRequestFilter {
     private final String token;
     private final AdminSessionStore sessions;
     private final boolean oaConfigured;
+    private final boolean localAuthEnabled;
     private volatile RbacService rbac;
     private volatile com.yt.ai.auth.LocalAuthService localAuth;
 
@@ -48,6 +49,7 @@ public class AdminAccessFilter extends OncePerRequestFilter {
         this.token = settings.getAdminToken() == null ? "" : settings.getAdminToken();
         this.sessions = sessions;
         this.oaConfigured = auth.configured();
+        this.localAuthEnabled = auth.isLocalEnabled();
         // 生产既无 OA 也无令牌 = 管理接口裸奔（回环/同源都不是认证）。宁可不启动。
         if (environment.matchesProfiles("prod") && !oaConfigured) {
             if (token.isEmpty())
@@ -62,6 +64,7 @@ public class AdminAccessFilter extends OncePerRequestFilter {
         this.token = token == null ? "" : token;
         this.sessions = null;
         this.oaConfigured = false;
+        this.localAuthEnabled = true;
     }
 
     @Autowired(required = false)
@@ -79,26 +82,41 @@ public class AdminAccessFilter extends OncePerRequestFilter {
         String uri = r.getRequestURI();
         String context = r.getContextPath();
         // 仅匿名放行登录/注册/登出/自查身份，修改密码等操作仍须经过同源与会话校验。
+        // 当 edi.auth.local.enabled=false 时，本地匿名入口不放行，进入 doFilterInternal 直接返回 403。
         if (uri.equals(context + "/api/admin/auth/login")
                 || uri.equals(context + "/api/admin/auth/logout")
                 || uri.equals(context + "/api/admin/auth/me")
-                || uri.startsWith(context + "/api/admin/auth/dingtalk/")
-                || uri.equals(context + "/api/admin/auth/local/login")
-                || uri.equals(context + "/api/admin/auth/local/register")
-                || uri.equals(context + "/api/admin/auth/local/register-invite")) {
+                || uri.startsWith(context + "/api/admin/auth/dingtalk/")) {
+            return true;
+        }
+        if (localAuthEnabled && isLocalAnonymousPath(uri, context)) {
             return true;
         }
         return !uri.startsWith(context + "/api/admin/");
     }
 
+    private static boolean isLocalAnonymousPath(String uri, String context) {
+        return uri.equals(context + "/api/admin/auth/local/login")
+                || uri.equals(context + "/api/admin/auth/local/register")
+                || uri.equals(context + "/api/admin/auth/local/register-invite");
+    }
+
     @Override
     protected void doFilterInternal(HttpServletRequest r, HttpServletResponse response, FilterChain chain) throws ServletException, IOException {
+        String uri = r.getRequestURI();
+        String context = r.getContextPath();
+        if (!localAuthEnabled && isLocalAnonymousPath(uri, context)) {
+            response.setStatus(403);
+            response.setContentType("application/json;charset=UTF-8");
+            response.getWriter().write("{\"code\":\"8005\",\"info\":\"独立本地账号认证未启用\",\"data\":null}");
+            return;
+        }
         if (sameOrigin(r)) {
-            AdminPrincipal principal = authenticate(r);
+            var session = sessionValid(r);
+            AdminPrincipal principal = authenticate(r, session);
             if (principal != null) {
-                String uri = r.getRequestURI();
-                String context = r.getContextPath();
-                if (sessionValid(r) != null
+                if (session != null
+                        && com.yt.ai.auth.LocalAuthService.AUTH_SOURCE_LOCAL.equals(session.authSource())
                         && localAuth != null
                         && localAuth.mustChangePassword(principal.account())
                         && !uri.equals(context + "/api/admin/auth/local/change-password")) {
@@ -121,18 +139,17 @@ public class AdminAccessFilter extends OncePerRequestFilter {
         response.getWriter().write("{\"code\":\"8002\",\"info\":\"未登录或无权访问管理接口；请登录或提供访问令牌\",\"data\":null}");
     }
 
-    private AdminPrincipal authenticate(HttpServletRequest r) {
-        var session = sessionValid(r);
+    private AdminPrincipal authenticate(HttpServletRequest r, AdminSessionStore.Session session) {
         if (session != null) {
             return rbac != null
-                    ? rbac.resolveOaPrincipal(session.account(), session.displayName())
+                    ? rbac.resolveSessionPrincipal(session.account(), session.displayName(), session.authSource())
                     : new AdminPrincipal(
                             RbacModels.DEFAULT_ORG_ID,
                             session.account(),
                             session.displayName(),
                             RbacRole.VIEWER,
-                            Set.of("*"),
-                            "OA_SESSION");
+                            Set.of(),
+                            session.authSource());
         }
         if (tokenValid(r)) {
             return rbac != null

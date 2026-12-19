@@ -377,27 +377,44 @@ public class Invoice810Mapper {
         }));
     }
 
+    public java.util.Optional<String> findJobIdByEvent(String partner, String eventId) {
+        var rows = jdbc.queryForList(
+                "SELECT id FROM edi_invoice810_job WHERE partner_code=? AND event_id=? LIMIT 1",
+                String.class,
+                partner,
+                eventId);
+        return rows.isEmpty() ? java.util.Optional.empty() : java.util.Optional.of(rows.get(0));
+    }
+
     public void recover(long now) {
-        tx.executeWithoutResult(s -> {
-            var owners = jdbc.queryForList(
-                    "SELECT owner FROM edi_invoice810_job WHERE status='SENDING' AND lease_until<=?",
-                    String.class,
+        recoverAndReport(now);
+    }
+
+    public List<com.yt.ai.domain.invoice810.adapter.repository.IInvoice810Repository.ExpiredSending> recoverAndReport(long now) {
+        return tx.execute(s -> {
+            var recovered = new ArrayList<com.yt.ai.domain.invoice810.adapter.repository.IInvoice810Repository.ExpiredSending>();
+            var rows = jdbc.query(
+                    "SELECT id,partner_code,owner FROM edi_invoice810_job WHERE status='SENDING' AND lease_until<=?",
+                    (r, n) -> new String[]{r.getString("id"), r.getString("partner_code"), r.getString("owner")},
                     now);
-            for (String owner : owners) {
+            for (String[] row : rows) {
                 String detail = "发送租约过期，送达情况待核对；不自动重发";
                 if (jdbc.update(
-                        "UPDATE edi_invoice810_job SET status='UNCONFIRMED',detail=?,updated_at=?,owner=NULL,lease_until=NULL WHERE owner=? AND status='SENDING' AND lease_until<=?",
+                        "UPDATE edi_invoice810_job SET status='UNCONFIRMED',detail=?,updated_at=?,owner=NULL,lease_until=NULL WHERE id=? AND owner=? AND status='SENDING' AND lease_until<=?",
                         detail,
                         now,
-                        owner,
+                        row[0],
+                        row[2],
                         now) == 1) {
                     jdbc.update(
                             "UPDATE edi_invoice810_attempt SET status='UNCONFIRMED',detail=?,finished_at=? WHERE id=? AND status='SENDING'",
                             detail,
                             now,
-                            owner);
+                            row[2]);
+                    recovered.add(new com.yt.ai.domain.invoice810.adapter.repository.IInvoice810Repository.ExpiredSending(row[0], row[1]));
                 }
             }
+            return List.copyOf(recovered);
         });
     }
 

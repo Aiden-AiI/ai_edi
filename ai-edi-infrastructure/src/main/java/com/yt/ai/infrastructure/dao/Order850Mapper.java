@@ -267,12 +267,30 @@ public class Order850Mapper {
         return new Page<>(items, total, page, size, counts);
     }
 
+    /** 精确按 order_id 命中所属订单任务，避免 LIKE '%order%' 前缀重叠超过 100 条时漏判。 */
+    public List<Order850Models.Job> exactOrderJobs(String partner, String orderId, java.util.Set<String> allowedPartners) {
+        if (orderId == null || orderId.isBlank() || (allowedPartners != null && allowedPartners.isEmpty())) {
+            return List.of();
+        }
+        var args = new ArrayList<Object>();
+        String w = where(partner, null, null, args, allowedPartners) + " AND order_id=?";
+        args.add(orderId);
+        return jdbc.query("SELECT * FROM edi_850_job" + w + " ORDER BY updated_at DESC,id DESC LIMIT 100", (r, n) -> job(r), args.toArray());
+    }
+
     public Page<Order850Models.Job> receivedJobs(String partner, long start, long end, String status, int page, int size) {
+        return receivedJobs(partner, start, end, status, page, size, null);
+    }
+
+    public Page<Order850Models.Job> receivedJobs(String partner, long start, long end, String status, int page, int size, java.util.Set<String> allowedPartners) {
         validatePage(page, size);
         if (start < 0 || end < start || end - start > 31L * 86400000)
             throw new IllegalArgumentException("订单接收时间范围须为31天以内");
+        if (allowedPartners != null && allowedPartners.isEmpty()) {
+            return new Page<>(List.of(), 0L, page, size, Map.of());
+        }
         var args = new ArrayList<Object>();
-        String w = where(partner, status, null, args, null);
+        String w = where(partner, status, null, args, allowedPartners);
         w += " AND EXISTS (SELECT 1 FROM edi_event_order_link l JOIN edi_as2_event_index e ON e.id=l.event_id WHERE l.order_id=edi_850_job.order_id AND e.partner_code=edi_850_job.partner_code AND e.direction='IN' AND e.event_time>=? AND e.event_time<=?)";
         args.add(start);
         args.add(end);
@@ -372,8 +390,22 @@ public class Order850Mapper {
     private void recoverExpired() {
         long now = System.currentTimeMillis();
         jdbc.update("UPDATE edi_850_inbox SET status='READY',owner=NULL,lease_until=0,updated_at=? WHERE status='PROCESSING' AND lease_until<?", now, now);
-        jdbc.update("UPDATE edi_850_attempt SET status='UNCONFIRMED',detail='执行中断或租约过期，需人工核对',finished_at=? WHERE status='DISPATCHING' AND id IN (SELECT owner FROM edi_850_job WHERE status='DISPATCHING' AND lease_until<?)", now, now);
         jdbc.update("UPDATE edi_850_job SET status='UNCONFIRMED',detail='执行租约过期，结果待核对；禁止自动重发',owner=NULL,lease_until=0,updated_at=? WHERE status='DISPATCHING' AND lease_until<?", now, now);
+        // 先走 uk_850_attempt_inflight 唯一索引无锁扫描在途 attempt（稳态 0 行 0 锁），避免全表 X 锁及 job->attempt AB-BA 死锁
+        List<String> inflightAttemptIds = jdbc.queryForList(
+                "SELECT id FROM edi_850_attempt WHERE inflight_idempotency IS NOT NULL", String.class);
+        if (inflightAttemptIds.isEmpty()) {
+            return;
+        }
+        java.util.Set<String> activeJobOwners = new java.util.HashSet<>(jdbc.queryForList(
+                "SELECT DISTINCT owner FROM edi_850_job WHERE status='DISPATCHING' AND owner IS NOT NULL", String.class));
+        for (String attemptId : inflightAttemptIds) {
+            if (!activeJobOwners.contains(attemptId)) {
+                jdbc.update(
+                        "UPDATE edi_850_attempt SET status='UNCONFIRMED',detail='执行中断或租约过期，需人工核对',finished_at=? WHERE id=? AND status='DISPATCHING' AND NOT EXISTS (SELECT 1 FROM edi_850_job j WHERE j.status='DISPATCHING' AND j.owner=?)",
+                        now, attemptId, attemptId);
+            }
+        }
     }
 
 

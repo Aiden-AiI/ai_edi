@@ -2,6 +2,8 @@ package com.yt.ai.as2;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yt.ai.api.response.Response;
+import com.yt.ai.domain.security.InputValidation;
+import com.yt.ai.governance.PartnerScopeFilter;
 import java.util.*;
 import org.springframework.web.bind.annotation.*;
 
@@ -42,7 +44,12 @@ public class EdiReadToolController {
 
     @PostMapping("/connectors/mcp/order-logs")
     public Response<OpenObserveLogService.Result> gatewayLogs(@RequestBody AiWorkbenchController.LogQuery q) throws Exception {
-        var result = mcp.call("edi_search_order_logs", Map.of("order", q.order(), "start", q.start(), "end", q.end()));
+        if (q == null) {
+            throw new IllegalArgumentException("查询参数不能为空");
+        }
+        String order = InputValidation.requireText(q.order(), "订单号", 128);
+        AiActivityService.requireOrderLogAccess(orders, order);
+        var result = mcp.call("edi_search_order_logs", Map.of("order", order, "start", q.start(), "end", q.end()));
         return ok(new ObjectMapper().treeToValue(result, OpenObserveLogService.Result.class));
     }
 
@@ -51,13 +58,27 @@ public class EdiReadToolController {
 
     @PostMapping("/tools/order")
     public Response<List<Order850Runtime.Job>> order(@RequestBody Query value) {
-        if (value.order() == null || value.order().isBlank() || value.order().length() > 128)
-            throw new IllegalArgumentException("需要完整订单号");
-        return ok(orders.jobs(value.partner(), null, value.order(), 1, 100).items().stream().filter(j -> j.orderId().equals(value.order())).toList());
+        if (value == null) {
+            throw new IllegalArgumentException("查询参数不能为空");
+        }
+        String order = InputValidation.requireText(value.order(), "订单号", 128);
+        String partner = InputValidation.optionalText(value.partner(), "伙伴编码", 64);
+        PartnerScopeFilter.requirePartner(partner);
+        var allowed = PartnerScopeFilter.allowedPartners();
+        var items = orders.exactOrderJobs(partner.isEmpty() ? null : partner, order, allowed);
+        return ok(items
+                .stream()
+                .filter(j -> j.orderId().equals(order) && PartnerScopeFilter.allows(j.partnerCode()))
+                .toList());
     }
 
     @PostMapping("/tools/order-logs")
     public Response<OpenObserveLogService.Result> logs(@RequestBody AiWorkbenchController.LogQuery value) throws Exception {
-        return ok(logs.search(value.order(), value.start(), value.end()));
+        if (value == null) {
+            throw new IllegalArgumentException("查询参数不能为空");
+        }
+        String order = InputValidation.requireText(value.order(), "订单号", 128);
+        AiActivityService.requireOrderLogAccess(orders, order);
+        return ok(logs.search(order, value.start(), value.end()));
     }
 }

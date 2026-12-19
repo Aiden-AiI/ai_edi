@@ -397,6 +397,246 @@ class As2AsyncMdnAndStreamingTest {
         assertEquals(413, resp.getStatusCode().value());
     }
 
+    @Test
+    void outboundHttpAuthUsesUnredactedSecretAndAsyncMdnEnforcesInboundHttpAuth() throws Exception {
+        int port = partnerServer.getAddress().getPort();
+        runtime.attachVault(new AiSecretVault(settings.getKeystorePassword()));
+        runtime.savePolicy("ACME", new As2Runtime.Policy(
+                true, true, true, true, true,
+                partnerActiveFp,
+                List.of("127.0.0.1/32"),
+                List.of("http://127.0.0.1:" + port + "/partner/mdn"),
+                512L * 1024,
+                new As2Runtime.HttpAuth("BEARER", "", "outbound-live-token-xyz"),
+                new As2Runtime.HttpAuth("BEARER", "", "inbound-live-token-abc")));
+
+        byte[] sampleX12 = com.yt.ai.domain.translation.service.X12TestMessageGenerator.generate(
+                        currentPartner, com.yt.ai.domain.translation.service.X12TestMessageGenerator.Direction.OUTBOUND)
+                .content()
+                .getBytes(StandardCharsets.UTF_8);
+
+        // OPT-001: 出站必须读取未脱敏策略，发出真实 Bearer 凭据而非因 [REDACTED] 崩溃
+        var sendEvent = runtime.send("ACME", sampleX12, true);
+        assertEquals("WAITING_MDN", sendEvent.status());
+        String authHeader = capturedPartnerHeaders.get().entrySet().stream()
+                .filter(e -> e.getKey().equalsIgnoreCase("Authorization"))
+                .flatMap(e -> e.getValue().stream())
+                .findFirst().orElse("");
+        assertEquals("Bearer outbound-live-token-xyz", authHeader);
+
+        // OPT-001: 入站异步 MDN 回调必须校验 inboundHttpAuth（缺凭据/错凭据返回 401，正确凭据返回 200）
+        var pending = asyncMdnRepo.findByEventId(sendEvent.id()).orElseThrow();
+        var mdnNoAuth = buildRawMdn(sendEvent.messageId(), "automatic-action/MDN-sent-automatically; processed",
+                pending.expectedMic(), partnerActiveCert, partnerActiveKey.getPrivate());
+        assertEquals(401, postMdnToController(mdnNoAuth, "127.0.0.1").getStatusCode().value());
+
+        mdnNoAuth.headers().put("Authorization", "Bearer wrong-token");
+        assertEquals(401, postMdnToController(mdnNoAuth, "127.0.0.1").getStatusCode().value());
+
+        mdnNoAuth.headers().put("Authorization", "Bearer inbound-live-token-abc");
+        assertEquals(200, postMdnToController(mdnNoAuth, "127.0.0.1").getStatusCode().value());
+
+        // SEC-01: 落盘的异步 MDN 归档头必须剥离 Authorization，严禁明文持久化伙伴凭据
+        var archivedMdn = new com.yt.ai.infrastructure.adapter.repository.As2ExchangeRepository(
+                java.nio.file.Path.of(settings.getDataDir()), json)
+                .mdn(sendEvent.id());
+        assertNotNull(archivedMdn);
+        assertTrue(archivedMdn.headers().keySet().stream().noneMatch(k -> k.equalsIgnoreCase("Authorization")),
+                "异步 MDN 归档文件不得明文保存 Authorization 头");
+
+        // SEC-03: 拒绝非法 HttpAuth 类型
+        assertThrows(IllegalArgumentException.class, () -> runtime.savePolicy("ACME", new As2Runtime.Policy(
+                true, true, true, true, true,
+                partnerActiveFp,
+                List.of("127.0.0.1/32"),
+                List.of("http://127.0.0.1:" + port + "/partner/mdn"),
+                512L * 1024,
+                new As2Runtime.HttpAuth("DIGEST", "", "x"),
+                null)));
+
+        // SEC-02: 密钥库未挂载导致解密异常时 Fail-Closed 返回不透传内部信息的 503
+        runtime.attachVault(null);
+        var resp503 = postMdnToController(mdnNoAuth, "127.0.0.1");
+        assertEquals(503, resp503.getStatusCode().value());
+        assertEquals(0, resp503.getBody() == null ? 0 : resp503.getBody().length);
+        runtime.attachVault(new AiSecretVault(settings.getKeystorePassword()));
+    }
+
+    @Test
+    void inboundAsyncMdnRollsBackOrderQueueWhenOutboxEnqueueFails() throws Exception {
+        int port = partnerServer.getAddress().getPort();
+        X509Certificate selfCert = parsePem(new String(runtime.publicCertificate(), StandardCharsets.US_ASCII));
+
+        // CR-006 反向回滚验证：orderQueue.enqueue 成功后 asyncMdnRepo.enqueueOutbox 抛异常，edi_850_inbox 必须回滚为 0 行
+        Order850Database realDb = PersistenceTestSupport.orderDatabase(dataSource, json);
+        runtime.attachQueue(realDb);
+        com.yt.ai.domain.as2.adapter.repository.IAs2AsyncMdnRepository failingMdnRepo = spy(asyncMdnRepo);
+        doThrow(new RuntimeException("simulated outbox write failure"))
+                .when(failingMdnRepo).enqueueOutbox(any());
+        runtime.attachAsyncMdnRepository(failingMdnRepo);
+
+        byte[] x12 = com.yt.ai.domain.translation.service.X12TestMessageGenerator.generate(
+                        currentPartner, com.yt.ai.domain.translation.service.X12TestMessageGenerator.Direction.INBOUND)
+                .content()
+                .getBytes(StandardCharsets.UTF_8);
+        var inbound = buildInboundAs2Packet(
+                x12,
+                "<async-rollback-reverse-1@acme.test>",
+                "http://127.0.0.1:" + port + "/partner/mdn",
+                partnerActiveCert,
+                partnerActiveKey.getPrivate(),
+                selfCert,
+                true);
+
+        assertThrows(RuntimeException.class, () -> postInboundToController(inbound));
+        assertTrue(realDb.inboxCandidates(10).isEmpty(),
+                "异步 MDN Outbox 写入失败时，同事务的 edi_850_inbox 必须一并回滚");
+    }
+
+    @Test
+    void inboundAsyncMdnOutboxIsNotCommittedWhenOrderQueueEnqueueFails() throws Exception {
+        int port = partnerServer.getAddress().getPort();
+        X509Certificate selfCert = parsePem(new String(runtime.publicCertificate(), StandardCharsets.US_ASCII));
+
+        // 故障注入：orderQueue.enqueue 在事务内抛异常时，异步 MDN Outbox 必须随之回滚（0 条残留）
+        Order850Database realDb = PersistenceTestSupport.orderDatabase(dataSource, json);
+        Order850Database failingQueue = spy(realDb);
+        doThrow(new RuntimeException("simulated DB enqueue failure"))
+                .when(failingQueue).enqueue(anyString(), anyString(), anyString());
+        runtime.attachQueue(failingQueue);
+
+        byte[] x12 = com.yt.ai.domain.translation.service.X12TestMessageGenerator.generate(
+                        currentPartner, com.yt.ai.domain.translation.service.X12TestMessageGenerator.Direction.INBOUND)
+                .content()
+                .getBytes(StandardCharsets.UTF_8);
+        var inbound = buildInboundAs2Packet(
+                x12,
+                "<async-rollback-1@acme.test>",
+                "http://127.0.0.1:" + port + "/partner/mdn",
+                partnerActiveCert,
+                partnerActiveKey.getPrivate(),
+                selfCert,
+                true);
+
+        // 直接调用 Controller 时未捕获异常向上抛出（由 Spring MVC 映射为 HTTP 500）
+        assertThrows(RuntimeException.class, () -> postInboundToController(inbound));
+        String eventKey = com.yt.ai.infrastructure.transport.as2.As2FileStore.hash(
+                "ACME\n<async-rollback-1@acme.test>".getBytes(StandardCharsets.UTF_8));
+        assertTrue(asyncMdnRepo.findOutboxByEventId(eventKey).isEmpty(),
+                "业务入队失败时严禁提交正面异步 MDN Outbox");
+    }
+
+    @Test
+    void isRemoteAddressAllowedStaysConsistentWithShortTtlCacheAcrossNodes() throws Exception {
+        PartnerEntity disabledAcme = PartnerEntity.builder()
+                .partnerCode("ACME").partnerName("ACME Retail").status(EdiEnum.PartnerStatus.DISABLED)
+                .mode(EdiEnum.PartnerMode.LIVE).as2Id("ACME_AS2").selfAs2Id("YT_SELF")
+                .as2Url("https://acme.example/as2").mdnMode(EdiEnum.MdnMode.SYNC).mdnSigned(true)
+                .signAlgorithm("SHA-256").encryptAlgorithm("AES256_CBC").compress(true)
+                .connectTimeoutMs(5000).readTimeoutMs(5000).x12Version("00401").gsVersion("004010")
+                .usageIndicator("T").elementSeparator('*').segmentTerminator('~').componentSeparator('>').build();
+        PartnerEntity enabledAcme = PartnerEntity.builder()
+                .partnerCode("ACME").partnerName("ACME Retail").status(EdiEnum.PartnerStatus.ENABLED)
+                .mode(EdiEnum.PartnerMode.LIVE).as2Id("ACME_AS2").selfAs2Id("YT_SELF")
+                .as2Url("https://acme.example/as2").mdnMode(EdiEnum.MdnMode.SYNC).mdnSigned(true)
+                .signAlgorithm("SHA-256").encryptAlgorithm("AES256_CBC").compress(true)
+                .connectTimeoutMs(5000).readTimeoutMs(5000).x12Version("00401").gsVersion("004010")
+                .usageIndicator("T").elementSeparator('*').segmentTerminator('~').componentSeparator('>').build();
+        PartnerEntity betaPartner = PartnerEntity.builder()
+                .partnerCode("BETA").partnerName("BETA Corp").status(EdiEnum.PartnerStatus.ENABLED)
+                .mode(EdiEnum.PartnerMode.LIVE).as2Id("BETA_AS2").selfAs2Id("YT_SELF")
+                .as2Url("https://beta.example/as2").mdnMode(EdiEnum.MdnMode.SYNC).mdnSigned(true)
+                .signAlgorithm("SHA-256").encryptAlgorithm("AES256_CBC").compress(true)
+                .connectTimeoutMs(5000).readTimeoutMs(5000).x12Version("00401").gsVersion("004010")
+                .usageIndicator("T").elementSeparator('*').segmentTerminator('~').componentSeparator('>').build();
+
+        AtomicReference<List<PartnerEntity>> dbList = new AtomicReference<>(List.of(disabledAcme));
+        AtomicReference<PartnerEntity> dbAcme = new AtomicReference<>(disabledAcme);
+        IPartnerRepository multiNodeRepo = mock(IPartnerRepository.class);
+        when(multiNodeRepo.listAll()).thenAnswer(inv -> dbList.get());
+        when(multiNodeRepo.findByCode("ACME")).thenAnswer(inv -> Optional.ofNullable(dbAcme.get()));
+        when(multiNodeRepo.listCertificates("ACME")).thenReturn(new ArrayList<>(partnerCerts));
+        when(multiNodeRepo.findByCode("BETA")).thenReturn(Optional.of(betaPartner));
+        when(multiNodeRepo.listCertificates("BETA")).thenReturn(List.of(CertificateEntity.builder()
+                .id(3L).partnerCode("BETA").usage(EdiEnum.CertUsage.PARTNER_PUBLIC)
+                .status(EdiEnum.CertStatus.ACTIVE).fingerprintSha256(partnerActiveFp)
+                .certPem(toPem(partnerActiveCert)).build()));
+
+        var cachedService = new PartnerConfigurationService(multiNodeRepo);
+        // 预热节点 A 缓存（ACME 为 DISABLED，BETA 尚不存在）
+        assertEquals(EdiEnum.PartnerStatus.DISABLED, cachedService.list().get(0).getStatus());
+
+        var nodeASettings = new As2Settings();
+        nodeASettings.setDataDir(tempDir.resolve("node-a-as2").toString());
+        nodeASettings.setKeystorePassword(settings.getKeystorePassword());
+        var nodeARuntime = new As2Runtime(cachedService, json, nodeASettings);
+        nodeARuntime.create("YT_SELF", "https://edi.yt.example", null, null);
+        nodeARuntime.savePolicy("ACME", new As2Runtime.Policy(
+                true, true, true, true, true, partnerActiveFp, List.of("127.0.0.1/32"), List.of(), null));
+        nodeARuntime.savePolicy("BETA", new As2Runtime.Policy(
+                true, true, true, true, true, partnerActiveFp, List.of("127.0.0.1/32"), List.of(), null));
+
+        Map<String, List<String>> acmeHeaders = Map.of("AS2-From", List.of("ACME_AS2"), "AS2-To", List.of("YT_SELF"));
+        Map<String, List<String>> betaHeaders = Map.of("AS2-From", List.of("BETA_AS2"), "AS2-To", List.of("YT_SELF"));
+
+        // 1. 节点 B 将 ACME 启用后，即使 list() 仍命中 5s DISABLED 缓存，isRemoteAddressAllowed 仍立即放行
+        dbAcme.set(enabledAcme);
+        dbList.set(List.of(enabledAcme, betaPartner));
+        assertTrue(nodeARuntime.isRemoteAddressAllowed(acmeHeaders, "127.0.0.1"));
+
+        // 2. 节点 B 新建 BETA 后，list() 未命中触发 refreshListOnMiss 立即识别通过
+        assertTrue(nodeARuntime.isRemoteAddressAllowed(betaHeaders, "127.0.0.1"));
+
+        // 3. 节点 B 紧急停用 ACME 后，即使缓存中仍为 ENABLED，isRemoteAddressAllowed 立即返回 false 拦截落盘
+        dbAcme.set(disabledAcme);
+        assertFalse(nodeARuntime.isRemoteAddressAllowed(acmeHeaders, "127.0.0.1"));
+    }
+
+    @Test
+    void inboundReceiveChecksAuthBeforeChannelSetupAvoidsVaultLeakAndIgnoresOutboundAuthFailure() throws Exception {
+        int port = partnerServer.getAddress().getPort();
+        X509Certificate selfCert = parsePem(new String(runtime.publicCertificate(), StandardCharsets.US_ASCII));
+        byte[] inboundPayload = com.yt.ai.domain.translation.service.X12TestMessageGenerator.generate(
+                        currentPartner, com.yt.ai.domain.translation.service.X12TestMessageGenerator.Direction.INBOUND)
+                .content().getBytes(StandardCharsets.UTF_8);
+
+        runtime.attachVault(new AiSecretVault(settings.getKeystorePassword()));
+        runtime.savePolicy("ACME", new As2Runtime.Policy(
+                true, true, true, true, true, partnerActiveFp,
+                List.of("127.0.0.1/32"), List.of("http://127.0.0.1:" + port + "/partner/mdn"), 512L * 1024,
+                new As2Runtime.HttpAuth("BEARER", "", "outbound-secret"),
+                new As2Runtime.HttpAuth("BEARER", "", "inbound-secret")));
+
+        var badAuthPkt = buildInboundAs2Packet(
+                inboundPayload, "<cr004-bad-auth@acme.test>", null,
+                partnerActiveCert, partnerActiveKey.getPrivate(), selfCert, true);
+        // 1. 入站 HttpAuth 错误必须返回不透明 401 空响应体，不能抛出 403/409 JSON
+        var resp401 = postInboundToController(badAuthPkt);
+        assertEquals(401, resp401.getStatusCode().value());
+        assertEquals(0, resp401.getBody() == null ? 0 : resp401.getBody().length);
+
+        // 2. 入站 HttpAuth 开启但 vault 异常时返回不透明 503 空响应体，严禁泄漏内部密钥库文案
+        runtime.attachVault(null);
+        badAuthPkt.headers().put("Authorization", "Bearer inbound-secret");
+        var resp503 = postInboundToController(badAuthPkt);
+        assertEquals(503, resp503.getStatusCode().value());
+        assertEquals(0, resp503.getBody() == null ? 0 : resp503.getBody().length);
+
+        // 3. 入站 inboundHttpAuth=NONE 时，即便 outboundHttpAuth 的 vault 未挂载也不能阻断入站接收
+        runtime.attachVault(new AiSecretVault(settings.getKeystorePassword()));
+        runtime.savePolicy("ACME", new As2Runtime.Policy(
+                true, true, true, true, true, partnerActiveFp,
+                List.of("127.0.0.1/32"), List.of("http://127.0.0.1:" + port + "/partner/mdn"), 512L * 1024,
+                new As2Runtime.HttpAuth("BEARER", "", "outbound-secret"),
+                new As2Runtime.HttpAuth("NONE", "", "")));
+        runtime.attachVault(null);
+        var inboundOkPkt = buildInboundAs2Packet(
+                inboundPayload, "<cr004-inbound-none@acme.test>", null,
+                partnerActiveCert, partnerActiveKey.getPrivate(), selfCert, true);
+        var resp200 = postInboundToController(inboundOkPkt);
+        assertEquals(200, resp200.getStatusCode().value());
+    }
+
     private record RawHttpPacket(Map<String, String> headers, byte[] body) {}
 
     private org.springframework.http.ResponseEntity<byte[]> postMdnToController(RawHttpPacket packet, String remoteIp) throws Exception {

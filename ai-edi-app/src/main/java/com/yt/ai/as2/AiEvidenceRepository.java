@@ -94,8 +94,12 @@ public class AiEvidenceRepository {
     }
 
     public Activity activity(Scope s, Order850Database orders) {
+        return activity(s, orders, null);
+    }
+
+    public Activity activity(Scope s, Order850Database orders, java.util.Set<String> allowedPartners) {
         validate(s);
-        var projection = activity.activity(new IActivityEvidenceRepository.Scope(s.partner(),s.start(),s.end(),s.type(),s.order(),s.page(),s.size()));
+        var projection = activity.activity(new IActivityEvidenceRepository.Scope(s.partner(),s.start(),s.end(),s.type(),s.order(),s.page(),s.size(),allowedPartners));
         var duplicates = projection.duplicates().stream().map(d -> new Duplicate(d.kind(),d.partner(),d.reference(),d.receipts(),d.extra(),d.messageIds(),d.first(),d.last())).toList();
         var events = projection.eventDocuments().stream().map(eventIndex::decodeEvent).toList();
         var jobs = projection.jobIds().stream().map(orders::job).toList();

@@ -37,7 +37,7 @@ export type ErrorCodePlaybook = {
   replayHint: string
 }
 
-export type ReplayStatus = "ACCEPTED" | "SUCCEEDED" | "FAILED"
+export type ReplayStatus = "ACCEPTED" | "DISPATCHED" | "SUCCEEDED" | "FAILED"
 
 export type ReplayAudit = {
   id: number | null

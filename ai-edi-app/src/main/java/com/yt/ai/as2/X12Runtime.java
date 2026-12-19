@@ -17,6 +17,7 @@ import com.yt.ai.types.observability.TechnicalFailure;
 import jakarta.annotation.PreDestroy;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
 import java.util.List;
@@ -33,7 +34,7 @@ import org.springframework.stereotype.Service;
 @Slf4j
 @Service
 @DependsOn("configurationWriterLease")
-public class X12Runtime {
+public class X12Runtime implements com.yt.ai.config.GracefulExecutors.Participant {
 
     public record Configuration(Boolean autoReply997, Boolean require997, Integer ackTimeoutMinutes) {
     }
@@ -142,20 +143,45 @@ public class X12Runtime {
         repository.finish(id,state,detail,System.currentTimeMillis());
     }
 
+    private InputStream openInboundStream(String source) throws IOException {
+        var saved = store.read("inbox/" + source + ".json", As2Runtime.StoredPayload.class);
+        if (saved == null) {
+            throw new IllegalStateException("Original X12 not stored");
+        }
+        if (saved.payload() != null && saved.payload().length > 0) {
+            return new ByteArrayInputStream(saved.payload());
+        }
+        Path largeBlob = store.resolveLargeInbound(source)
+                .orElseThrow(() -> new IllegalStateException("Original X12 not stored"));
+        return new BufferedInputStream(Files.newInputStream(largeBlob), 64 * 1024);
+    }
+
+    private static X12Delimiters outboundDelimiters(com.yt.ai.domain.partner.model.entity.PartnerEntity p) {
+        char element = p.getElementSeparator() == 0 ? '*' : p.getElementSeparator();
+        char segment = p.getSegmentTerminator() == 0 ? '~' : p.getSegmentTerminator();
+        char component = p.getComponentSeparator() == 0 ? '>' : p.getComponentSeparator();
+        return new X12Delimiters(element, segment, component, null);
+    }
+
     void process(String id, String code, String source, boolean auto) {
         boolean sending = false;
         try {
-            var saved = store.read("inbox/" + source + ".json", As2Runtime.StoredPayload.class);
-            if (saved == null)
-                throw new IllegalStateException("Original X12 not stored");
             var p = partners.get(code);
-            String text = new String(saved.payload(), StandardCharsets.UTF_8);
-            // strict envelope, partner IDs and segment/control counts
-            var envelope = new Order850Translator().parseEnvelope(text, p);
-            var errors = translation.validate(new ByteArrayInputStream(saved.payload()));
-            if (errors != null && !errors.isEmpty())
+            var guideService = this.partnerGuides;
+            // 单趟流式读取 inbox/{source}.json 或 inbox-large/{source}.x12，保持 O(1) 内存并完成信封、基础语法与伙伴指南评估
+            ITranslationService.InboundInspection inspection;
+            try (InputStream in = openInboundStream(source)) {
+                inspection = translation.inspectInbound(
+                        in,
+                        p,
+                        docType -> guideService == null
+                                ? Optional.empty()
+                                : guideService.findActiveGuide(code, docType, "INBOUND"));
+            }
+            if (inspection.syntaxErrors() != null && !inspection.syntaxErrors().isEmpty()) {
                 throw new IllegalArgumentException("X12 validation failed; ACK not sent");
-            var inbound = envelope.interchange();
+            }
+            var inbound = inspection.envelopeInterchange();
             boolean replied = false, matched = false, guideRejected = false;
             String guideRejectedSummary = "";
             for (var g : inbound.groups()) {
@@ -209,41 +235,44 @@ public class X12Runtime {
                         throw new IllegalArgumentException("Mixed ACK and business group not supported");
                     continue;
                 }
-                List<X12ValidationError> ackErrors = List.of();
+                Map<String, List<X12ValidationError>> groupTxErrors = new LinkedHashMap<>();
+                List<X12ValidationError> flatGroupErrors = new ArrayList<>();
+                for (var tx : g.transactions()) {
+                    String txKey = ITranslationService.txKey(g.controlNumber(), tx.controlNumber());
+                    var txErrs = inspection.guideErrorsByTxKey().getOrDefault(txKey, List.of());
+                    if (!txErrs.isEmpty()) {
+                        groupTxErrors.put(txKey, txErrs);
+                        flatGroupErrors.addAll(txErrs);
+                    }
+                }
+                Map<String, List<X12ValidationError>> ackErrorsByTx = Map.of();
                 String groupDocType = g.transactions().isEmpty() ? "" : g.transactions().get(0).transactionSetCode();
-                var guideService = this.partnerGuides;
-                if (guideService != null && !groupDocType.isEmpty()) {
-                    var guideOpt = guideService.findActiveGuide(code, groupDocType, "INBOUND");
-                    if (guideOpt.isPresent()) {
-                        var guideSpec = guideOpt.get();
-                        var guideErrors = translation.validate(new ByteArrayInputStream(saved.payload()), guideSpec);
-                        if (guideErrors != null && !guideErrors.isEmpty()) {
-                            String guideCode = guideErrors.stream().anyMatch(e -> "X12_GUIDE_MISSING_SEG".equals(e.code()))
-                                    ? "X12_GUIDE_MISSING_SEG"
-                                    : "X12_GUIDE_CODE_INVALID";
-                            String detail = guideErrors.stream()
-                                    .limit(5)
-                                    .map(X12ValidationError::message)
-                                    .collect(java.util.stream.Collectors.joining("; "));
-                            reportFailure(code, groupDocType, "GUIDE_VALIDATE", id, guideCode, detail);
-                            if (guideSpec.onViolation() == PartnerGuideSpec.ViolationAction.REJECT) {
-                                guideRejected = true;
-                                guideRejectedSummary = detail;
-                                ackErrors = guideErrors;
-                            }
-                        }
+                if (!flatGroupErrors.isEmpty()) {
+                    String guideCode = flatGroupErrors.stream().anyMatch(e -> "X12_GUIDE_MISSING_SEG".equals(e.code()))
+                            ? "X12_GUIDE_MISSING_SEG"
+                            : "X12_GUIDE_CODE_INVALID";
+                    String detail = flatGroupErrors.stream()
+                            .limit(5)
+                            .map(X12ValidationError::message)
+                            .collect(java.util.stream.Collectors.joining("; "));
+                    reportFailure(code, groupDocType, "GUIDE_VALIDATE", id, guideCode, detail);
+                    var action = inspection.violationActionByGroup().get(g.controlNumber());
+                    if (action == PartnerGuideSpec.ViolationAction.REJECT) {
+                        guideRejected = true;
+                        guideRejectedSummary = detail;
+                        ackErrorsByTx = groupTxErrors;
                     }
                 }
                 if (!auto || !configuration(code).autoReply997())
                     continue;
                 var single = new X12Interchange(inbound.delimiters(), inbound.senderQualifier(), inbound.senderId(), inbound.receiverQualifier(), inbound.receiverId(), inbound.date(), inbound.time(), inbound.version(), inbound.controlNumber(), false, inbound.usageIndicator(), List.of(g));
-                var ack = translation.wrapOutbound(p, EdiEnum.DocType.FUNCTIONAL_ACK_997, FunctionalAck997Builder.build(single, ackErrors));
+                var ack = translation.wrapOutbound(p, EdiEnum.DocType.FUNCTIONAL_ACK_997, FunctionalAck997Builder.build(single, ackErrorsByTx, outboundDelimiters(p)));
                 var bytes = new ByteArrayOutputStream();
                 translation.writeTo(ack, bytes);
                 store.write("x12-ack/" + id + "-" + As2FileStore.hash(g.controlNumber().getBytes(StandardCharsets.UTF_8)) + ".json", Base64.getEncoder().encodeToString(bytes.toByteArray()));
                 if (!repository.owns(id,System.currentTimeMillis()))
                     throw new IllegalStateException("ACK lease expired; delivery requires review");
-                if (!database.acquireSlots(code, id, globalLimit, partnerLimit, 600000)) {
+                if (!database.acquireAckSlots(code, id, globalLimit, partnerLimit, 600000)) {
                     if (!replied)
                         repository.releaseToReady(id,System.currentTimeMillis());
                     else {
@@ -280,8 +309,13 @@ public class X12Runtime {
         }
     }
 
+    @Override
+    public java.util.List<com.yt.ai.config.GracefulExecutors.Pool> managedExecutors() {
+        return java.util.List.of(com.yt.ai.config.GracefulExecutors.primary("x12-ack-workers", workers));
+    }
+
     @PreDestroy
     void close() {
-        workers.shutdownNow();
+        com.yt.ai.config.GracefulExecutors.shutdown(workers, "x12-ack-workers", 10);
     }
 }

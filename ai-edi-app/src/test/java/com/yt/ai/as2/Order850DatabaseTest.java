@@ -59,4 +59,40 @@ class Order850DatabaseTest {
     @Test void backendPagesBeyondOneHundredAndFiltersCounts(){for(int i=0;i<125;i++){db.insertJob(job(String.format("%03d",i),i<120?"A":"B"));db.source(new Order850Runtime.Source("s"+i,i<120?"A":"B","message-"+i,"PARSED","parsed","large XML",Instant.now().toString()));}var first=db.jobs("A",null,null,1,50);var third=db.jobs("A",null,null,3,50);assertEquals(120,first.total());assertEquals(20,third.items().size());assertEquals(120,first.counts().get("READY"));assertTrue(Collections.disjoint(first.items().stream().map(Order850Runtime.Job::id).toList(),third.items().stream().map(Order850Runtime.Job::id).toList()));assertEquals(1,db.jobs("A",null,"ORDER-005",1,20).total());assertEquals(5,db.sources(null,7,20).items().size());assertNull(db.sources("A",1,10).items().get(0).xml());assertThrows(IllegalArgumentException.class,()->db.sources(null,0,20));}
     @Test void inboxCanRecoverWithoutReprocessingCompletedEntries(){db.enqueue("i","P","msg");assertTrue(db.claimInbox("i","old",120000));new JdbcTemplate(ds).update("UPDATE edi_850_inbox SET lease_until=0");db.recover();assertTrue(db.claimInbox("i","new",120000));assertThrows(IllegalStateException.class,()->db.finishInbox("i","old",false,"stale"));db.finishInbox("i","new",false,"done");db.enqueue("i","P","msg");assertTrue(db.inboxCandidates(10).isEmpty());}
     @Test void boundedWorkerQueueRejectsWithoutUnboundedGrowth()throws Exception {var workers=new Order850Workers(1,1,1,120000);var gate=new CountDownLatch(1);var active=new CountDownLatch(1);try{assertTrue(workers.submit(()->{active.countDown();try{gate.await();}catch(InterruptedException e){Thread.currentThread().interrupt();}}));active.await();assertTrue(workers.submit(()->{}));assertFalse(workers.submit(()->{}));assertEquals(1,workers.metrics().get("workerQueue"));}finally{gate.countDown();workers.close();}}
+    @Test void finishBatchUpdatesJobsAndAttemptAtomicallyAndRecoverCleansOrphanDispatchingAttempt() {
+        String id = "c".repeat(64);
+        var j = job(id, "P");
+        db.insertJob(j);
+        db.transaction(() -> {
+            db.claimJobs(List.of(j), "owner-atomic", 120000);
+            db.createAttempt("owner-atomic", "P", List.of(j), id, "hash");
+            return null;
+        });
+        db.finishBatch(List.of(j), "owner-atomic", "ERROR", "下游返回错误", "下游返回错误");
+        assertEquals("ERROR", db.job(id).status());
+        assertEquals("ERROR", db.attempts("P", id).get(0).status());
+
+        // 模拟历史跨事务分裂留下的孤立 DISPATCHING attempt（job 已结束为 ERROR，attempt 仍滞留 DISPATCHING）
+        db.createAttempt("owner-orphan", "P", List.of(j), id, "hash");
+        assertThrows(IllegalStateException.class, () -> db.createAttempt("owner-next", "P", List.of(j), id, "hash"));
+        db.recover();
+        assertEquals(0, new JdbcTemplate(ds).queryForObject(
+                "SELECT COUNT(*) FROM edi_850_attempt WHERE status='DISPATCHING'", Integer.class));
+        // 回收后唯一索引释放，可正常发起下一次尝试
+        db.createAttempt("owner-next", "P", List.of(j), id, "hash");
+        db.finishAttempt("owner-next", "SYNCED", "重试成功");
+    }
+    @Test void ackSlotsAreIsolatedFromBusinessDispatchSlots() {
+        assertTrue(db.acquireSlots("A", "biz-1", 1, 1, 120000));
+        assertFalse(db.acquireSlots("A", "biz-2", 1, 1, 120000));
+        // 业务槽位已打满时，997 ACK 独立槽位不受影响
+        assertTrue(db.acquireAckSlots("A", "ack-1", 1, 1, 120000));
+        assertFalse(db.acquireAckSlots("A", "ack-2", 1, 1, 120000));
+        db.releaseSlots("ack-1");
+        assertTrue(db.acquireAckSlots("A", "ack-2", 1, 1, 120000));
+        // 释放 ACK 槽位不影响业务槽位占用
+        assertFalse(db.acquireSlots("A", "biz-2", 1, 1, 120000));
+        db.releaseSlots("biz-1");
+        db.releaseSlots("ack-2");
+    }
 }

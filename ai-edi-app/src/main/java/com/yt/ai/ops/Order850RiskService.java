@@ -8,6 +8,7 @@ import com.yt.ai.domain.governance.model.DataGovernanceModels.DataGovernancePoli
 import com.yt.ai.domain.governance.model.RbacModels;
 import com.yt.ai.domain.governance.model.RbacModels.AdminPrincipal;
 import com.yt.ai.domain.governance.service.DataGovernanceRedactor;
+import com.yt.ai.governance.DataGovernanceService;
 import com.yt.ai.domain.ops.adapter.repository.IP2AiRepository;
 import com.yt.ai.domain.ops.model.OpsModels.ExceptionStatus;
 import com.yt.ai.domain.ops.model.P2AiModels.HistoricalSkuBaseline;
@@ -40,6 +41,7 @@ public class Order850RiskService {
     private final Clock clock;
     private volatile ExceptionHubService exceptionHub;
     private volatile AiGatewayService aiGateway;
+    private volatile DataGovernanceService dataGovernance;
 
     @Autowired
     public Order850RiskService(IP2AiRepository repository, Order850Database orderDb) {
@@ -60,6 +62,11 @@ public class Order850RiskService {
     @Autowired(required = false)
     void attachAiGateway(AiGatewayService aiGateway) {
         this.aiGateway = aiGateway;
+    }
+
+    @Autowired(required = false)
+    void attachDataGovernance(DataGovernanceService dataGovernance) {
+        this.dataGovernance = dataGovernance;
     }
 
     /** 评估 850 订单风险（纯规则先验 + WARN/BLOCK 时由 AI 网关生成脱敏解释；AI_OFF 时回退确定性摘要）。 */
@@ -288,8 +295,9 @@ public class Order850RiskService {
                 String.join(
                         "；",
                         violations.stream().map(v -> "[" + v.lineRef() + "] " + v.message()).toList());
-        String redactedDet =
-                DataGovernanceRedactor.redact(detSummary, DataGovernancePolicy.defaults(RbacModels.DEFAULT_ORG_ID))
+        String redactedDet = dataGovernance != null
+                ? dataGovernance.sanitizeText(detSummary)
+                : DataGovernanceRedactor.redact(detSummary, DataGovernancePolicy.defaults(RbacModels.DEFAULT_ORG_ID))
                         .sanitizedText();
         AiGatewayService gw = this.aiGateway;
         if (gw != null && gw.isCapabilityAvailable(AiCapabilityRegistry.CAP_INCIDENT_ANALYSIS)) {

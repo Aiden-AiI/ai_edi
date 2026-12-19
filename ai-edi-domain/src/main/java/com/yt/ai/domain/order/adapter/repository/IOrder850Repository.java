@@ -29,7 +29,19 @@ public interface IOrder850Repository {
     default Page<Order850Models.Job> jobs(String partner, String status, String query, int page, int size, java.util.Set<String> allowedPartners) {
         return jobs(partner, status, query, page, size);
     }
+    default List<Order850Models.Job> exactOrderJobs(String partner, String orderId, java.util.Set<String> allowedPartners) {
+        if (orderId == null || orderId.isBlank()) {
+            return List.of();
+        }
+        return jobs(partner, null, orderId, 1, 100, allowedPartners).items()
+                .stream()
+                .filter(j -> orderId.equals(j.orderId()))
+                .toList();
+    }
     Page<Order850Models.Job> receivedJobs(String partner, long start, long end, String status, int page, int size);
+    default Page<Order850Models.Job> receivedJobs(String partner, long start, long end, String status, int page, int size, java.util.Set<String> allowedPartners) {
+        return receivedJobs(partner, start, end, status, page, size);
+    }
     Page<Order850Models.Source> sources(String partner, int page, int size);
     default Page<Order850Models.Source> sources(String partner, int page, int size, java.util.Set<String> allowedPartners) {
         return sources(partner, page, size);
@@ -44,6 +56,13 @@ public interface IOrder850Repository {
     List<Order850Models.Job> candidates(String partner, int limit);
     void claimJobs(List<Order850Models.Job> jobs, String owner, long lease);
     void finishJobs(List<Order850Models.Job> jobs, String owner, String status, String detail);
+    default void finishBatch(List<Order850Models.Job> jobs, String owner, String status, String jobDetail, String attemptDetail) {
+        transaction(() -> {
+            finishJobs(jobs, owner, status, jobDetail);
+            finishAttempt(owner, status, attemptDetail);
+            return null;
+        });
+    }
     void recover();
     List<Attempt> attempts(String partner, String jobId);
     void createAttempt(String owner, String partner, List<Order850Models.Job> jobs, String key, String hash);
@@ -51,6 +70,9 @@ public interface IOrder850Repository {
     void restoreBatchResponseDecisions();
     Order850Models.Job recordResponseDecision(String code, String id, String status, String detail, String responseAttempt);
     boolean acquireSlots(String partner, String owner, int global, int perPartner, long lease);
+    default boolean acquireAckSlots(String partner, String owner, int global, int perPartner, long lease) {
+        return acquireSlots(partner, owner, global, perPartner, lease);
+    }
     boolean acquireReceive(String id, String owner, long lease);
     void releaseSlots(String owner);
     Order850Models.Job resolve(String code, String id, boolean delivered, String evidence);

@@ -126,6 +126,10 @@ function ExceptionDetailDrawer({
         onMutated(`命中幂等键 ${res.audit.idempotencyKey}，已返回历史重放结果`)
       } else if (res.audit.status === "SUCCEEDED") {
         onMutated(`安全重放成功，异常单已标记为 ${res.exceptionCase.status}`)
+      } else if (res.audit.status === "DISPATCHED") {
+        onMutated(
+          `已安全入队，等待后台发送及回执终态确认（异常单保持 ${res.exceptionCase.status}）`
+        )
       } else {
         onMutated(`安全重放已记录，但下游返回失败：${res.audit.resultDetail}`)
       }
@@ -271,50 +275,82 @@ function ExceptionDetailDrawer({
 
         <div className="rounded-lg border p-4 space-y-3">
           <h3 className="text-sm font-semibold">安全重放控制</h3>
-          {playbook.replayable ? (
-            <>
-              <p className="text-xs text-emerald-700 bg-emerald-50 border border-emerald-200 rounded p-2">
-                允许安全重放：{playbook.replayHint}
-              </p>
-              <Field label="幂等键">
-                <Input
-                  value={replayKey}
-                  onChange={(e) => setReplayKey(e.target.value)}
-                  placeholder="自动生成，防止并发双击重复重放"
-                />
-              </Field>
-              <Field label="重放原因">
-                <Input
-                  value={replayReason}
-                  onChange={(e) => setReplayReason(e.target.value)}
-                  placeholder="如：下游 OMS 已恢复，核对未重复落单"
-                />
-              </Field>
-              <label className="flex items-center gap-2 text-xs cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={replayConfirmed}
-                  onChange={(e) => setReplayConfirmed(e.target.checked)}
-                />
-                <span>我已对照排查步骤核实对端状态，确认执行安全重放</span>
-              </label>
-              <Button
-                type="button"
-                disabled={replayAction.busy || !replayConfirmed}
-                onClick={handleSafeReplay}
-              >
-                {replayAction.busy ? "重放执行中..." : "执行安全重放"}
-              </Button>
-            </>
-          ) : (
-            <div
-              role="note"
-              className="rounded border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900"
-            >
-              <strong>禁止直接安全重放：</strong>
-              {playbook.replayHint}
-            </div>
-          )}
+          {(() => {
+            const hasInFlightReplay = replays.some(
+              (r) => r.status === "ACCEPTED" || r.status === "DISPATCHED"
+            )
+            const isClosedCase =
+              item.status === "RESOLVED" || item.status === "IGNORED"
+            if (!playbook.replayable) {
+              return (
+                <div
+                  role="note"
+                  className="rounded border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900"
+                >
+                  <strong>禁止直接安全重放：</strong>
+                  {playbook.replayHint}
+                </div>
+              )
+            }
+            if (isClosedCase) {
+              return (
+                <div
+                  role="note"
+                  className="rounded border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-900"
+                >
+                  <strong>异常单已处于终态（{item.status}）：</strong>
+                  禁止再次触发安全重放，防止重复发单。
+                </div>
+              )
+            }
+            if (hasInFlightReplay) {
+              return (
+                <div
+                  role="note"
+                  className="rounded border border-sky-200 bg-sky-50 p-3 text-xs text-sky-900"
+                >
+                  <strong>已有在途重放任务（ACCEPTED / DISPATCHED）：</strong>
+                  请等待后台发送及回执终态确认，期间禁止重复发起重放。
+                </div>
+              )
+            }
+            return (
+              <>
+                <p className="text-xs text-emerald-700 bg-emerald-50 border border-emerald-200 rounded p-2">
+                  允许安全重放：{playbook.replayHint}
+                </p>
+                <Field label="幂等键">
+                  <Input
+                    value={replayKey}
+                    onChange={(e) => setReplayKey(e.target.value)}
+                    placeholder="自动生成，防止并发双击重复重放"
+                  />
+                </Field>
+                <Field label="重放原因">
+                  <Input
+                    value={replayReason}
+                    onChange={(e) => setReplayReason(e.target.value)}
+                    placeholder="如：下游 OMS 已恢复，核对未重复落单"
+                  />
+                </Field>
+                <label className="flex items-center gap-2 text-xs cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={replayConfirmed}
+                    onChange={(e) => setReplayConfirmed(e.target.checked)}
+                  />
+                  <span>我已对照排查步骤核实对端状态，确认执行安全重放</span>
+                </label>
+                <Button
+                  type="button"
+                  disabled={replayAction.busy || !replayConfirmed}
+                  onClick={handleSafeReplay}
+                >
+                  {replayAction.busy ? "重放执行中..." : "执行安全重放"}
+                </Button>
+              </>
+            )
+          })()}
         </div>
       </div>
 
@@ -332,8 +368,23 @@ function ExceptionDetailDrawer({
                 className="flex flex-wrap items-center justify-between gap-2 rounded border p-2.5 text-xs"
               >
                 <div className="space-y-0.5">
-                  <div className="font-mono font-medium">
-                    {r.status} · key={r.idempotencyKey}
+                  <div className="flex flex-wrap items-center gap-2 font-mono font-medium">
+                    <span
+                      className={
+                        r.status === "SUCCEEDED"
+                          ? "rounded bg-emerald-50 px-1.5 py-0.5 text-emerald-700 border border-emerald-200"
+                          : r.status === "DISPATCHED"
+                            ? "rounded bg-sky-50 px-1.5 py-0.5 text-sky-700 border border-sky-200"
+                            : r.status === "FAILED"
+                              ? "rounded bg-rose-50 px-1.5 py-0.5 text-rose-700 border border-rose-200"
+                              : "rounded bg-muted px-1.5 py-0.5 text-muted-foreground border"
+                      }
+                    >
+                      {r.status === "DISPATCHED"
+                        ? "DISPATCHED（已入队待回执确认）"
+                        : r.status}
+                    </span>
+                    <span>key={r.idempotencyKey}</span>
                   </div>
                   <div className="text-muted-foreground">
                     操作人：{r.operatorAccount} · 原因：{r.confirmReason}

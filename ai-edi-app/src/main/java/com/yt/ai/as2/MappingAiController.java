@@ -8,6 +8,8 @@ import com.fasterxml.jackson.databind.node.TextNode;
 import com.yt.ai.api.response.Response;
 import com.yt.ai.domain.mapping.service.OrderMappingEngine;
 import com.yt.ai.domain.translation.service.Order850Translator;
+import com.yt.ai.governance.DataGovernanceService;
+import com.yt.ai.ops.OpsForbiddenException;
 import java.net.URI;
 import java.util.*;
 import org.springframework.http.MediaType;
@@ -54,10 +56,16 @@ public class MappingAiController {
     }
 
     private volatile AiGatewayService gateway;
+    private volatile DataGovernanceService dataGovernance;
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     void attachGateway(AiGatewayService gateway) {
         this.gateway = gateway;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void attachDataGovernance(DataGovernanceService dataGovernance) {
+        this.dataGovernance = dataGovernance;
     }
 
     @GetMapping("/ai-status")
@@ -139,9 +147,24 @@ public class MappingAiController {
         if (prototype == null || !prototype.isObject())
             throw new IllegalArgumentException("目标JSON须为单张订单对象或非空订单数组");
         var sample = orders.aiMappingSample(code, file.getBytes());
+        String sourceXml = Objects.toString(sample.sourceXml(), "");
+        String currentJson = Objects.toString(sample.currentJson(), "");
+        String effectiveTargetJson = targetJson;
+        String prototypeText = prototype.toString();
+        String safeInstruction = instruction;
+        if (dataGovernance != null) {
+            if (!dataGovernance.currentPolicy().allowRawPayloadToAi()) {
+                throw new OpsForbiddenException("当前数据治理策略禁止向 AI 发送原始报文样本，请先脱敏或在系统治理 → 数据治理策略中开启允许原文外发");
+            }
+            sourceXml = dataGovernance.sanitizeText(sourceXml);
+            currentJson = dataGovernance.sanitizeText(currentJson);
+            effectiveTargetJson = dataGovernance.sanitizeText(targetJson);
+            prototypeText = dataGovernance.sanitizeText(prototypeText);
+            safeInstruction = dataGovernance.sanitizeText(safeInstruction);
+        }
         String prompt = PromptCatalog.MAPPING_SAMPLE.render(Map.of(
-                "sourceXml", sample.sourceXml(), "currentJson", Objects.toString(sample.currentJson(), ""),
-                "targetJson", targetJson, "prototype", prototype.toString(), "instruction", instruction));
+                "sourceXml", sourceXml, "currentJson", currentJson,
+                "targetJson", effectiveTargetJson, "prototype", prototypeText, "instruction", safeInstruction));
         String answer;
         if (gateway != null) {
             if (!gateway.isCapabilityAvailable(AiCapabilityRegistry.CAP_MAPPING_DRAFT)) {

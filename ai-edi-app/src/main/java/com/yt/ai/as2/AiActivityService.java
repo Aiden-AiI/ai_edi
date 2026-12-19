@@ -2,8 +2,12 @@ package com.yt.ai.as2;
 
 import com.yt.ai.prompt.PromptCatalog;
 import com.yt.ai.as2.runtime.AgentTrace;
+import com.yt.ai.domain.governance.model.RbacModels.AdminPrincipal;
+import com.yt.ai.domain.governance.service.AdminPrincipalContext;
 import com.yt.ai.domain.order.adapter.repository.IOrder850Repository;
+import com.yt.ai.governance.PartnerScopeFilter;
 import com.yt.ai.infrastructure.transport.as2.As2FileStore;
+import com.yt.ai.ops.OpsForbiddenException;
 import jakarta.annotation.PreDestroy;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -15,7 +19,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 @Service
-public class AiActivityService {
+public class AiActivityService implements com.yt.ai.config.GracefulExecutors.Participant {
 
     public record Analysis(String id, String status, AiEvidenceRepository.Scope scope, String text, String error, String updatedAt, List<OpenObserveLogService.Result> evidence) {
     }
@@ -49,7 +53,58 @@ public class AiActivityService {
     }
 
     public AiEvidenceRepository.Activity activity(AiEvidenceRepository.Scope scope) {
-        return evidence.activity(scope, orders);
+        if (scope == null) {
+            throw new IllegalArgumentException("活动查询参数不能为空");
+        }
+        PartnerScopeFilter.requirePartner(scope.partner());
+        if (PartnerScopeFilter.isEmptyDenied()) {
+            return new AiEvidenceRepository.Activity(scope, true, "", 0, 0, 0, 0, 0, 0, Map.of(), List.of(), List.of(), List.of());
+        }
+        var allowed = PartnerScopeFilter.allowedPartners();
+        var raw = (allowed == null || (scope.partner() != null && !scope.partner().isBlank()))
+                ? evidence.activity(scope, orders)
+                : evidence.activity(scope, orders, allowed);
+        if (allowed == null || (scope.partner() != null && !scope.partner().isBlank())) {
+            return raw;
+        }
+        // 非全伙伴主体查全局窗口时，按授权伙伴集过滤事件、重复组与订单，并重算统计指标
+        var events = raw.events().stream().filter(e -> PartnerScopeFilter.allows(e.partnerCode())).toList();
+        var filteredOrders = raw.orders().stream().filter(j -> PartnerScopeFilter.allows(j.partnerCode())).toList();
+        var duplicates = raw.duplicates().stream().filter(d -> PartnerScopeFilter.allows(d.partner())).toList();
+        long incoming = events.stream().filter(e -> "IN".equals(e.direction())).count();
+        long outgoing = events.stream().filter(e -> "OUT".equals(e.direction())).count();
+        long dupReceipts = duplicates.stream().mapToLong(AiEvidenceRepository.Duplicate::extra).sum();
+        long httpErrors = filteredOrders.stream().filter(j -> "ERROR".equals(j.status())).count();
+        long unconfirmed = filteredOrders.stream().filter(j -> "UNCONFIRMED".equals(j.status())).count();
+        var statuses = new LinkedHashMap<String, Long>();
+        for (var e : events) {
+            statuses.merge(Objects.toString(e.status(), "UNKNOWN"), 1L, Long::sum);
+        }
+        return new AiEvidenceRepository.Activity(
+                scope, raw.indexComplete(), raw.indexError(),
+                events.size(), incoming, outgoing, dupReceipts, httpErrors, unconfirmed,
+                statuses, duplicates, events, filteredOrders);
+    }
+
+    public void requireOrderLogAccess(String order) {
+        requireOrderLogAccess(orders, order);
+    }
+
+    /** 非全伙伴主体仅允许查询自己授权伙伴名下已存在订单的日志，使用精确 order_id 命中防止 LIKE 前缀翻页漏判。 */
+    public static void requireOrderLogAccess(Order850Database orders, String order) {
+        var allowed = PartnerScopeFilter.allowedPartners();
+        if (allowed == null) {
+            return;
+        }
+        if (allowed.isEmpty()) {
+            throw new OpsForbiddenException("无权查询订单关联日志");
+        }
+        boolean owned = orders.exactOrderJobs(null, order, allowed)
+                .stream()
+                .anyMatch(j -> order.equals(j.orderId()) && PartnerScopeFilter.allows(j.partnerCode()));
+        if (!owned) {
+            throw new OpsForbiddenException("无权查询该订单的关联日志");
+        }
     }
 
     public Analysis start(AiEvidenceRepository.Scope scope) {
@@ -57,8 +112,18 @@ public class AiActivityService {
         String id = UUID.randomUUID().toString();
         var a = new Analysis(id, "QUEUED", scope, "", "", Instant.now().toString(), List.of());
         evidence.put("ANALYSIS", id, scope.partner(), a);
+        final AdminPrincipal caller = AdminPrincipalContext.current().orElse(null);
         try {
-            worker.execute(() -> executeAnalysis(a, facts));
+            worker.execute(() -> {
+                if (caller != null) {
+                    AdminPrincipalContext.set(caller);
+                }
+                try {
+                    executeAnalysis(a, facts);
+                } finally {
+                    AdminPrincipalContext.clear();
+                }
+            });
         } catch (RejectedExecutionException e) {
             evidence.put("ANALYSIS", id, scope.partner(), new Analysis(id, "ERROR", scope, "", "分析队列已满", Instant.now().toString(), List.of()));
         }
@@ -191,7 +256,20 @@ public class AiActivityService {
         var a = evidence.get("ANALYSIS", id, Analysis.class);
         if (a == null)
             throw new IllegalArgumentException("分析任务不存在");
+        requireAnalysisAccess(a);
         return a;
+    }
+
+    private static void requireAnalysisAccess(Analysis a) {
+        var allowed = PartnerScopeFilter.allowedPartners();
+        if (allowed == null) {
+            return;
+        }
+        String partner = a.scope() == null ? "" : Objects.toString(a.scope().partner(), "").trim();
+        if (partner.isEmpty()) {
+            throw new OpsForbiddenException("全局分析记录仅限全伙伴权限账号查看");
+        }
+        PartnerScopeFilter.requirePartner(partner);
     }
 
     static Map<String, Object> modelEvidence(OpenObserveLogService.Result result) {
@@ -266,11 +344,30 @@ public class AiActivityService {
     }
 
     public List<Analysis> recent(String partner) {
-        return evidence.list("ANALYSIS", partner, Analysis.class);
+        PartnerScopeFilter.requirePartner(partner);
+        var list = evidence.list("ANALYSIS", partner, Analysis.class);
+        var allowed = PartnerScopeFilter.allowedPartners();
+        if (allowed == null) {
+            return list;
+        }
+        if (allowed.isEmpty()) {
+            return List.of();
+        }
+        return list.stream()
+                .filter(a -> {
+                    String p = a.scope() == null ? "" : Objects.toString(a.scope().partner(), "").trim();
+                    return !p.isEmpty() && PartnerScopeFilter.allows(p);
+                })
+                .toList();
+    }
+
+    @Override
+    public java.util.List<com.yt.ai.config.GracefulExecutors.Pool> managedExecutors() {
+        return java.util.List.of(com.yt.ai.config.GracefulExecutors.primary("ai-activity-worker", worker));
     }
 
     @PreDestroy
     public void stop() {
-        worker.shutdownNow();
+        com.yt.ai.config.GracefulExecutors.shutdown(worker, "ai-activity-worker", 5);
     }
 }

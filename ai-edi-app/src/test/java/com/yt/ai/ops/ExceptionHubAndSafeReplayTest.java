@@ -351,9 +351,15 @@ class ExceptionHubAndSafeReplayTest {
                                 "reason", "配置已恢复，重新入队发送 846",
                                 "confirmed", true))))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.audit.status").value("SUCCEEDED"))
-                .andExpect(jsonPath("$.data.exceptionCase.status").value("RESOLVED"));
+                .andExpect(jsonPath("$.data.audit.status").value("DISPATCHED"))
+                .andExpect(jsonPath("$.data.exceptionCase.status").value("IN_PROGRESS"));
         assertEquals("QUEUED", inventory846Service.get("P1", invJobId).status());
+        // 模拟后台 846 真实发送成功回调，验证审计与异常单闭环推进至 SUCCEEDED / RESOLVED
+        exceptionHub.recordReplayDeliveryOutcome("P1", "INVENTORY_846", invJobId, true, "MDN_VERIFIED");
+        mockMvc.perform(get("/api/admin/ops/exceptions/{id}", invExcId).cookie(adminCookie))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.item.status").value("RESOLVED"))
+                .andExpect(jsonPath("$.data.replays[0].status").value("SUCCEEDED"));
 
         // 8. 审计日志验证写操作完整留痕
         mockMvc.perform(get("/api/admin/governance/audit-logs")

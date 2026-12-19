@@ -12,6 +12,7 @@ import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.*;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 /** Explicitly configured Streamable HTTP connections; credentials never enter model context. */
@@ -27,6 +28,12 @@ public class ExternalMcpService {
     private final HttpClient client;
     private final McpToolAuthorization authorization;
     private final Semaphore slots=new Semaphore(2);
+    @Value("${edi.security.mcp.allow-query-auth:false}")
+    private boolean allowQueryAuth = false;
+
+    void setAllowQueryAuth(boolean allowQueryAuth) {
+        this.allowQueryAuth = allowQueryAuth;
+    }
     @Autowired
     public ExternalMcpService(AiEvidenceRepository store,AiSecretVault vault,ObjectMapper json,McpToolAuthorization authorization) {
         this(store,vault,json,HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).followRedirects(HttpClient.Redirect.NEVER).build(),authorization);
@@ -39,7 +46,7 @@ public class ExternalMcpService {
     private View view(Config c) { return new View(c.id(),c.revision(),c.name(),c.enabled(),c.url(),c.protocolVersion(),c.authType(),!c.secret().isBlank(),c.allowedTools()); }
     private Config get(String id) { var c=store.get("MCP_SERVER",id,Config.class); if(c==null) throw new IllegalArgumentException("MCP服务不存在");return c; }
     public synchronized View save(Config c) {
-        validate(c);
+        validate(c, allowQueryAuth);
         return store.admissionTransaction(()-> {
             store.lockMcpConfigGlobal();
             var old=store.get("MCP_SERVER",c.id(),Config.class);
@@ -59,12 +66,20 @@ public class ExternalMcpService {
         });
     }
     static void validate(Config c) {
+        validate(c, false);
+    }
+
+    static void validate(Config c, boolean allowQueryAuth) {
         if(c==null || c.id()==null || !c.id().matches("[a-zA-Z0-9_-]{1,40}") || c.name()==null || c.name().isBlank() || c.name().length()>80) throw new IllegalArgumentException("MCP标识和名称无效");
         URI u;
         try { u=URI.create(c.url()); } catch(Exception e) { throw new IllegalArgumentException("MCP地址无效"); }
         boolean local=Set.of("127.0.0.1","localhost","[::1]").contains(Objects.toString(u.getHost(),""));
         if(u.getHost()==null || u.getUserInfo()!=null || u.getQuery()!=null || u.getFragment()!=null || !("https".equals(u.getScheme()) || local && "http".equals(u.getScheme()))) throw new IllegalArgumentException("MCP完整端点须为HTTPS，HTTP仅限本机；凭据请单独填写");
+        com.yt.ai.domain.security.OutboundUrlGuard.validateAtSave(c.url(), local);
         if(c.protocolVersion()==null || !Set.of("2024-11-05","2025-03-26","2025-06-18","2025-11-25").contains(c.protocolVersion()) || !Set.of("NONE","BEARER","GATEWAY_QUERY").contains(c.authType())) throw new IllegalArgumentException("MCP协议或认证方式无效");
+        if ("GATEWAY_QUERY".equals(c.authType()) && !allowQueryAuth) {
+            throw new IllegalArgumentException("已禁用 URL 查询参数传递 MCP 凭据（GATEWAY_QUERY），请改用 BEARER 请求头认证");
+        }
         if(c.secret()!=null && (c.secret().length()>4096 || c.secret().chars().anyMatch(x->x<32))) throw new IllegalArgumentException("MCP凭据无效");
         if(c.allowedTools()==null || c.allowedTools().size()>30 || c.allowedTools().stream().anyMatch(n->n==null || !n.matches("[a-zA-Z0-9_.:/-]{1,128}"))) throw new IllegalArgumentException("MCP工具白名单无效，最多30项");
     }
@@ -153,7 +168,13 @@ public class ExternalMcpService {
         }
     }
     private HttpRequest.Builder builder(Config c,Session s,int timeout) {
-        String url=endpoint(c.url());
+        String baseEndpoint=endpoint(c.url());
+        if ("GATEWAY_QUERY".equals(c.authType()) && !allowQueryAuth) {
+            throw new IllegalArgumentException("已禁用 URL 查询参数传递 MCP 凭据（GATEWAY_QUERY），请改用 BEARER 请求头认证");
+        }
+        URI targetUri = URI.create(baseEndpoint);
+        com.yt.ai.domain.security.OutboundUrlGuard.validateBeforeConnect(targetUri, true);
+        String url=baseEndpoint;
         String key=c.secret().isBlank() ? "" : vault.open(c.secret());
         if(c.authType().equals("GATEWAY_QUERY")) url+="?api_key="+URLEncoder.encode(key,StandardCharsets.UTF_8);
         var builder=HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofMillis(timeout)).header("Accept","application/json, text/event-stream").header("MCP-Protocol-Version",s.version());

@@ -9,6 +9,8 @@ import com.yt.ai.as2.runtime.ProviderUsage;
 import com.yt.ai.config.AiEnvironmentSettings;
 import com.yt.ai.config.As2Settings;
 import com.yt.ai.domain.ai.model.AgentTelemetry;
+import com.yt.ai.domain.security.OutboundUrlGuard;
+import com.yt.ai.governance.DataGovernanceService;
 import com.yt.ai.infrastructure.security.CredentialCipher;
 import com.yt.ai.infrastructure.transport.as2.As2FileStore;
 import java.io.IOException;
@@ -39,7 +41,7 @@ import org.springframework.stereotype.Service;
 @Slf4j
 @Service
 @DependsOn("configurationWriterLease")
-public class AiModelService {
+public class AiModelService implements com.yt.ai.config.GracefulExecutors.Participant {
 
     public record Config(int revision, boolean enabled, String provider, String baseUrl, String completionsPath, String model, int contextTokens, int maxOutputTokens, double temperature, double topP, int timeoutMs, String apiKey) {
     }
@@ -99,10 +101,25 @@ public class AiModelService {
 
     private volatile AgentModelPolicyService modelPolicy;
     private volatile com.yt.ai.config.AiGovernanceSettings governance;
+    private volatile DataGovernanceService dataGovernance;
+    private volatile java.util.function.BooleanSupplier dailyBudgetExceeded;
+    private volatile java.util.function.Consumer<AgentTelemetry.ModelCall> directUsageSink;
 
     @Autowired(required = false)
     void attachGovernance(com.yt.ai.config.AiGovernanceSettings governance) {
         this.governance = governance;
+    }
+
+    @Autowired(required = false)
+    void attachDataGovernance(DataGovernanceService dataGovernance) {
+        this.dataGovernance = dataGovernance;
+    }
+
+    void attachDailyBudgetGuard(
+            java.util.function.BooleanSupplier dailyBudgetExceeded,
+            java.util.function.Consumer<AgentTelemetry.ModelCall> directUsageSink) {
+        this.dailyBudgetExceeded = dailyBudgetExceeded;
+        this.directUsageSink = directUsageSink;
     }
 
     @Autowired(required=false)
@@ -147,18 +164,22 @@ public class AiModelService {
 
     @Autowired
     public AiModelService(ObjectMapper json, As2Settings settings, AiEnvironmentSettings ai) {
-        this(json, settings.getDataDir(), settings.getKeystorePassword(), ai.explicitUrl(), ai.baseUrl(), ai.completionsPath(), ai.apiKey(), ai.model());
+        this(json, settings.getDataDir(), settings.effectiveCredentialKey(), settings.effectiveCredentialPreviousKey(), ai.explicitUrl(), ai.baseUrl(), ai.completionsPath(), ai.apiKey(), ai.model(), HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).followRedirects(HttpClient.Redirect.NEVER).build());
     }
 
     public AiModelService(ObjectMapper json, String directory, String password, String explicit, String base, String path, String apiKey, String model) {
-        this(json,directory,password,explicit,base,path,apiKey,model,HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).followRedirects(HttpClient.Redirect.NEVER).build());
+        this(json,directory,password,"",explicit,base,path,apiKey,model,HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).followRedirects(HttpClient.Redirect.NEVER).build());
     }
     AiModelService(ObjectMapper json, String directory, String password, String explicit, String base, String path, String apiKey, String model,HttpClient client) {
+        this(json,directory,password,"",explicit,base,path,apiKey,model,client);
+    }
+    AiModelService(ObjectMapper json, String directory, String password, String previousPassword, String explicit, String base, String path, String apiKey, String model,HttpClient client) {
         this.client=client;
         this.json = json;
         this.store = new As2FileStore(Path.of(directory), json);
-        this.encryptionConfigured = password.length() >= 16;
-        credentialCipher = new CredentialCipher("edi-ai-model", password);
+        String safePrimary = password == null ? "" : password;
+        this.encryptionConfigured = safePrimary.length() >= 16;
+        credentialCipher = new CredentialCipher("edi-ai-model", safePrimary, previousPassword);
         this.environment = new Config(0, true, "OpenAI-compatible", explicit.isBlank() ? base : explicit, explicit.isBlank() ? path : "", model, 32768, 6000, 0, 1, 60000, apiKey);
     }
 
@@ -242,7 +263,9 @@ public class AiModelService {
                 throw new IllegalArgumentException("供应商「" + p.id() + "」的名称或默认模型无效");
             var normalized = new Provider(p.id(), name, Objects.toString(p.baseUrl(), "").strip(), Objects.toString(p.completionsPath(), "").strip(), Objects.toString(p.modelsPath(), "/v1/models").strip(), model, null, normalizeModels(p.models(), p.id(), model));
             String target = endpoint(normalized);
-            modelsEndpoint(normalized);
+            String modelsTarget = modelsEndpoint(normalized);
+            OutboundUrlGuard.validateModelEndpoint(target, isLoopbackHttpUrl(target), false);
+            OutboundUrlGuard.validateModelEndpoint(modelsTarget, isLoopbackHttpUrl(modelsTarget), false);
             var before = previous.get(p.id());
             String secret = Objects.toString(p.apiKey(), "").strip();
             if (secret.isEmpty() && before != null && endpoint(before).equals(target))
@@ -353,6 +376,10 @@ public class AiModelService {
         String modelsPath = Objects.toString(draft == null ? null : draft.modelsPath(), saved == null ? "/v1/models" : saved.modelsPath()).strip();
         var targetProvider = new Provider(id, id, baseUrl, "/v1/chat/completions", modelsPath, "discovery", "", List.of());
         String target = modelsEndpoint(targetProvider);
+        OutboundUrlGuard.validateModelEndpoint(target, isLoopbackHttpUrl(target), true);
+        if (dataGovernance != null && !dataGovernance.isModelEndpointAllowed(target)) {
+            throw new IllegalStateException("当前数据治理策略要求仅使用本地模型端点，已拦截外发模型请求");
+        }
         boolean sameEndpoint = saved != null && modelsEndpoint(saved).equals(target);
         String secret = Objects.toString(draft == null ? null : draft.apiKey(), "").strip();
         if (secret.isEmpty() && sameEndpoint) secret = decrypt(saved.apiKey());
@@ -464,7 +491,8 @@ public class AiModelService {
     static void validate(Config c) {
         if (c == null)
             throw new IllegalArgumentException("模型配置不能为空");
-        endpoint(c);
+        String target = endpoint(c);
+        OutboundUrlGuard.validateModelEndpoint(target, isLoopbackHttpUrl(target), false);
         if (c.provider() == null || c.provider().length() > 80 || c.model() == null || c.model().isBlank() || c.model().length() > 128)
             throw new IllegalArgumentException("供应商/模型名称无效");
         if (c.contextTokens() < 2048 || c.contextTokens() > MAX_CONTEXT_TOKENS)
@@ -536,13 +564,20 @@ public class AiModelService {
         validate(c);
         if (!ignoreDisabled && governance != null && !governance.isEnabled())
             throw new IllegalStateException("AI 总开关已关闭（规则模式）");
+        if (!ignoreDisabled && dailyBudgetExceeded != null && dailyBudgetExceeded.getAsBoolean())
+            throw new IllegalStateException("已达到今日 AI Token 预算上限，已自动切换为规则模式");
         String target = endpoint(c);
+        OutboundUrlGuard.validateModelEndpoint(target, isLoopbackHttpUrl(target), true);
+        if (dataGovernance != null && !dataGovernance.isModelEndpointAllowed(target)) {
+            throw new IllegalStateException("当前数据治理策略要求仅使用本地模型端点，已拦截外发模型请求");
+        }
+        String effectivePrompt = dataGovernance == null ? prompt : dataGovernance.sanitizeText(prompt);
         boolean keyMissing = c.apiKey() == null || c.apiKey().isBlank();
         if ((!ignoreDisabled && !c.enabled()) || (keyMissing && !isLoopbackHttpUrl(target)))
             throw new IllegalStateException("请在AI配置中启用并配置模型");
         // Conservative UTF-8 byte budget; intentionally avoids silently dropping uploaded source or schema.
         int output = taskOutputLimit(c.maxOutputTokens(), limit);
-        long inputBytes = (system + prompt).getBytes(StandardCharsets.UTF_8).length;
+        long inputBytes = (system + effectivePrompt).getBytes(StandardCharsets.UTF_8).length;
         // auto（不设上限）时用保守预留参与本地预算，避免发出过长的输入而不给输出留空间。
         int reserve = output == MAX_OUTPUT_AUTO ? AUTO_OUTPUT_RESERVE : output;
         if (inputBytes + reserve + 1024 > c.contextTokens())
@@ -562,13 +597,13 @@ public class AiModelService {
         try {
             Reply reply=null;
             if(streamed) {
-                try { reply=streamOnce(c,system,prompt,output,timeout,requestId,started,headersReceived,sink); }
+                try { reply=streamOnce(c,system,effectivePrompt,output,timeout,requestId,started,headersReceived,sink); }
                 catch(StreamUnsupported unsupported) {
                     blockingOnly.add(target+"|"+c.model()); streamed=false;
                     log.info("AI_STREAM_UNSUPPORTED requestId={} status={}; falling back to a blocking request", requestId, unsupported.status);
                 }
             }
-            if(reply==null) reply=blockingOnce(c,system,prompt,output,timeout,requestId,started,headersReceived);
+            if(reply==null) reply=blockingOnce(c,system,effectivePrompt,output,timeout,requestId,started,headersReceived);
             reportedUsage=reply.usage(); reportedModel=reply.model(); firstToken=reply.firstTokenMs();
             if ("length".equals(reply.finishReason())) {
                 callStatus="OUTPUT_LIMIT";
@@ -603,6 +638,8 @@ public class AiModelService {
                     cost==null?null:cost.amount(),cost==null?null:cost.currency(),cost==null?null:cost.version(),
                     firstToken,c.provider(),streamed);
             AgentTrace.record(call);
+            if(directUsageSink!=null) try { directUsageSink.accept(call); }
+            catch(RuntimeException unavailableBudget) { log.warn("AI_DIRECT_USAGE_RECORD_UNAVAILABLE requestId={}",requestId); }
             if(modelPolicy!=null) try { modelPolicy.recordUsage(MDC.get("aiTaskId"),call); }
             catch(RuntimeException unavailableLedger) { log.warn("AI_USAGE_PERSISTENCE_UNAVAILABLE requestId={}",requestId); }
             log.info("AI_REQUEST_END requestId={} elapsedMs={} headersReceived={}", requestId, Duration.ofNanos(System.nanoTime() - started).toMillis(), headersReceived.get());
@@ -626,7 +663,8 @@ public class AiModelService {
         return thread;
     });
 
-    @jakarta.annotation.PreDestroy void stopStreams() { streamReaders.shutdownNow(); }
+    @Override public java.util.List<com.yt.ai.config.GracefulExecutors.Pool> managedExecutors() { return java.util.List.of(com.yt.ai.config.GracefulExecutors.primary("ai-model-streams", streamReaders)); }
+    @jakarta.annotation.PreDestroy void stopStreams() { com.yt.ai.config.GracefulExecutors.shutdown(streamReaders, "ai-model-streams", 3); }
 
     private HttpRequest.Builder request(Config c, int timeout) {
         var builder = HttpRequest.newBuilder(URI.create(endpoint(c))).timeout(Duration.ofMillis(timeout))
@@ -807,7 +845,12 @@ public class AiModelService {
     private String decrypt(String encrypted) throws Exception {
         if (encrypted == null || encrypted.isBlank())
             return "";
-        var parts = encrypted.split(":", -1);
-        return credentialCipher.decrypt(parts[0], parts[1]);
+        if (!encrypted.startsWith(CredentialCipher.VERSION_V2 + ":")) {
+            String[] parts = encrypted.split(":", -1);
+            if (parts.length >= 2) {
+                return credentialCipher.decrypt(parts[0], parts[1]);
+            }
+        }
+        return credentialCipher.decrypt(encrypted);
     }
 }

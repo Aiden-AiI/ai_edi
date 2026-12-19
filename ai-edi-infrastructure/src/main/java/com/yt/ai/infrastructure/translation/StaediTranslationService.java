@@ -2,6 +2,7 @@ package com.yt.ai.infrastructure.translation;
 
 import com.yt.ai.domain.partner.model.entity.PartnerEntity;
 import com.yt.ai.domain.translation.adapter.repository.IControlNumberRepository;
+import com.yt.ai.domain.translation.model.valobj.PartnerGuideSpec;
 import com.yt.ai.domain.translation.model.valobj.X12Delimiters;
 import com.yt.ai.domain.translation.model.valobj.X12FunctionalGroup;
 import com.yt.ai.domain.translation.model.valobj.X12Interchange;
@@ -9,6 +10,7 @@ import com.yt.ai.domain.translation.model.valobj.X12Segment;
 import com.yt.ai.domain.translation.model.valobj.X12Transaction;
 import com.yt.ai.domain.translation.model.valobj.X12ValidationError;
 import com.yt.ai.domain.translation.service.ITranslationService;
+import com.yt.ai.domain.translation.service.PartnerGuideEvaluator;
 import com.yt.ai.types.enums.EdiEnum;
 import com.yt.ai.types.enums.ResponseCode;
 import com.yt.ai.types.exception.AppException;
@@ -25,16 +27,24 @@ import io.xlate.edi.stream.EDIStreamValidationError;
 import io.xlate.edi.stream.EDIStreamWriter;
 import io.xlate.edi.stream.EDIValidationException;
 import io.xlate.edi.stream.Location;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 import javax.xml.stream.XMLInputFactory;
 import javax.xml.stream.XMLStreamConstants;
@@ -86,6 +96,104 @@ public class StaediTranslationService implements ITranslationService {
             int maxSegments) {
         int limit = maxSegments <= 0 ? 2000 : Math.min(maxSegments, 5000);
         return readStream(x12, false, guide, limit).readableDocument(guide);
+    }
+
+    @Override
+    public InboundInspection inspectInbound(
+            InputStream x12,
+            PartnerEntity partner,
+            Function<String, Optional<PartnerGuideSpec>> guideLookup) {
+        if (x12 == null) {
+            throw new IllegalArgumentException("X12 输入流为空");
+        }
+        if (partner == null) {
+            throw new IllegalArgumentException("交易伙伴为空");
+        }
+        ControlCharValidatingStream guarded = new ControlCharValidatingStream(x12);
+        EDIInputFactory factory = EDIInputFactory.newFactory();
+        EDIStreamReader reader = factory.createEDIStreamReader(guarded);
+        InboundInspectState state = new InboundInspectState(partner, guideLookup);
+        try {
+            while (reader.hasNext()) {
+                EDIStreamEvent event = reader.next();
+                switch (event) {
+                    case START_INTERCHANGE -> {
+                        guarded.verifyIsaHeaderPrefix();
+                        String[] ver = reader.getVersion();
+                        String isaVer = ver != null && ver.length > 0 ? ver[0] : DEFAULT_ISA_VERSION;
+                        reader.setControlSchema(controlSchema(isaVer));
+                        state.delimiters = delimitersOf(reader, isaVer);
+                        state.componentSeparator = state.delimiters.component();
+                    }
+                    case START_SEGMENT -> state.beginSegment(reader.getText());
+                    case START_COMPOSITE -> state.beginComposite();
+                    case ELEMENT_DATA -> state.addElementData(reader.getText());
+                    case END_COMPOSITE -> state.endComposite();
+                    case END_SEGMENT -> state.endSegment();
+                    case SEGMENT_ERROR, ELEMENT_DATA_ERROR -> state.addSyntaxError(reader, event);
+                    default -> {
+                    }
+                }
+            }
+            guarded.verifyIsaHeaderPrefix();
+            return state.finish();
+        } catch (IllegalArgumentException ex) {
+            throw ex;
+        } catch (EDIStreamException | IllegalStateException ex) {
+            throw new IllegalArgumentException(ex.getMessage(), ex);
+        } finally {
+            closeQuietly(reader);
+        }
+    }
+
+    @Override
+    public Set<String> detectDocTypes(InputStream x12) {
+        if (x12 == null) {
+            return Set.of();
+        }
+        EDIInputFactory factory = EDIInputFactory.newFactory();
+        EDIStreamReader reader = factory.createEDIStreamReader(x12);
+        Set<String> docTypes = new LinkedHashSet<>();
+        boolean inSt = false;
+        int stElemIndex = 0;
+        try {
+            while (reader.hasNext()) {
+                EDIStreamEvent event = reader.next();
+                switch (event) {
+                    case START_SEGMENT -> {
+                        inSt = "ST".equals(reader.getText());
+                        stElemIndex = 0;
+                    }
+                    case ELEMENT_DATA -> {
+                        if (inSt) {
+                            stElemIndex++;
+                            if (stElemIndex == 1) {
+                                String code = reader.getText();
+                                if (code != null && !code.isBlank()) {
+                                    String clean = code.trim();
+                                    if (!clean.matches("[0-9]{3}")) {
+                                        throw new IllegalArgumentException("ST01事务类型无效");
+                                    }
+                                    if (docTypes.size() >= 64 && !docTypes.contains(clean)) {
+                                        throw new IllegalArgumentException("报文事务类型种类超过安全上限");
+                                    }
+                                    docTypes.add(clean);
+                                }
+                                inSt = false;
+                            }
+                        }
+                    }
+                    case END_SEGMENT -> inSt = false;
+                    default -> {
+                    }
+                }
+            }
+            return Set.copyOf(docTypes);
+        } catch (EDIStreamException | IllegalStateException ex) {
+            throw new IllegalArgumentException("无法流式识别 X12 事务类型: " + ex.getMessage(), ex);
+        } finally {
+            closeQuietly(reader);
+        }
     }
 
     private ParseResult read(InputStream x12,boolean retainModel) {
@@ -164,7 +272,7 @@ public class StaediTranslationService implements ITranslationService {
                 for (X12Transaction tx : group.transactions()) {
                     writeSt(writer, tx);
                     for (X12Segment segment : tx.segments()) {
-                        writeBusinessSegment(writer, segment, delimiters.component());
+                        writeBusinessSegment(writer, segment, delimiters);
                     }
                     writeSe(writer, tx);
                 }
@@ -222,7 +330,7 @@ public class StaediTranslationService implements ITranslationService {
                         values.add(value);
                     }
                 } else if(event==XMLStreamConstants.END_ELEMENT) {
-                    if(tag!=null && xml.getLocalName().equals(tag)) {writeBusinessSegment(writer,new X12Segment(tag,values),delimiters.component());count++;tag=null;}
+                    if(tag!=null && xml.getLocalName().equals(tag)) {writeBusinessSegment(writer,new X12Segment(tag,values),delimiters);count++;tag=null;}
                     else if(xml.getLocalName().equals("X12Business"))ended=true;
                 }
             }
@@ -380,21 +488,29 @@ public class StaediTranslationService implements ITranslationService {
         writer.writeEndSegment();
     }
 
-    private static void writeBusinessSegment(EDIStreamWriter writer, X12Segment segment, char componentSeparator)
+    private static void writeBusinessSegment(EDIStreamWriter writer, X12Segment segment, X12Delimiters delimiters)
             throws EDIStreamException {
         writer.writeStartSegment(segment.tag());
         for (String element : segment.elements()) {
-            writeElement(writer, element, componentSeparator);
+            writeElement(writer, element, delimiters);
         }
         writer.writeEndSegment();
     }
 
-    private static void writeElement(EDIStreamWriter writer, String element, char componentSeparator)
+    private static void writeElement(EDIStreamWriter writer, String element, X12Delimiters delimiters)
             throws EDIStreamException {
         if (element == null || element.isEmpty()) {
             writer.writeEmptyElement();
             return;
         }
+        // 严禁业务元素值携带出站元素/段分隔符或控制字符，防止 997/业务报文分隔符注入
+        for (int i = 0; i < element.length(); i++) {
+            char ch = element.charAt(i);
+            if (ch == delimiters.element() || ch == delimiters.segment() || ch < 32 || ch > 126) {
+                throw new IllegalArgumentException("X12 元素值包含非法分隔符或非可打印 ASCII 字符");
+            }
+        }
+        char componentSeparator = delimiters.component();
         if (element.indexOf(componentSeparator) >= 0) {
             writer.writeStartElement();
             String[] parts = element.split(Pattern.quote(String.valueOf(componentSeparator)), -1);
@@ -908,6 +1024,454 @@ public class StaediTranslationService implements ITranslationService {
 
         private X12Transaction toTransaction() {
             return new X12Transaction(code, controlNumber, segments);
+        }
+    }
+
+    /** 流式校验控制字符并采样前 106 字节核验 ISA 定长头与分隔符不冲突，保持 O(1) 内存。 */
+    private static final class ControlCharValidatingStream extends FilterInputStream {
+        private final byte[] header = new byte[106];
+        private int headerLen = 0;
+        private boolean headerChecked = false;
+
+        private ControlCharValidatingStream(InputStream in) {
+            super(in);
+        }
+
+        @Override
+        public int read() throws IOException {
+            int b = super.read();
+            if (b >= 0) {
+                inspectByte(b);
+            }
+            return b;
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) throws IOException {
+            int n = super.read(b, off, len);
+            if (n > 0) {
+                for (int i = off; i < off + n; i++) {
+                    inspectByte(b[i] & 0xFF);
+                }
+            }
+            return n;
+        }
+
+        private void inspectByte(int b) {
+            if (b < 32 && b != '\r' && b != '\n' && b != '\t') {
+                throw new IllegalArgumentException("报文包含不允许的控制字符");
+            }
+            if (headerLen < header.length) {
+                header[headerLen++] = (byte) b;
+            }
+        }
+
+        private void verifyIsaHeaderPrefix() {
+            if (headerChecked) {
+                return;
+            }
+            headerChecked = true;
+            if (headerLen < 106 || header[0] != 'I' || header[1] != 'S' || header[2] != 'A') {
+                throw new IllegalArgumentException("必须提供完整 ISA…IEA 报文");
+            }
+            char e = (char) (header[3] & 0xFF);
+            char c = (char) (header[104] & 0xFF);
+            char t = (char) (header[105] & 0xFF);
+            if (e == t || e == c || c == t) {
+                throw new IllegalArgumentException("报文分隔符冲突");
+            }
+        }
+    }
+
+    /**
+     * 入站单趟流式信封与实施指南状态机：
+     * - 校验与 Order850Translator.parseEnvelope 对齐（无 8MiB/100k 段硬限制）；
+     * - 普通业务事务不缓存段内容，仅 997 保留 AK 段，保证 187MB+ 文件 O(1) 堆内存；
+     * - 按 groupControl:txControl 精确归属每个事务集的实施指南错误。
+     */
+    private static final class InboundInspectState {
+        private static final int[] ISA_LENGTHS = {2, 10, 2, 10, 2, 15, 2, 15, 6, 4, 1, 5, 9, 1, 1, 1};
+        private static final int MAX_GROUPS = 1_000;
+        private static final int MAX_TOTAL_TRANSACTIONS = 50_000;
+        private static final int MAX_SYNTAX_ERRORS = 200;
+        private static final int MAX_GUIDE_ERRORS_PER_TX = 200;
+        private static final int MAX_TOTAL_GUIDE_ERRORS = 1_000;
+        private static final int MAX_SEGMENT_ELEMENTS = 256;
+        private static final int MAX_SEGMENT_BYTES = 64 * 1024;
+        private static final int MAX_997_SEGMENTS = 10_000;
+        private static final int MAX_997_RETAINED_BYTES = 4 * 1024 * 1024;
+
+        private final PartnerEntity partner;
+        private final Function<String, Optional<PartnerGuideSpec>> guideLookup;
+        private final Map<String, Optional<PartnerGuideSpec>> guideCache = new HashMap<>();
+        private final Map<String, List<X12ValidationError>> guideErrorsByTxKey = new LinkedHashMap<>();
+        private final Map<String, PartnerGuideSpec.ViolationAction> violationActionByGroup = new LinkedHashMap<>();
+        private final List<X12ValidationError> syntaxErrors = new ArrayList<>();
+        private final List<X12FunctionalGroup> groups = new ArrayList<>();
+        private final Set<String> seenTxIds = new HashSet<>();
+
+        private X12Delimiters delimiters = X12Delimiters.DEFAULT;
+        private char componentSeparator = '>';
+        private String senderQualifier = "";
+        private String senderId;
+        private String receiverQualifier = "";
+        private String receiverId = "";
+        private String date = "";
+        private String time = "";
+        private String version = DEFAULT_ISA_VERSION;
+        private String controlNumber = "";
+        private boolean ackRequested;
+        private String usageIndicator = DEFAULT_USAGE;
+
+        private boolean isaSeen;
+        private boolean ieaSeen;
+        private GroupDraft currentGroup;
+        private TxDraft currentTx;
+        private boolean retainCurrentTxSegments;
+        private int groupCount;
+        private int totalTransactions;
+        private int totalGuideErrors;
+        private int retained997Bytes;
+        private int currentGroupTxCount;
+        private int currentTxSegmentCount;
+        private int currentSegmentBytes;
+        private String currentTxKey = "";
+        private PartnerGuideEvaluator.Session activeGuideSession;
+
+        private String currentTag;
+        private final List<String> currentElements = new ArrayList<>();
+        private List<String> compositeParts;
+        private int totalSegmentCount;
+
+        private InboundInspectState(
+                PartnerEntity partner,
+                Function<String, Optional<PartnerGuideSpec>> guideLookup) {
+            this.partner = partner;
+            this.guideLookup = guideLookup;
+        }
+
+        private boolean shouldCaptureCurrentElements() {
+            if (currentTag == null) {
+                return false;
+            }
+            if (retainCurrentTxSegments || activeGuideSession != null) {
+                return true;
+            }
+            return switch (currentTag) {
+                case "ISA", "GS", "ST", "SE", "GE", "IEA" -> true;
+                default -> false;
+            };
+        }
+
+        private void beginSegment(String tag) {
+            if (ieaSeen) {
+                throw new IllegalArgumentException("交换缺少IEA或存在额外数据");
+            }
+            if (tag == null || !tag.matches("[A-Z][A-Z0-9]{1,2}")) {
+                throw new IllegalArgumentException("X12段标识符无效");
+            }
+            currentTag = tag;
+            currentElements.clear();
+            currentSegmentBytes = 0;
+            compositeParts = null;
+            totalSegmentCount++;
+        }
+
+        private void beginComposite() {
+            if (!shouldCaptureCurrentElements()) {
+                return;
+            }
+            compositeParts = new ArrayList<>();
+        }
+
+        private void addElementData(String text) {
+            if (!shouldCaptureCurrentElements()) {
+                return;
+            }
+            String safe = text == null ? "" : text;
+            currentSegmentBytes += safe.length();
+            if (currentSegmentBytes > MAX_SEGMENT_BYTES) {
+                throw new IllegalArgumentException("单个X12段超过64KiB安全上限");
+            }
+            if (compositeParts != null) {
+                if (compositeParts.size() >= MAX_SEGMENT_ELEMENTS) {
+                    throw new IllegalArgumentException("复合元素子项数量超过安全上限");
+                }
+                compositeParts.add(safe);
+            } else {
+                if (currentElements.size() >= MAX_SEGMENT_ELEMENTS) {
+                    throw new IllegalArgumentException("单个X12段元素数量超过安全上限");
+                }
+                currentElements.add(safe);
+            }
+        }
+
+        private void endComposite() {
+            if (!shouldCaptureCurrentElements()) {
+                return;
+            }
+            if (compositeParts == null) {
+                currentElements.add("");
+            } else {
+                currentElements.add(String.join(String.valueOf(componentSeparator), compositeParts));
+            }
+            compositeParts = null;
+        }
+
+        private void endSegment() {
+            switch (currentTag) {
+                case "ISA" -> handleIsa(new X12Segment("ISA", List.copyOf(currentElements)));
+                case "GS" -> handleGs(new X12Segment("GS", List.copyOf(currentElements)));
+                case "ST" -> handleSt(new X12Segment("ST", List.copyOf(currentElements)));
+                case "SE" -> handleSe(new X12Segment("SE", List.copyOf(currentElements)));
+                case "GE" -> handleGe(new X12Segment("GE", List.copyOf(currentElements)));
+                case "IEA" -> handleIea(new X12Segment("IEA", List.copyOf(currentElements)));
+                default -> handleBusinessSegment();
+            }
+        }
+
+        private void handleIsa(X12Segment isa) {
+            if (isaSeen) {
+                throw new IllegalArgumentException("事务缺少SE或信封结构错误");
+            }
+            if (isa.size() != 16) {
+                throw new IllegalArgumentException("ISA 元素数不正确");
+            }
+            for (int i = 0; i < 16; i++) {
+                if (isa.getElement(i + 1).length() != ISA_LENGTHS[i]) {
+                    throw new IllegalArgumentException("ISA" + (i + 1) + " 定长不正确");
+                }
+            }
+            if (!"00401".equals(isa.getElement(12)) || !"U".equals(isa.getElement(11))) {
+                throw new IllegalArgumentException("当前仅支持 X12 004010");
+            }
+            expect(isa.getElement(5), partner.getIsaQualifier(), "伙伴 ISA 限定符");
+            expect(isa.getElement(6).trim(), partner.getIsaId(), "伙伴 ISA ID");
+            expect(isa.getElement(7), partner.getSelfIsaQualifier(), "本方 ISA 限定符");
+            expect(isa.getElement(8).trim(), partner.getSelfIsaId(), "本方 ISA ID");
+            expect(isa.getElement(15), partner.getUsageIndicator(), "测试/生产标识");
+            if (!isa.getElement(13).matches("[0-9]{9}")) {
+                throw new IllegalArgumentException("ISA13 控制号无效");
+            }
+            isaSeen = true;
+            senderQualifier = isa.getElement(5);
+            senderId = isa.getElement(6).trim();
+            receiverQualifier = isa.getElement(7);
+            receiverId = isa.getElement(8).trim();
+            date = isa.getElement(9);
+            time = isa.getElement(10);
+            version = isa.getElement(12);
+            controlNumber = isa.getElement(13);
+            ackRequested = "1".equals(isa.getElement(14));
+            usageIndicator = isa.getElement(15);
+        }
+
+        private void handleGs(X12Segment gs) {
+            if (!isaSeen || currentGroup != null || currentTx != null) {
+                throw new IllegalArgumentException("事务缺少SE或信封结构错误");
+            }
+            if (groupCount >= MAX_GROUPS) {
+                throw new IllegalArgumentException("功能组数量超过安全上限");
+            }
+            if (!gs.getElement(1).matches("[A-Z0-9]{2}")) {
+                throw new IllegalArgumentException("GS01功能组标识无效");
+            }
+            if (!gs.getElement(6).matches("[A-Za-z0-9]{1,9}")) {
+                throw new IllegalArgumentException("GS06组控制号无效");
+            }
+            if (!"004010".equals(gs.getElement(8))) {
+                throw new IllegalArgumentException("当前仅支持 GS08=004010");
+            }
+            expect(gs.getElement(2), partner.getGsId(), "伙伴 GS ID");
+            expect(gs.getElement(3), partner.getSelfGsId(), "本方 GS ID");
+            currentGroup = GroupDraft.from(gs);
+            currentGroupTxCount = 0;
+            groupCount++;
+        }
+
+        private void handleSt(X12Segment st) {
+            if (currentGroup == null || currentTx != null) {
+                throw new IllegalArgumentException("事务缺少SE或信封结构错误");
+            }
+            if (totalTransactions >= MAX_TOTAL_TRANSACTIONS) {
+                throw new IllegalArgumentException("单次交换事务集总数超过安全上限");
+            }
+            String docType = st.getElement(1);
+            String stCtrl = st.getElement(2);
+            if (!docType.matches("[0-9]{3}")) {
+                throw new IllegalArgumentException("ST01事务类型无效");
+            }
+            if (!stCtrl.matches("[A-Za-z0-9]{4,9}")) {
+                throw new IllegalArgumentException("ST02事务控制号无效");
+            }
+            if ("850".equals(docType) && !"PO".equals(currentGroup.functionalId)) {
+                throw new IllegalArgumentException("850要求 GS01=PO");
+            }
+            if (!seenTxIds.add(currentGroup.controlNumber + "/" + stCtrl)) {
+                throw new IllegalArgumentException("事务控制号缺失或重复");
+            }
+            currentTx = TxDraft.from(st);
+            currentGroupTxCount++;
+            totalTransactions++;
+            currentTxSegmentCount = 1; // ST 本身计 1
+            retainCurrentTxSegments = "997".equals(docType);
+            currentTxKey = ITranslationService.txKey(currentGroup.controlNumber, stCtrl);
+            activeGuideSession = null;
+            if (!retainCurrentTxSegments && guideLookup != null) {
+                Optional<PartnerGuideSpec> guideOpt =
+                        guideCache.computeIfAbsent(docType, dt -> {
+                            Optional<PartnerGuideSpec> found = guideLookup.apply(dt);
+                            return found == null ? Optional.empty() : found;
+                        });
+                if (guideOpt.isPresent()) {
+                    PartnerGuideSpec spec = guideOpt.get();
+                    violationActionByGroup.merge(
+                            currentGroup.controlNumber,
+                            spec.onViolation(),
+                            (a, b) -> a == PartnerGuideSpec.ViolationAction.REJECT
+                                            || b == PartnerGuideSpec.ViolationAction.REJECT
+                                    ? PartnerGuideSpec.ViolationAction.REJECT
+                                    : b);
+                    activeGuideSession = PartnerGuideEvaluator.newSession(spec, MAX_GUIDE_ERRORS_PER_TX);
+                    activeGuideSession.onStartTransaction(docType, stCtrl, currentTxSegmentCount);
+                }
+            }
+        }
+
+        private void handleBusinessSegment() {
+            if (currentTx == null) {
+                throw new IllegalArgumentException("事务缺少SE或信封结构错误");
+            }
+            currentTxSegmentCount++;
+            if (retainCurrentTxSegments) {
+                if (currentTx.segments.size() >= MAX_997_SEGMENTS
+                        || retained997Bytes + currentSegmentBytes > MAX_997_RETAINED_BYTES) {
+                    throw new IllegalArgumentException("997回执报文超过安全留存上限");
+                }
+                retained997Bytes += currentSegmentBytes;
+                currentTx.segments.add(new X12Segment(currentTag, List.copyOf(currentElements)));
+            } else if (activeGuideSession != null) {
+                appendTxGuideErrors(activeGuideSession.onSegment(currentTxSegmentCount, currentTag, currentElements));
+            }
+        }
+
+        private void handleSe(X12Segment se) {
+            if (currentTx == null || currentGroup == null) {
+                throw new IllegalArgumentException("事务缺少SE");
+            }
+            currentTxSegmentCount++; // SE 本身计 1
+            expect(se.getElement(2), currentTx.controlNumber, "ST/SE 控制号");
+            checkCount(se.getElement(1), currentTxSegmentCount, "SE 段数");
+            if (activeGuideSession != null) {
+                appendTxGuideErrors(activeGuideSession.onEndTransaction(currentTxSegmentCount));
+                activeGuideSession = null;
+            }
+            currentGroup.transactions.add(currentTx.toTransaction());
+            currentTx = null;
+            retainCurrentTxSegments = false;
+            currentTxKey = "";
+        }
+
+        private void handleGe(X12Segment ge) {
+            if (currentGroup == null || currentTx != null || currentGroupTxCount == 0) {
+                throw new IllegalArgumentException("功能组缺少事务或GE");
+            }
+            checkCount(ge.getElement(1), currentGroupTxCount, "GE 事务数");
+            expect(ge.getElement(2), currentGroup.controlNumber, "GS/GE 控制号");
+            groups.add(currentGroup.toGroup());
+            currentGroup = null;
+            currentGroupTxCount = 0;
+        }
+
+        private void handleIea(X12Segment iea) {
+            if (!isaSeen || currentGroup != null || currentTx != null || groupCount == 0) {
+                throw new IllegalArgumentException("交换缺少IEA或存在额外数据");
+            }
+            checkCount(iea.getElement(1), groupCount, "IEA 功能组数");
+            expect(iea.getElement(2), controlNumber, "ISA/IEA 控制号");
+            ieaSeen = true;
+        }
+
+        private void appendTxGuideErrors(List<X12ValidationError> errs) {
+            if (errs == null || errs.isEmpty() || currentTxKey.isEmpty() || totalGuideErrors >= MAX_TOTAL_GUIDE_ERRORS) {
+                return;
+            }
+            List<X12ValidationError> bucket =
+                    guideErrorsByTxKey.computeIfAbsent(currentTxKey, k -> new ArrayList<>());
+            for (X12ValidationError err : errs) {
+                if (bucket.size() >= MAX_GUIDE_ERRORS_PER_TX || totalGuideErrors >= MAX_TOTAL_GUIDE_ERRORS) {
+                    break;
+                }
+                bucket.add(err);
+                totalGuideErrors++;
+            }
+        }
+
+        private void addSyntaxError(EDIStreamReader reader, EDIStreamEvent event) {
+            if (syntaxErrors.size() >= MAX_SYNTAX_ERRORS) {
+                return;
+            }
+            Location location = reader.getLocation();
+            int position = location.getSegmentPosition() > 0 ? location.getSegmentPosition() : totalSegmentCount;
+            String tag = location.getSegmentTag();
+            if (tag == null || tag.isBlank()) {
+                tag = reader.hasText() ? reader.getText() : currentTag;
+            }
+            String code = "";
+            try {
+                EDIStreamValidationError errorType = reader.getErrorType();
+                if (errorType != null) {
+                    code = errorType.name();
+                }
+            } catch (IllegalStateException ignored) {
+                code = event.name();
+            }
+            String message = reader.hasText() ? reader.getText() : code;
+            syntaxErrors.add(new X12ValidationError(
+                    position,
+                    tag == null ? "" : tag,
+                    ParseState.elementRef(reader),
+                    code,
+                    message == null || message.isBlank() ? code : message));
+        }
+
+        private InboundInspection finish() {
+            if (!isaSeen || !ieaSeen || currentGroup != null || currentTx != null || groupCount == 0) {
+                throw new IllegalArgumentException("交换缺少IEA或存在额外数据");
+            }
+            X12Interchange interchange = new X12Interchange(
+                    delimiters,
+                    senderQualifier,
+                    senderId,
+                    receiverQualifier,
+                    receiverId,
+                    date,
+                    time,
+                    version,
+                    controlNumber,
+                    ackRequested,
+                    usageIndicator,
+                    List.copyOf(groups));
+            Map<String, List<X12ValidationError>> frozenGuide = new LinkedHashMap<>();
+            guideErrorsByTxKey.forEach((k, v) -> frozenGuide.put(k, List.copyOf(v)));
+            return new InboundInspection(
+                    interchange,
+                    Map.copyOf(frozenGuide),
+                    List.copyOf(syntaxErrors),
+                    Map.copyOf(violationActionByGroup));
+        }
+
+        private static void expect(String actual, String expected, String label) {
+            if (!Objects.equals(actual, expected)) {
+                throw new IllegalArgumentException(label + "不匹配");
+            }
+        }
+
+        private static void checkCount(String value, int expected, String label) {
+            // 与 Order850Translator.count 保持一致：按数字解析，兼容合法前导零（如 SE*0006*0001 / GE*01*1001）
+            if (value == null || !value.matches("[0-9]{1,9}") || Integer.parseInt(value) != expected) {
+                throw new IllegalArgumentException(label + "不一致");
+            }
         }
     }
 }

@@ -26,8 +26,8 @@ spring:
     type: com.zaxxer.hikari.HikariDataSource
     hikari:
       pool-name: AiEdi_HikariCP
-      minimum-idle: 2
-      maximum-pool-size: 10
+      minimum-idle: ${DB_POOL_MIN_IDLE:4}
+      maximum-pool-size: ${DB_POOL_MAX_SIZE:32}
       idle-timeout: 60000
       max-lifetime: 300000
       keepalive-time: 60000
@@ -53,6 +53,14 @@ edi:
     enabled: ${EDI_OA_AUTH_ENABLED:true}
     oa-base-url: ${EDI_OA_BASE_URL:https://ytoms-api.cht-group.net}
     cookie-secure: ${EDI_SESSION_COOKIE_SECURE:true}
+    trusted-proxies: ${EDI_AUTH_TRUSTED_PROXIES:}
+    local:
+      enabled: ${EDI_LOCAL_AUTH_ENABLED:false}
+  security:
+    outbound:
+      allow-loopback: ${EDI_OUTBOUND_ALLOW_LOOPBACK:false}
+      allowed-hosts: ${EDI_OUTBOUND_ALLOWED_HOSTS:}
+      allowed-cidrs: ${EDI_OUTBOUND_ALLOWED_CIDRS:}
   webhook:
     allow-anonymous: ${EDI_WEBHOOK_ALLOW_ANONYMOUS:false}
   order850:
@@ -62,10 +70,14 @@ edi:
     allow-empty-cidr: ${EDI_AS2_ALLOW_EMPTY_CIDR:false}
     allow-unsigned-inbound: ${EDI_AS2_ALLOW_UNSIGNED_INBOUND:false}
     allow-unencrypted-inbound: ${EDI_AS2_ALLOW_UNENCRYPTED_INBOUND:false}
+    trusted-proxies: ${EDI_AS2_TRUSTED_PROXIES:}
+  inventory846:
+    imap:
+      allow-plain: ${EDI_INVENTORY846_IMAP_ALLOW_PLAIN:false}
   storage:
     root: ${EDI_STORAGE_ROOT:./data/edi}
   shadow:
-    enabled: true
+    enabled: ${EDI_SHADOW_ENABLED:false}
     inbox: ${EDI_SHADOW_INBOX:./data/edi/inbox}
     scan-ms: 5000
   task:

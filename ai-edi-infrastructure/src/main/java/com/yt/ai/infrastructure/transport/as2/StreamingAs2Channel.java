@@ -57,6 +57,7 @@ import java.security.PrivateKey;
 import java.security.Signature;
 import java.security.cert.Certificate;
 import java.security.cert.X509Certificate;
+import java.security.interfaces.RSAPublicKey;
 import org.bouncycastle.mail.smime.SMIMESignedParser;
 import org.bouncycastle.operator.bc.BcDigestCalculatorProvider;
 import java.time.ZoneOffset;
@@ -87,6 +88,8 @@ public final class StreamingAs2Channel {
 
     public static final int MAX_MDN_WIRE_BYTES = 2 * 1024 * 1024;
 
+    public record SelfKeyPair(PrivateKey privateKey, X509Certificate certificate) {}
+
     public record Settings(
             String selfId,
             String partnerId,
@@ -109,7 +112,41 @@ public final class StreamingAs2Channel {
             int responseTimeoutMs,
             long maxInboundBytes,
             long maxDecompressedBytes,
-            String authorizationHeader) {
+            String authorizationHeader,
+            List<SelfKeyPair> fallbackSelfKeys) {
+        public Settings {
+            fallbackSelfKeys = fallbackSelfKeys == null ? List.of() : List.copyOf(fallbackSelfKeys);
+        }
+
+        public Settings(
+                String selfId,
+                String partnerId,
+                PrivateKey selfKey,
+                X509Certificate selfCertificate,
+                X509Certificate partnerCertificate,
+                List<X509Certificate> verifyCertificates,
+                String signAlgorithm,
+                String encryptAlgorithm,
+                boolean compress,
+                boolean compressBeforeSigning,
+                boolean sendSigned,
+                boolean sendEncrypted,
+                boolean requireSigned,
+                boolean requireEncrypted,
+                EdiEnum.MdnMode mdnMode,
+                boolean signedMdn,
+                String asyncMdnCallbackUrl,
+                int connectTimeoutMs,
+                int responseTimeoutMs,
+                long maxInboundBytes,
+                long maxDecompressedBytes,
+                String authorizationHeader) {
+            this(selfId, partnerId, selfKey, selfCertificate, partnerCertificate, verifyCertificates,
+                    signAlgorithm, encryptAlgorithm, compress, compressBeforeSigning, sendSigned, sendEncrypted,
+                    requireSigned, requireEncrypted, mdnMode, signedMdn, asyncMdnCallbackUrl, connectTimeoutMs,
+                    responseTimeoutMs, maxInboundBytes, maxDecompressedBytes, authorizationHeader, List.of());
+        }
+
         public Settings(
                 String selfId,
                 String partnerId,
@@ -135,7 +172,7 @@ public final class StreamingAs2Channel {
             this(selfId, partnerId, selfKey, selfCertificate, partnerCertificate, verifyCertificates,
                     signAlgorithm, encryptAlgorithm, compress, compressBeforeSigning, sendSigned, sendEncrypted,
                     requireSigned, requireEncrypted, mdnMode, signedMdn, asyncMdnCallbackUrl, connectTimeoutMs,
-                    responseTimeoutMs, maxInboundBytes, maxDecompressedBytes, null);
+                    responseTimeoutMs, maxInboundBytes, maxDecompressedBytes, null, List.of());
         }
     }
 
@@ -219,15 +256,13 @@ public final class StreamingAs2Channel {
                 && (settings.asyncMdnCallbackUrl() == null || settings.asyncMdnCallbackUrl().isBlank())) {
             throw new IllegalStateException("异步MDN模式必须先配置本方公网访问地址（publicBaseUrl）");
         }
-        Signature proof = Signature.getInstance("SHA256withRSA");
-        byte[] challenge = UUID.randomUUID().toString().getBytes(StandardCharsets.US_ASCII);
-        proof.initSign(settings.selfKey());
-        proof.update(challenge);
-        byte[] sig = proof.sign();
-        proof.initVerify(settings.selfCertificate());
-        proof.update(challenge);
-        if (!proof.verify(sig)) {
-            throw new IllegalArgumentException("Private key does not match self certificate");
+        verifyKeyPair(settings.selfKey(), settings.selfCertificate(), "Private key does not match self certificate");
+        for (SelfKeyPair fallback : settings.fallbackSelfKeys()) {
+            if (fallback == null || fallback.privateKey() == null || fallback.certificate() == null) {
+                throw new IllegalArgumentException("Fallback self key pair must not be null");
+            }
+            fallback.certificate().checkValidity();
+            verifyKeyPair(fallback.privateKey(), fallback.certificate(), "Fallback private key does not match certificate");
         }
         keys = KeyStore.getInstance("PKCS12");
         try {
@@ -237,6 +272,33 @@ public final class StreamingAs2Channel {
         }
         keys.setKeyEntry("self", settings.selfKey(), temporaryPassword.toCharArray(), new Certificate[] { settings.selfCertificate() });
         keys.setCertificateEntry("peer", settings.partnerCertificate());
+    }
+
+    private static void verifyKeyPair(PrivateKey key, X509Certificate certificate, String mismatchMessage)
+            throws GeneralSecurityException {
+        String keyAlg = Objects.requireNonNull(key, "Private key is required").getAlgorithm();
+        // phase2-lib 6.2.0 签名算法枚举与 CMS KeyTrans 解密均固定依赖 RSA，禁止接受非 RSA 或弱密钥/弱摘要证书
+        if (!"RSA".equalsIgnoreCase(keyAlg)) {
+            throw new IllegalArgumentException("当前 AS2 传输实现（phase2-lib 6.2）仅支持 RSA 本方证书（>=2048位）");
+        }
+        if (!(certificate.getPublicKey() instanceof RSAPublicKey rsa) || rsa.getModulus().bitLength() < 2048) {
+            throw new IllegalArgumentException("本方 RSA 证书密钥长度不能低于 2048 位");
+        }
+        String sigAlgUpper = Objects.toString(certificate.getSigAlgName(), "").toUpperCase(Locale.ROOT);
+        if (sigAlgUpper.contains("MD2") || sigAlgUpper.contains("MD5")
+                || sigAlgUpper.contains("SHA1") || sigAlgUpper.contains("SHA-1")) {
+            throw new IllegalArgumentException("拒绝使用不安全摘要算法（MD2/MD5/SHA-1）签发的本方证书: " + certificate.getSigAlgName());
+        }
+        Signature proof = Signature.getInstance("SHA256withRSA");
+        byte[] challenge = UUID.randomUUID().toString().getBytes(StandardCharsets.US_ASCII);
+        proof.initSign(key);
+        proof.update(challenge);
+        byte[] sig = proof.sign();
+        proof.initVerify(certificate);
+        proof.update(challenge);
+        if (!proof.verify(sig)) {
+            throw new IllegalArgumentException(mismatchMessage);
+        }
     }
 
     private static ECryptoAlgorithmSign signAlgorithm(String value) {
@@ -451,7 +513,52 @@ public final class StreamingAs2Channel {
         AS2ReceiverModule receiver = new AS2ReceiverModule();
         receiver.initDynamicComponent(session, null);
 
+        List<SelfKeyPair> decryptCandidates = new ArrayList<>();
+        decryptCandidates.add(new SelfKeyPair(settings.selfKey(), settings.selfCertificate()));
+        decryptCandidates.addAll(settings.fallbackSelfKeys());
+
         AS2ReceiverHandler handler = new AS2ReceiverHandler(receiver) {
+            @Override
+            protected void decrypt(IMessage aMsg, AS2ResourceHelper aResHelper) throws AS2Exception {
+                // 本方证书零停机轮换期间按 ACTIVE -> NEXT -> PREVIOUS 顺序尝试解密入站密文，
+                // 确保伙伴切换新公钥前后的入站报文均不中断。
+                BCCryptoHelper helper = new BCCryptoHelper();
+                boolean disableDecrypt = aMsg.partnership().isDisableDecrypt();
+                boolean forceDecrypt = aMsg.partnership().isForceDecrypt();
+                boolean encrypted;
+                try {
+                    encrypted = helper.isEncrypted(aMsg.getData());
+                } catch (Exception ex) {
+                    throw new AS2DispositionException(
+                            DispositionType.createError("decryption-failed"),
+                            "Failed to inspect AS2 encryption envelope",
+                            ex);
+                }
+                if ((encrypted && disableDecrypt) || (!encrypted && !forceDecrypt)) {
+                    return;
+                }
+                Exception lastErr = null;
+                for (SelfKeyPair candidate : decryptCandidates) {
+                    try {
+                        MimeBodyPart decrypted = helper.decrypt(
+                                aMsg.getData(),
+                                candidate.certificate(),
+                                candidate.privateKey(),
+                                forceDecrypt,
+                                aResHelper);
+                        aMsg.setData(decrypted);
+                        aMsg.attrs().putIn(AS2Message.ATTRIBUTE_RECEIVED_ENCRYPTED, true);
+                        return;
+                    } catch (Exception ex) {
+                        lastErr = ex;
+                    }
+                }
+                throw new AS2DispositionException(
+                        DispositionType.createError("decryption-failed"),
+                        "Decryption failed against all ACTIVE/NEXT/PREVIOUS self certificates",
+                        lastErr);
+            }
+
             @Override
             protected void verify(IMessage aMsg, AS2ResourceHelper aResHelper) throws AS2DispositionException {
                 BCCryptoHelper helper = new BCCryptoHelper();
@@ -586,6 +693,7 @@ public final class StreamingAs2Channel {
                 || destination.getFragment() != null) {
             throw new IllegalArgumentException("Invalid destination URL");
         }
+        com.yt.ai.domain.security.OutboundUrlGuard.validateBeforeConnect(destination, true);
         settings.selfCertificate().checkValidity();
         settings.partnerCertificate().checkValidity();
         byte[] keyBytes;
@@ -647,6 +755,25 @@ public final class StreamingAs2Channel {
         };
 
         client.setAS2SenderModuleFactory(() -> new AS2SenderModule() {
+            @Override
+            public com.helger.phase2.util.http.AS2HttpClient getHttpClient(
+                    String url, com.helger.http.EHttpMethod method, java.net.Proxy proxy)
+                    throws com.helger.phase2.exception.AS2Exception {
+                try {
+                    boolean ssl = isUseSSL(url);
+                    return new HardenedAs2HttpClient(
+                            url,
+                            getConnectTimeout(),
+                            getResponseTimeout(),
+                            method,
+                            proxy,
+                            ssl ? createSSLContext() : null,
+                            ssl ? createHostnameVerifier() : null);
+                } catch (java.security.GeneralSecurityException ex) {
+                    throw new com.helger.phase2.exception.AS2Exception("初始化 AS2 TLS 客户端失败", ex);
+                }
+            }
+
             @Override
             protected MIC calculateAndStoreMIC(AS2Message message) throws Exception {
                 MIC mic = super.calculateAndStoreMIC(message);

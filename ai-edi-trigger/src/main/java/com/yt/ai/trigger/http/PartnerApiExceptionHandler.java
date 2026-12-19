@@ -23,6 +23,12 @@ public class PartnerApiExceptionHandler {
         return error(HttpStatus.BAD_REQUEST, e.getMessage());
     }
 
+    @ExceptionHandler(SecurityException.class)
+    public ResponseEntity<Response<Void>> forbidden(SecurityException e) {
+        return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                .body(new Response<>("8005", e.getMessage(), null));
+    }
+
     @ExceptionHandler(NoSuchElementException.class)
     public ResponseEntity<Response<Void>> missing() {
         return error(HttpStatus.NOT_FOUND, "伙伴不存在");

@@ -147,14 +147,28 @@ public class Order855Mapper {
             return updated > 0;
         }));
     }
+    public java.util.Optional<String> findJobIdByEvent(String partner, String eventId) {
+        var rows = jdbc.queryForList("SELECT id FROM edi_order855_job WHERE partner_code=? AND event_id=? LIMIT 1", String.class, partner, eventId);
+        return rows.isEmpty() ? java.util.Optional.empty() : java.util.Optional.of(rows.get(0));
+    }
     public void recover(long now) {
-        tx.executeWithoutResult(s -> {
-            var owners = jdbc.queryForList("SELECT owner FROM edi_order855_job WHERE status='SENDING' AND lease_until<=?", String.class, now);
-            for (String owner : owners) {
+        recoverAndReport(now);
+    }
+    public List<ExpiredSending> recoverAndReport(long now) {
+        return tx.execute(s -> {
+            var recovered = new ArrayList<ExpiredSending>();
+            var rows = jdbc.query(
+                    "SELECT id,partner_code,owner FROM edi_order855_job WHERE status='SENDING' AND lease_until<=?",
+                    (r, n) -> new String[]{r.getString("id"), r.getString("partner_code"), r.getString("owner")},
+                    now);
+            for (String[] row : rows) {
                 String detail = "发送租约过期，送达情况待核对；不自动重发";
-                if (jdbc.update("UPDATE edi_order855_job SET status='UNCONFIRMED',detail=?,updated_at=?,owner=NULL,lease_until=NULL WHERE owner=? AND status='SENDING' AND lease_until<=?", detail, now, owner, now) == 1)
-                    jdbc.update("UPDATE edi_order855_attempt SET status='UNCONFIRMED',detail=?,finished_at=? WHERE id=? AND status='SENDING'", detail, now, owner);
+                if (jdbc.update("UPDATE edi_order855_job SET status='UNCONFIRMED',detail=?,updated_at=?,owner=NULL,lease_until=NULL WHERE id=? AND owner=? AND status='SENDING' AND lease_until<=?", detail, now, row[0], row[2], now) == 1) {
+                    jdbc.update("UPDATE edi_order855_attempt SET status='UNCONFIRMED',detail=?,finished_at=? WHERE id=? AND status='SENDING'", detail, now, row[2]);
+                    recovered.add(new ExpiredSending(row[0], row[1]));
+                }
             }
+            return List.copyOf(recovered);
         });
     }
     private Job job(ResultSet r, int n) throws SQLException {

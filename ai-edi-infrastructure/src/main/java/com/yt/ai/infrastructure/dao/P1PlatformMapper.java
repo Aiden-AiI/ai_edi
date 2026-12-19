@@ -91,6 +91,14 @@ public class P1PlatformMapper {
                 account);
     }
 
+    public int revokeSessionsForAccount(String orgId, String account, String authSource) {
+        return jdbc.update(
+                "DELETE FROM edi_auth_session WHERE org_id=? AND account=? AND auth_source=?",
+                orgId,
+                account,
+                authSource);
+    }
+
     public int purgeExpiredSessions(long nowMs) {
         return jdbc.update("DELETE FROM edi_auth_session WHERE expires_at <= ?", nowMs);
     }

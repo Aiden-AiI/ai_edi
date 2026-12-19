@@ -46,6 +46,17 @@ public class PartnerConfigurationController {
     @ResponseStatus(HttpStatus.CREATED)
     @RequirePermission(value = PermissionCode.PARTNER_CONFIG, auditAction = "PARTNER_CREATE", resourceType = "PARTNER")
     public Response<PartnerView> create(@RequestBody PartnerConfigurationRequest request) {
+        if (request == null) {
+            throw new IllegalArgumentException("伙伴配置请求体不能为空");
+        }
+        // JSON Body 中的 partnerCode 无法被 RbacInterceptor 从路径/查询参数提取，在此按主体伙伴范围 fail-closed 校验
+        var principal = AdminPrincipalContext.current().orElse(null);
+        if (principal != null && !principal.allPartners()) {
+            String code = request.getPartnerCode() == null ? "" : request.getPartnerCode().trim();
+            if (code.isEmpty() || !principal.partnerScopes().contains(code)) {
+                throw new SecurityException("无权创建交易伙伴 " + code);
+            }
+        }
         return ok(PartnerApiMapper.view(service.create(PartnerApiMapper.entity(request))));
     }
 

@@ -141,12 +141,16 @@ public final class As2CallbackUrlPolicy {
                 if (addr.isAnyLocalAddress() || addr.isLinkLocalAddress() || addr.isMulticastAddress()) {
                     throw new SecurityException("禁止将链路本地或组播地址作为异步MDN回调目标");
                 }
-                byte[] b = addr.getAddress();
+                byte[] raw = addr.getAddress();
+                byte[] b = com.yt.ai.domain.security.OutboundUrlGuard.unwrapIpv4Bytes(addr, raw);
                 if (b.length == 4) {
                     int b0 = b[0] & 0xFF;
                     int b1 = b[1] & 0xFF;
-                    if (b0 == 100 && (b1 & 0xC0) == 64) {
-                        throw new SecurityException("禁止将运营商级NAT/云元数据网段(100.64.0.0/10)作为异步MDN回调目标");
+                    if (b0 == 0 || (b0 == 169 && b1 == 254) || (b0 == 100 && (b1 & 0xC0) == 64)) {
+                        throw new SecurityException("禁止将保留/云元数据/CGNAT网段作为异步MDN回调目标");
+                    }
+                    if (!literalIp && (b0 == 127 || b0 == 10 || (b0 == 172 && b1 >= 16 && b1 <= 31) || (b0 == 192 && b1 == 168))) {
+                        throw new SecurityException("域名解析命中环回或内网私网地址，拒绝异步MDN回调");
                     }
                 } else if (b.length == 16 && (b[0] & 0xFE) == 0xFC) {
                     throw new SecurityException("禁止将IPv6 ULA私网/云元数据地址(fc00::/7)作为异步MDN回调目标");

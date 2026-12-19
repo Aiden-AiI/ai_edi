@@ -73,7 +73,6 @@ public class DocumentReconcileService {
     private final AlertDispatchService alerts;
     private final ObjectMapper json;
     private final Clock clock;
-    private final String instanceOwner = "ops-reconcile-" + java.util.UUID.randomUUID();
     private volatile com.yt.ai.as2.Order850Database orderQueue;
 
     @Autowired(required = false)
@@ -121,7 +120,9 @@ public class DocumentReconcileService {
     @Scheduled(fixedDelayString = "${edi.ops.reconcile-scan-ms:300000}")
     public void scheduledScan() {
         var queue = this.orderQueue;
-        if (queue != null && !queue.acquireReceive("ops:reconcile-scan", instanceOwner, 120_000L)) {
+        // 每次执行使用独立且<=64字符的 owner，避免多线程调度器下 scan 与 dailyReport 并行重叠时互删锁
+        String lockOwner = "reconcile-scan-" + java.util.UUID.randomUUID();
+        if (queue != null && !queue.acquireReceive("ops:reconcile-scan", lockOwner, 120_000L)) {
             return;
         }
         try {
@@ -129,14 +130,15 @@ public class DocumentReconcileService {
         } catch (Exception ex) {
             log.warn("定时全链路对账扫描失败: {}", ex.getMessage());
         } finally {
-            if (queue != null) queue.releaseSlots(instanceOwner);
+            if (queue != null) queue.releaseSlots(lockOwner);
         }
     }
 
     @Scheduled(cron = "${edi.ops.reconcile-report-cron:0 30 8 * * ?}")
     public void scheduledDailyReport() {
         var queue = this.orderQueue;
-        if (queue != null && !queue.acquireReceive("ops:reconcile-daily", instanceOwner, 120_000L)) {
+        String lockOwner = "reconcile-daily-" + java.util.UUID.randomUUID();
+        if (queue != null && !queue.acquireReceive("ops:reconcile-daily", lockOwner, 120_000L)) {
             return;
         }
         try {
@@ -144,7 +146,7 @@ public class DocumentReconcileService {
         } catch (Exception ex) {
             log.warn("定时生成日终对账报告失败: {}", ex.getMessage());
         } finally {
-            if (queue != null) queue.releaseSlots(instanceOwner);
+            if (queue != null) queue.releaseSlots(lockOwner);
         }
     }
 

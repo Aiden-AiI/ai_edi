@@ -32,6 +32,7 @@ public class Inventory846ImapController {
     @GetMapping("/channels")
     @RequirePermission(PermissionCode.VIEW)
     public Response<List<Inventory846ImapService.ChannelView>> listChannels() {
+        requireAllPartners(currentPrincipal());
         return ok(service.listChannels());
     }
 

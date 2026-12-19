@@ -20,15 +20,22 @@ import java.util.Optional;
 import javax.sql.DataSource;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /** 统一异常中心与安全重放幂等审计 Mapper（SQL 仅限本层）。 */
 public class ExceptionHubMapper {
 
+    private static final int MAX_CASE_TEXT_LEN = 512;
+    private static final int MAX_REPLAY_DETAIL_LEN = 1000;
+
     private final JdbcTemplate jdbc;
+    private final TransactionTemplate tx;
 
     public ExceptionHubMapper(DataSource source, boolean initialize) {
         this.jdbc = new JdbcTemplate(source);
+        this.tx = new TransactionTemplate(new DataSourceTransactionManager(source));
         if (initialize) {
             try (var stream = getClass().getResourceAsStream("/db/ops-foundation.sql")) {
                 if (stream == null) {
@@ -63,10 +70,10 @@ public class ExceptionHubMapper {
                     candidate.orderNumber(),
                     candidate.errorCode(),
                     candidate.severity(),
-                    candidate.summary(),
+                    clamp(candidate.summary(), MAX_CASE_TEXT_LEN),
                     ExceptionStatus.OPEN.name(),
-                    candidate.assignee(),
-                    candidate.resolutionNote(),
+                    clamp(candidate.assignee(), 128),
+                    clamp(candidate.resolutionNote(), MAX_CASE_TEXT_LEN),
                     candidate.createdAt(),
                     candidate.updatedAt());
             return new UpsertOutcome(find(candidate.orgId(), candidate.id()).orElse(candidate), true);
@@ -85,7 +92,7 @@ public class ExceptionHubMapper {
                 "UPDATE edi_exception_case SET order_number=?,severity=?,summary=?,status=?,updated_at=? WHERE org_id=? AND id=?",
                 candidate.orderNumber().isBlank() ? current.orderNumber() : candidate.orderNumber(),
                 candidate.severity(),
-                candidate.summary(),
+                clamp(candidate.summary(), MAX_CASE_TEXT_LEN),
                 nextStatus.name(),
                 candidate.updatedAt(),
                 current.orgId(),
@@ -162,8 +169,8 @@ public class ExceptionHubMapper {
         int updated = jdbc.update(
                 "UPDATE edi_exception_case SET status=?,assignee=?,resolution_note=?,updated_at=? WHERE org_id=? AND id=?",
                 status.name(),
-                assignee == null ? "" : assignee,
-                resolutionNote == null ? "" : resolutionNote,
+                clamp(assignee, 128),
+                clamp(resolutionNote, MAX_CASE_TEXT_LEN),
                 updatedAt,
                 orgId,
                 id);
@@ -171,47 +178,101 @@ public class ExceptionHubMapper {
     }
 
     public ReplayInsertResult tryInsertAcceptedReplay(ReplayAudit audit) {
-        try {
-            var keys = new GeneratedKeyHolder();
-            jdbc.update(con -> {
-                PreparedStatement ps = con.prepareStatement(
-                        "INSERT INTO edi_replay_audit(org_id,idempotency_key,exception_id,partner_code,source_stage,source_ref_id,operator_account,confirm_reason,status,result_detail,created_at,completed_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-                        Statement.RETURN_GENERATED_KEYS);
-                ps.setString(1, audit.orgId());
-                ps.setString(2, audit.idempotencyKey());
-                ps.setString(3, audit.exceptionId());
-                ps.setString(4, audit.partnerCode());
-                ps.setString(5, audit.sourceStage());
-                ps.setString(6, audit.sourceRefId());
-                ps.setString(7, audit.operatorAccount());
-                ps.setString(8, audit.confirmReason());
-                ps.setString(9, ReplayStatus.ACCEPTED.name());
-                ps.setString(10, audit.resultDetail());
-                ps.setLong(11, audit.createdAt());
-                ps.setObject(12, null);
-                return ps;
-            }, keys);
-            Number key = keys.getKey();
-            var inserted = new ReplayAudit(
-                    key == null ? audit.id() : key.longValue(),
+        // 先检查同幂等键是否已存在（已闭环异常单上的重放重试仍返回历史幂等结果）
+        var preExisting = findReplayByIdempotency(audit.orgId(), audit.idempotencyKey());
+        if (preExisting.isPresent()) {
+            return new ReplayInsertResult(preExisting.get(), false);
+        }
+        // 在极短 DB 事务内对异常单行加 FOR UPDATE 锁，跨实例原子阻断：
+        // 1) 已 RESOLVED/IGNORED 异常单的二次重放；
+        // 2) 不同 idempotencyKey 并发双击/在途重复投递；
+        // 3) AS2_TX 已成功或已 UNCONFIRMED 的重复发送。
+        return tx.execute(txStatus -> {
+            var statuses = jdbc.queryForList(
+                    "SELECT status FROM edi_exception_case WHERE org_id=? AND id=? FOR UPDATE",
+                    String.class,
                     audit.orgId(),
-                    audit.idempotencyKey(),
+                    audit.exceptionId());
+            var existing = findReplayByIdempotency(audit.orgId(), audit.idempotencyKey());
+            if (existing.isPresent()) {
+                return new ReplayInsertResult(existing.get(), false);
+            }
+            if (!statuses.isEmpty()) {
+                String caseStatus = statuses.get(0);
+                if (ExceptionStatus.RESOLVED.name().equals(caseStatus)
+                        || ExceptionStatus.IGNORED.name().equals(caseStatus)) {
+                    throw new IllegalStateException("异常单已处于终态（" + caseStatus + "），禁止再次重放");
+                }
+            }
+            Integer activeCount = jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM edi_replay_audit WHERE org_id=? AND ("
+                            + "exception_id=? OR (partner_code=? AND source_stage=? AND source_ref_id=?)"
+                            + ") AND status IN ('ACCEPTED','DISPATCHED')",
+                    Integer.class,
+                    audit.orgId(),
                     audit.exceptionId(),
                     audit.partnerCode(),
                     audit.sourceStage(),
-                    audit.sourceRefId(),
-                    audit.operatorAccount(),
-                    audit.confirmReason(),
-                    ReplayStatus.ACCEPTED,
-                    audit.resultDetail(),
-                    audit.createdAt(),
-                    null);
-            return new ReplayInsertResult(inserted, true);
-        } catch (DuplicateKeyException conflict) {
-            var existing = findReplayByIdempotency(audit.orgId(), audit.idempotencyKey())
-                    .orElseThrow(() -> conflict);
-            return new ReplayInsertResult(existing, false);
-        }
+                    audit.sourceRefId());
+            if (activeCount != null && activeCount > 0) {
+                throw new IllegalStateException("该异常单或关联单据已有在途重放任务，请等待当前投递终态结果");
+            }
+            if ("AS2_TX".equalsIgnoreCase(audit.sourceStage())) {
+                Integer terminalBlock = jdbc.queryForObject(
+                        "SELECT COUNT(*) FROM edi_replay_audit WHERE org_id=? AND exception_id=?"
+                                + " AND (status='SUCCEEDED' OR (status='FAILED' AND ("
+                                + "result_detail LIKE '%UNCONFIRMED%' OR result_detail LIKE '%MDN_TIMEOUT%'"
+                                + " OR result_detail LIKE '%MDN_NEGATIVE%' OR result_detail LIKE '%送达状态不明%'"
+                                + ")))",
+                        Integer.class,
+                        audit.orgId(),
+                        audit.exceptionId());
+                if (terminalBlock != null && terminalBlock > 0) {
+                    throw new IllegalStateException("该 AS2 异常已成功重放或处于送达不明/异步MDN失败(UNCONFIRMED)，请人工核对回执，禁止重复重发");
+                }
+            }
+            try {
+                var keys = new GeneratedKeyHolder();
+                jdbc.update(con -> {
+                    PreparedStatement ps = con.prepareStatement(
+                            "INSERT INTO edi_replay_audit(org_id,idempotency_key,exception_id,partner_code,source_stage,source_ref_id,operator_account,confirm_reason,status,result_detail,created_at,completed_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                            Statement.RETURN_GENERATED_KEYS);
+                    ps.setString(1, audit.orgId());
+                    ps.setString(2, audit.idempotencyKey());
+                    ps.setString(3, audit.exceptionId());
+                    ps.setString(4, audit.partnerCode());
+                    ps.setString(5, audit.sourceStage());
+                    ps.setString(6, audit.sourceRefId());
+                    ps.setString(7, audit.operatorAccount());
+                    ps.setString(8, clamp(audit.confirmReason(), MAX_CASE_TEXT_LEN));
+                    ps.setString(9, ReplayStatus.ACCEPTED.name());
+                    ps.setString(10, clamp(audit.resultDetail(), MAX_REPLAY_DETAIL_LEN));
+                    ps.setLong(11, audit.createdAt());
+                    ps.setObject(12, null);
+                    return ps;
+                }, keys);
+                Number key = keys.getKey();
+                var inserted = new ReplayAudit(
+                        key == null ? audit.id() : key.longValue(),
+                        audit.orgId(),
+                        audit.idempotencyKey(),
+                        audit.exceptionId(),
+                        audit.partnerCode(),
+                        audit.sourceStage(),
+                        audit.sourceRefId(),
+                        audit.operatorAccount(),
+                        audit.confirmReason(),
+                        ReplayStatus.ACCEPTED,
+                        audit.resultDetail(),
+                        audit.createdAt(),
+                        null);
+                return new ReplayInsertResult(inserted, true);
+            } catch (DuplicateKeyException conflict) {
+                var dup = findReplayByIdempotency(audit.orgId(), audit.idempotencyKey())
+                        .orElseThrow(() -> conflict);
+                return new ReplayInsertResult(dup, false);
+            }
+        });
     }
 
     public Optional<ReplayAudit> findReplayByIdempotency(String orgId, String idempotencyKey) {
@@ -223,13 +284,102 @@ public class ExceptionHubMapper {
         return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
     }
 
+    public boolean markReplayDispatched(
+            long replayId,
+            String orgId,
+            String exceptionId,
+            String operatorAccount,
+            String resolutionNote,
+            String resultDetail,
+            long now) {
+        // 单事务内原子执行 ACCEPTED->DISPATCHED 与 OPEN->IN_PROGRESS，彻底消除后台回调先达时的 TOCTOU 覆盖
+        return Boolean.TRUE.equals(tx.execute(txStatus -> {
+            int updated = jdbc.update(
+                    "UPDATE edi_replay_audit SET status=?,result_detail=?,completed_at=NULL WHERE id=? AND status=?",
+                    ReplayStatus.DISPATCHED.name(),
+                    clamp(resultDetail, MAX_REPLAY_DETAIL_LEN),
+                    replayId,
+                    ReplayStatus.ACCEPTED.name());
+            if (updated != 1) {
+                return false;
+            }
+            jdbc.update(
+                    "UPDATE edi_exception_case SET status=?,assignee=CASE WHEN assignee='' THEN ? ELSE assignee END,"
+                            + "resolution_note=?,updated_at=? WHERE org_id=? AND id=? AND status=?",
+                    ExceptionStatus.IN_PROGRESS.name(),
+                    clamp(operatorAccount, 128),
+                    clamp(resolutionNote, MAX_CASE_TEXT_LEN),
+                    now,
+                    orgId,
+                    exceptionId,
+                    ExceptionStatus.OPEN.name());
+            return true;
+        }));
+    }
+
     public void completeReplay(long replayId, ReplayStatus status, String resultDetail, long completedAt) {
         jdbc.update(
-                "UPDATE edi_replay_audit SET status=?,result_detail=?,completed_at=? WHERE id=?",
+                "UPDATE edi_replay_audit SET status=?,result_detail=?,completed_at=? WHERE id=? AND status IN ('ACCEPTED','DISPATCHED')",
                 status.name(),
-                resultDetail,
+                clamp(resultDetail, MAX_REPLAY_DETAIL_LEN),
                 completedAt,
                 replayId);
+    }
+
+    public List<String> finalizeDispatchedReplays(
+            String orgId,
+            String partnerCode,
+            List<String> sourceStages,
+            String sourceRefId,
+            ReplayStatus terminalStatus,
+            String resultDetail,
+            long completedAt) {
+        if (partnerCode == null || partnerCode.isBlank()
+                || sourceStages == null || sourceStages.isEmpty()
+                || sourceRefId == null || sourceRefId.isBlank()) {
+            return List.of();
+        }
+        String placeholders = String.join(",", java.util.Collections.nCopies(sourceStages.size(), "?"));
+        var queryArgs = new ArrayList<Object>();
+        queryArgs.add(orgId);
+        queryArgs.add(partnerCode.trim());
+        queryArgs.add(sourceRefId.trim());
+        queryArgs.addAll(sourceStages);
+        List<Long> ids = jdbc.queryForList(
+                "SELECT id FROM edi_replay_audit WHERE org_id=? AND partner_code=? AND source_ref_id=? AND source_stage IN ("
+                        + placeholders
+                        + ") AND status IN ('ACCEPTED','DISPATCHED')",
+                Long.class,
+                queryArgs.toArray());
+        if (ids.isEmpty()) {
+            return List.of();
+        }
+        String idPlaceholders = String.join(",", java.util.Collections.nCopies(ids.size(), "?"));
+        var updateArgs = new ArrayList<Object>();
+        updateArgs.add(terminalStatus.name());
+        updateArgs.add(clamp(resultDetail, MAX_REPLAY_DETAIL_LEN));
+        updateArgs.add(completedAt);
+        updateArgs.addAll(ids);
+        int updated = jdbc.update(
+                "UPDATE edi_replay_audit SET status=?,result_detail=?,completed_at=? WHERE id IN ("
+                        + idPlaceholders
+                        + ") AND status IN ('ACCEPTED','DISPATCHED')",
+                updateArgs.toArray());
+        if (updated <= 0) {
+            return List.of();
+        }
+        var excArgs = new ArrayList<Object>(ids);
+        return jdbc.queryForList(
+                "SELECT DISTINCT exception_id FROM edi_replay_audit WHERE id IN (" + idPlaceholders + ")",
+                String.class,
+                excArgs.toArray());
+    }
+
+    private static String clamp(String val, int maxLen) {
+        if (val == null) {
+            return "";
+        }
+        return val.length() <= maxLen ? val : val.substring(0, maxLen);
     }
 
     public List<ReplayAudit> listReplays(String orgId, String exceptionId) {

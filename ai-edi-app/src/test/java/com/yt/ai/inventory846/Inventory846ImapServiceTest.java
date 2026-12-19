@@ -205,4 +205,98 @@ class Inventory846ImapServiceTest {
         assertEquals(idemCaptor.getAllValues().get(0), idemCaptor.getAllValues().get(1));
         assertTrue(idemCaptor.getAllValues().get(0).startsWith("IMAP846_"));
     }
+
+    @Test
+    void rejectsPlainImapByDefaultFailsClosedWithoutMasterKeyAndCleansUpMailboxBatch() throws Exception {
+        // 1. 默认禁止明文 IMAP (PLAIN)
+        var plainReq = new Inventory846ImapService.ChannelRequest(
+                null, "Plain Channel", "imap.example.test", 143, SslMode.PLAIN,
+                "edi@example.test", "secret-pass", "INBOX", 60,
+                List.of("erp@trusted.test"), List.of(".csv"), 1024 * 1024L,
+                List.of(new SubjectRouteRule("ACME", "ACME", "ACME")), true);
+        assertThrows(IllegalArgumentException.class, () -> service.upsertChannel(plainReq, "admin"));
+
+        // 2. 未配置>=16位主密钥时 Fail-Closed（不再静默回退硬编码 dev 密钥）
+        var blankKeySettings = new As2Settings();
+        blankKeySettings.setDataDir(tempDir.resolve("as2-blank").toString());
+        blankKeySettings.setKeystorePassword("");
+        var blankService = new Inventory846ImapService(
+                repository, mailClient, inventory846, partners, slots, blankKeySettings,
+                Clock.fixed(Instant.parse("2026-11-27T08:00:00Z"), ZoneOffset.UTC));
+        var secureReq = new Inventory846ImapService.ChannelRequest(
+                null, "NoKey Channel", "imap.example.test", 993, SslMode.IMAPS,
+                "edi@example.test", "secret-pass", "INBOX", 60,
+                List.of("erp@trusted.test"), List.of(".csv"), 1024 * 1024L,
+                List.of(new SubjectRouteRule("ACME", "ACME", "ACME")), true);
+        var err = assertThrows(IllegalStateException.class, () -> blankService.upsertChannel(secureReq, "admin"));
+        assertTrue(err.getMessage().contains("EDI_AS2_KEYSTORE_PASSWORD"));
+
+        // 3. 验证 MailboxBatch.close() 无论轮询成功或异常均被调用以清理流式暂存文件
+        var ch = service.upsertChannel(secureReq, "admin");
+        AtomicInteger cleaned = new AtomicInteger();
+        when(mailClient.fetchSinceUid(any(), eq(0L), eq(50)))
+                .thenReturn(new MailboxBatch(999L, List.of(), cleaned::incrementAndGet));
+        service.pollChannel(ch.id());
+        assertEquals(1, cleaned.get());
+
+        // SEC-06: 解密阶段空密钥 Fail-Closed + 数据库历史遗留 PLAIN 通道轮询阶段 Fail-Closed
+        var decryptErr = assertThrows(IllegalStateException.class, () -> blankService.pollChannel(ch.id()));
+        assertTrue(decryptErr.getMessage().contains("EDI_AS2_KEYSTORE_PASSWORD")
+                || (decryptErr.getCause() != null && decryptErr.getCause().getMessage().contains("EDI_AS2_KEYSTORE_PASSWORD")));
+
+        var legacyPlain = repository.upsertChannel(new ImapChannel(
+                "legacy-plain-1", "default", "Legacy Plain", "imap.example.test", 143, SslMode.PLAIN,
+                "edi@example.test", repository.findChannel("default", ch.id()).orElseThrow().encryptedPassword(),
+                "INBOX", 60, List.of("erp@trusted.test"), List.of(".csv"), 1024 * 1024L,
+                List.of(new SubjectRouteRule("ACME", "ACME", "ACME")), true, "admin", 1L));
+        var plainErr = assertThrows(IllegalStateException.class, () -> service.pollChannel(legacyPlain.id()));
+        assertTrue(plainErr.getMessage().contains("PLAIN"));
+    }
+
+    @Test
+    void drainsTruncatedBatchesAndQuarantinesBatchSpoolOverflowWithoutStallingCursor() throws Exception {
+        var ch = service.upsertChannel(new Inventory846ImapService.ChannelRequest(
+                null, "Overflow Resilient Channel", "imap.example.test", 993, SslMode.IMAPS,
+                "edi@example.test", "secret-pass", "INBOX", 60,
+                List.of("erp@trusted.test"), List.of(".csv"), 1024 * 1024L,
+                List.of(new SubjectRouteRule("ACME", "ACME", "ACME")), true), "admin");
+
+        byte[] okCsv = "sku,qty\nOK-1,10\n".getBytes(StandardCharsets.UTF_8);
+        when(inventory846.receive(eq("ACME"), anyString(), anyString(), isNull(), eq((long) okCsv.length), any()))
+                .thenReturn(new IInventory846Repository.Job(
+                        "job-ok", "ACME", "ok.csv", "k", "sha", okCsv.length, "RECEIVED", 0, "ok", null, 1L, 1L, "{}"));
+
+        // Poll 1: 正常第 1 封成功推进游标至 301
+        when(mailClient.fetchSinceUid(any(), eq(0L), eq(50))).thenReturn(new MailboxBatch(901L, List.of(
+                new FetchedMail(301L, "erp@trusted.test", "[ACME] Stock 1", 1L, List.of(
+                        new AttachmentPart(0, "p1.csv", "text/csv", false, okCsv.length, () -> new ByteArrayInputStream(okCsv)))))));
+        var s1 = service.pollChannel(ch.id());
+        assertEquals(1, s1.ingestedFiles());
+        assertEquals(301L, repository.findCursor(ch.id(), "INBOX").orElseThrow().lastUid());
+
+        // Poll 2: 单封邮件第2个附件因单轮暂存上限(非单附件上限)抛出 PayloadTooLargeException -> 进入 INVALID_ATTACHMENT 隔离并推进游标至 302
+        when(mailClient.fetchSinceUid(any(), eq(301L), eq(50))).thenReturn(new MailboxBatch(901L, List.of(
+                new FetchedMail(302L, "erp@trusted.test", "[ACME] Huge Multi", 2L, List.of(
+                        new AttachmentPart(0, "ok.csv", "text/csv", false, okCsv.length, () -> new ByteArrayInputStream(okCsv)),
+                        new AttachmentPart(1, "overflow.csv", "text/csv", false, 536_870_913L, () -> {
+                            throw new com.yt.ai.infrastructure.transport.as2.BoundedInputStream.PayloadTooLargeException(536_870_912L);
+                        }))))));
+        var s2 = service.pollChannel(ch.id());
+        assertEquals(1, s2.ingestedFiles());
+        assertEquals(1, s2.quarantinedFiles());
+        assertEquals(302L, repository.findCursor(ch.id(), "INBOX").orElseThrow().lastUid());
+
+        var qItems = service.pageQuarantine(QuarantineStatus.OPEN, 1, 20).items();
+        assertEquals(1, qItems.size());
+        assertEquals(QuarantineReason.INVALID_ATTACHMENT, qItems.get(0).reasonCode());
+        assertTrue(qItems.get(0).detail().contains("单轮上限"));
+
+        // Poll 3: 游标已推进，后续正常邮件不受阻塞继续入库
+        when(mailClient.fetchSinceUid(any(), eq(302L), eq(50))).thenReturn(new MailboxBatch(901L, List.of(
+                new FetchedMail(303L, "erp@trusted.test", "[ACME] Stock 3", 3L, List.of(
+                        new AttachmentPart(0, "p3.csv", "text/csv", false, okCsv.length, () -> new ByteArrayInputStream(okCsv)))))));
+        var s3 = service.pollChannel(ch.id());
+        assertEquals(1, s3.ingestedFiles());
+        assertEquals(303L, repository.findCursor(ch.id(), "INBOX").orElseThrow().lastUid());
+    }
 }

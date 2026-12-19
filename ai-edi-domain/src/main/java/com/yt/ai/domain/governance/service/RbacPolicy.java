@@ -31,6 +31,19 @@ public final class RbacPolicy {
             UserRoleBinding binding,
             Set<String> bootstrapAdmins,
             RbacRole fallbackRole) {
+        return resolveRole(account, binding, bootstrapAdmins, fallbackRole, Set.of());
+    }
+
+    /**
+     * 解析用户角色与伙伴范围：未绑定且非 bootstrap 管理员时默认 Fail-Closed（空伙伴集合），
+     * 仅在运维显式配置迁移白名单 {@code unboundDefaultScopes} 时才放开默认伙伴范围。
+     */
+    public static ResolvedRole resolveRole(
+            String account,
+            UserRoleBinding binding,
+            Set<String> bootstrapAdmins,
+            RbacRole fallbackRole,
+            Set<String> unboundDefaultScopes) {
         if (binding != null && binding.role() != null) {
             return new ResolvedRole(binding.role(), normalizeScopes(binding.partnerScopes()));
         }
@@ -38,7 +51,10 @@ public final class RbacPolicy {
             return new ResolvedRole(RbacRole.ADMIN, Set.of("*"));
         }
         RbacRole effective = fallbackRole == null ? RbacRole.VIEWER : fallbackRole;
-        return new ResolvedRole(effective, Set.of("*"));
+        Set<String> scopes = unboundDefaultScopes == null || unboundDefaultScopes.isEmpty()
+                ? Set.of()
+                : Set.copyOf(unboundDefaultScopes);
+        return new ResolvedRole(effective, scopes);
     }
 
     public static Set<String> normalizeScopes(List<String> scopes) {

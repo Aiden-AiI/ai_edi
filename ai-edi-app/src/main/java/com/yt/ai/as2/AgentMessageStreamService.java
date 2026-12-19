@@ -1,5 +1,7 @@
 package com.yt.ai.as2;
 
+import com.yt.ai.domain.governance.model.RbacModels.AdminPrincipal;
+import com.yt.ai.domain.governance.service.AdminPrincipalContext;
 import jakarta.annotation.PreDestroy;
 import java.io.IOException;
 import java.util.Map;
@@ -14,7 +16,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 @Service
-public class AgentMessageStreamService {
+public class AgentMessageStreamService implements com.yt.ai.config.GracefulExecutors.Participant {
     private static final int MAX_STREAMS = 32;
     private static final Set<String> ACTIVE = Set.of("QUEUED", "RUNNING");
     private static final long TICK_MS = 100;
@@ -34,6 +36,7 @@ public class AgentMessageStreamService {
 
     public SseEmitter stream(String conversationId, String messageId) {
         // Validate ownership before opening the async response.
+        final AdminPrincipal caller = AdminPrincipalContext.current().orElse(null);
         agent.assistantMessage(conversationId, messageId);
         if (streams.incrementAndGet() > MAX_STREAMS) {
             streams.decrementAndGet();
@@ -59,6 +62,7 @@ public class AgentMessageStreamService {
 
             @Override public void run() {
                 if (closed.get()) return;
+                if (caller != null) AdminPrincipalContext.set(caller);
                 try {
                     int tick = ticks++;
                     var live = agent.liveText(messageId);
@@ -83,6 +87,8 @@ public class AgentMessageStreamService {
                 } catch (IOException | RuntimeException error) {
                     close.run();
                     emitter.completeWithError(error);
+                } finally {
+                    AdminPrincipalContext.clear();
                 }
             }
         }, 0, TICK_MS, TimeUnit.MILLISECONDS);
@@ -90,7 +96,11 @@ public class AgentMessageStreamService {
         return emitter;
     }
 
+    @Override public java.util.List<com.yt.ai.config.GracefulExecutors.Pool> managedExecutors() {
+        return java.util.List.of(com.yt.ai.config.GracefulExecutors.primary("agent-stream-scheduler", scheduler));
+    }
+
     @PreDestroy public void shutdown() {
-        scheduler.shutdownNow();
+        com.yt.ai.config.GracefulExecutors.shutdown(scheduler, "agent-stream-scheduler", 3);
     }
 }

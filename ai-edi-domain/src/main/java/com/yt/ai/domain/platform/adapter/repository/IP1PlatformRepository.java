@@ -74,6 +74,10 @@ public interface IP1PlatformRepository {
 
     int revokeSessionsForAccount(String orgId, String account);
 
+    default int revokeSessionsForAccount(String orgId, String account, String authSource) {
+        return revokeSessionsForAccount(orgId, account);
+    }
+
     int purgeExpiredSessions(long nowMs);
 
     // ---- AS2 Inbound Dedup ----
