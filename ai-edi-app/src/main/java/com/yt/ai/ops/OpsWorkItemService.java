@@ -160,6 +160,15 @@ public class OpsWorkItemService {
     public record AllowedAction(
             String action, String label, String href, boolean enabled, String disabledReason) {}
 
+    public record AllowedCommand(
+            String outcome,
+            String label,
+            boolean danger,
+            boolean requiresNote,
+            boolean externalSend,
+            boolean enabled,
+            String disabledReason) {}
+
     public record WorkItemDetail(
             WorkItemSummary item,
             String attemptId,
@@ -170,12 +179,39 @@ public class OpsWorkItemService {
             List<EvidenceLayer> evidenceLayers,
             List<String> missingSources,
             List<AttemptSummary> attempts,
-            List<AllowedAction> allowedActions) {
+            List<AllowedAction> allowedActions,
+            List<AllowedCommand> allowedCommands) {
+        public WorkItemDetail(
+                WorkItemSummary item,
+                String attemptId,
+                long asOfMs,
+                String blockingLayer,
+                String businessImpact,
+                String recommendedNextStep,
+                List<EvidenceLayer> evidenceLayers,
+                List<String> missingSources,
+                List<AttemptSummary> attempts,
+                List<AllowedAction> allowedActions) {
+            this(
+                    item,
+                    attemptId,
+                    asOfMs,
+                    blockingLayer,
+                    businessImpact,
+                    recommendedNextStep,
+                    evidenceLayers,
+                    missingSources,
+                    attempts,
+                    allowedActions,
+                    List.of());
+        }
+
         public WorkItemDetail {
             evidenceLayers = evidenceLayers == null ? List.of() : List.copyOf(evidenceLayers);
             missingSources = missingSources == null ? List.of() : List.copyOf(missingSources);
             attempts = attempts == null ? List.of() : List.copyOf(attempts);
             allowedActions = allowedActions == null ? List.of() : List.copyOf(allowedActions);
+            allowedCommands = allowedCommands == null ? List.of() : List.copyOf(allowedCommands);
         }
     }
 
@@ -399,6 +435,7 @@ public class OpsWorkItemService {
         String businessImpact = deriveBusinessImpact(row, exc, gate846, risk850, blockingLayer, orderedLayers);
         String recommendedNextStep = deriveRecommendedNextStep(row, blockingLayer, layers.get(blockingLayer));
         List<AllowedAction> actions = buildAllowedActions(row, exc, orderEvidence.job(), is846Only);
+        List<AllowedCommand> commands = buildAllowedCommands(actor, row, exc, orderEvidence.job());
 
         return new WorkItemDetail(
                 toSummary(row),
@@ -410,7 +447,8 @@ public class OpsWorkItemService {
                 orderedLayers,
                 List.copyOf(missingSources),
                 List.copyOf(attempts),
-                actions);
+                actions,
+                commands);
     }
 
     /** 将异常单幂等投影到 edi_ops_work_item（供 ExceptionHubService 增量同步调用）。 */
@@ -1305,6 +1343,29 @@ public class OpsWorkItemService {
             case LAYER_RECONCILIATION -> "进入对账或风控视图核实差异明细并完成处置确认。";
             default -> "逐层核对证据链后按既有运维流程处置。";
         };
+    }
+
+    private static List<AllowedCommand> buildAllowedCommands(
+            AdminPrincipal actor, WorkItemRow row, ExceptionCase exc, Order850Models.Job job) {
+        if (!WorkItemStatus.OPEN.name().equals(row.status())
+                && !WorkItemStatus.IN_PROGRESS.name().equals(row.status())) {
+            return List.of();
+        }
+        boolean canResolve = actor != null
+                && PermissionCode.permissionsOf(actor.role()).contains(PermissionCode.EXCEPTION_HANDLE);
+        String disabledReason = canResolve ? null : "需要异常处理权限";
+        if (job != null && "UNCONFIRMED".equalsIgnoreCase(job.status())) {
+            return List.of(
+                    new AllowedCommand("DELIVERED", "确认已落单", false, true, false, canResolve, disabledReason),
+                    new AllowedCommand("NOT_DELIVERED", "确认未落单", true, true, false, canResolve, disabledReason));
+        }
+        if (exc != null
+                && (exc.status() == ExceptionStatus.OPEN || exc.status() == ExceptionStatus.IN_PROGRESS)) {
+            return List.of(
+                    new AllowedCommand("RESOLVE_EXCEPTION", "标记已解决", false, true, false, canResolve, disabledReason),
+                    new AllowedCommand("IGNORE_EXCEPTION", "忽略此异常", true, true, false, canResolve, disabledReason));
+        }
+        return List.of();
     }
 
     private static List<AllowedAction> buildAllowedActions(
