@@ -94,6 +94,15 @@ export function CommandPalette({
 
     items.push(
       {
+        id: "act:work-items",
+        group: "快捷操作",
+        label: "查看我的待办",
+        subtitle: "工作台 · 统一队列与 7 层证据轨迹",
+        keywords: "待办 work items queue 核对 证据",
+        href: "#/work-items",
+        route: "work-items",
+      },
+      {
         id: "act:exceptions",
         group: "快捷操作",
         label: "排查待处理异常单",

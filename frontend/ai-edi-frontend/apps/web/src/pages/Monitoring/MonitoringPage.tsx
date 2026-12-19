@@ -86,7 +86,9 @@ export function MonitoringPage({ dashboard = false }: { dashboard?: boolean }) {
         <a
           href={
             "#/order-sync?partner=" +
-            encodeURIComponent(row.original.partnerCode)
+            encodeURIComponent(row.original.partnerCode) +
+            "&query=" +
+            encodeURIComponent(row.original.orderId)
           }
         >
           {row.original.orderId}
