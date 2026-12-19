@@ -1,0 +1,673 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>EDI · 当班核对与伙伴接入</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      :root {
+        --ink: var(--foreground, #0f172a);
+        --dim: var(--muted-foreground, #526178);
+        --line: var(--border, #dce3ef);
+        --paper: var(--card, #fff);
+        --wash: var(--secondary, #f4f6fa);
+        --blue: var(--info, #1d56d1);
+        --good: var(--success, #0f7653);
+        --wait: var(--warning, #9a5b0c);
+        --r: var(--radius, 9px);
+        --mono: var(--font-mono, ui-monospace, SFMono-Regular, monospace);
+      }
+      :root {
+        --wait: color-mix(in srgb, var(--warning, #9a5b0c) 53%, var(--ink));
+        --good: color-mix(in srgb, var(--success, #0f7653) 72%, var(--ink));
+        --blue: color-mix(in srgb, var(--info, #1d56d1) 75%, var(--ink));
+        --dim: color-mix(
+          in srgb,
+          var(--muted-foreground, #526178) 74%,
+          var(--ink)
+        );
+      }
+      body {
+        margin: 0;
+        color: var(--ink);
+        font: 14px/1.6 var(--font-sans, system-ui, "PingFang SC", sans-serif);
+      }
+      main {
+        max-width: 1060px;
+        margin: auto;
+      }
+      button,
+      input,
+      textarea,
+      select {
+        font: inherit;
+        color: inherit;
+      }
+      button,
+      select {
+        cursor: pointer;
+      }
+      button {
+        background: none;
+        border: 0;
+        padding: 0;
+      }
+      button:focus-visible,
+      input:focus-visible,
+      textarea:focus-visible,
+      select:focus-visible {
+        outline: 3px solid var(--blue);
+        outline-offset: 2px;
+      }
+      button:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+      }
+      nav,
+      .row,
+      .bar,
+      .line,
+      .actions {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        flex-wrap: wrap;
+      }
+      nav {
+        border-bottom: 1px solid var(--line);
+        gap: 20px;
+      }
+      nav button {
+        padding: 12px 0;
+        border-bottom: 3px solid transparent;
+        color: var(--dim);
+      }
+      nav button[aria-pressed="true"] {
+        color: var(--blue);
+        border-color: currentColor;
+        font-weight: 650;
+      }
+      .brand {
+        font: 800 19px var(--mono);
+        letter-spacing: -1px;
+        display: flex;
+        align-items: center;
+        gap: 7px;
+      }
+      svg {
+        color: var(--blue);
+      }
+      small,
+      .hint,
+      time {
+        font-size: 12px;
+        color: var(--dim);
+      }
+      .right {
+        margin-left: auto;
+      }
+      h1,
+      h2,
+      p,
+      h3 {
+        margin: 0;
+      }
+      h1 {
+        font-size: 21px;
+        letter-spacing: -0.5px;
+      }
+      h2 {
+        font-size: 18px;
+      }
+      h3 {
+        font-size: 14px;
+      }
+      .bar {
+        justify-content: space-between;
+        margin: 16px 0 12px;
+      }
+      .layout {
+        display: grid;
+        grid-template-columns: minmax(192px, 30%) minmax(0, 1fr);
+        gap: 18px;
+        align-items: start;
+      }
+      select,
+      textarea,
+      .outline {
+        padding: 7px 11px;
+        border-radius: 6px;
+        border: 1px solid var(--line);
+        background: var(--paper);
+      }
+      select {
+        padding: 5px 8px;
+        font-size: 13px;
+      }
+      .pick {
+        width: 100%;
+        display: block;
+        text-align: left;
+        padding: 13px 11px;
+        border-bottom: 1px solid var(--line);
+        border-left: 3px solid transparent;
+      }
+      .pick:hover,
+      .outline:hover {
+        background: var(--wash);
+      }
+      .pick[aria-pressed="true"] {
+        background: color-mix(in srgb, var(--blue) 9%, transparent);
+        border-left-color: var(--blue);
+        border-radius: 0 6px 6px 0;
+      }
+      .pick strong {
+        display: block;
+        margin: 5px 0 3px;
+        font-size: 14px;
+      }
+      .pick small {
+        display: block;
+      }
+      .id,
+      code,
+      time {
+        font-family: var(--mono);
+        font-variant-numeric: tabular-nums;
+      }
+      .id {
+        font-size: 13px;
+        font-weight: 650;
+      }
+      .warn {
+        color: var(--wait);
+      }
+      .ok {
+        color: var(--good);
+      }
+      article,
+      .box {
+        border: 1px solid var(--line);
+        border-radius: var(--r);
+        background: var(--paper);
+        padding: 16px;
+      }
+      .summary {
+        margin: 8px 0 16px;
+        font-size: 13px;
+        color: var(--dim);
+      }
+      .line {
+        justify-content: space-between;
+      }
+      ol {
+        list-style: none;
+        padding: 0;
+        margin: 14px 0 10px;
+      }
+      li {
+        display: grid;
+        grid-template-columns: 56px 16px 1fr;
+        gap: 8px;
+        position: relative;
+        padding-bottom: 17px;
+      }
+      li:not(:last-child):before {
+        content: "";
+        position: absolute;
+        top: 15px;
+        bottom: -5px;
+        left: 71px;
+        width: 1px;
+        background: var(--line);
+      }
+      li:last-child {
+        padding-bottom: 4px;
+      }
+      li time {
+        padding-top: 2px;
+      }
+      .mark {
+        display: grid;
+        place-items: center;
+        border: 1px solid currentColor;
+        border-radius: 50%;
+        width: 15px;
+        height: 15px;
+        line-height: 1;
+        margin-top: 4px;
+        font: 700 11px var(--mono);
+        background: var(--paper);
+        z-index: 1;
+      }
+      li small {
+        display: block;
+        margin-top: 2px;
+      }
+      details {
+        font-size: 13px;
+        border-block: 1px solid var(--line);
+        padding: 9px 0;
+        margin: 12px 0;
+      }
+      summary {
+        cursor: pointer;
+        color: var(--blue);
+      }
+      pre {
+        background: var(--wash);
+        padding: 10px;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        border-radius: 5px;
+        font: 12px/1.75 var(--mono);
+      }
+      .primary {
+        background: var(--primary, #1d56d1);
+        color: var(--primary-foreground, white);
+        font-weight: 600;
+        padding: 8px 14px;
+        border-radius: 6px;
+      }
+      .primary:not(:disabled):hover {
+        filter: brightness(1.1);
+      }
+      .actions {
+        margin-top: 12px;
+        justify-content: flex-end;
+      }
+      .foot {
+        margin-top: 12px;
+        font-size: 12px;
+        color: var(--dim);
+        justify-content: space-between;
+      }
+      .link {
+        color: var(--blue);
+        font-size: 13px;
+        text-decoration: underline;
+        text-underline-offset: 3px;
+      }
+      label {
+        display: block;
+        margin-top: 9px;
+      }
+      textarea {
+        display: block;
+        width: 100%;
+        resize: vertical;
+        margin-top: 6px;
+      }
+      input {
+        accent-color: var(--blue);
+      }
+      .review {
+        background: var(--wash);
+        padding: 13px;
+        border-radius: var(--r);
+        margin-top: 12px;
+      }
+      .review p {
+        margin-top: 6px;
+        font-size: 13px;
+      }
+      .check {
+        display: grid;
+        grid-template-columns: 24px 1fr auto;
+        align-items: center;
+        gap: 9px;
+        padding: 13px 0;
+        border-bottom: 1px solid var(--line);
+      }
+      .check small {
+        display: block;
+      }
+      .check b {
+        font-weight: 600;
+      }
+      .empty {
+        padding: 20px 0;
+      }
+      .mobile {
+        display: none;
+      }
+      @media (max-width: 590px) {
+        nav {
+          gap: 12px;
+        }
+        .brand {
+          font-size: 16px;
+        }
+        .brand svg {
+          display: none;
+        }
+        .layout {
+          display: block;
+        }
+        article,
+        .box {
+          padding: 13px;
+        }
+        h1 {
+          font-size: 18px;
+        }
+        .show-detail aside,
+        .show-detail .bar,
+        .list-only article,
+        .list-only .mobile {
+          display: none;
+        }
+        .mobile {
+          display: block;
+          margin: 10px 0;
+        }
+        .pick {
+          padding: 11px;
+        }
+        .line {
+          gap: 5px;
+        }
+        .check {
+          grid-template-columns: 18px 1fr;
+        }
+        .check button {
+          grid-column: 2;
+          justify-self: start;
+        }
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          color-scheme: dark;
+          --ink: var(--foreground, #e2e8f0);
+          --dim: var(--muted-foreground, #a7b6cb);
+          --line: var(--border, #35445b);
+          --paper: var(--card, #192332);
+          --wash: var(--secondary, #223045);
+          --blue: color-mix(in srgb, var(--info, #92baff) 60%, var(--ink));
+          --wait: var(--warning, #f1bf65);
+          --good: color-mix(in srgb, var(--success, #64d5ab) 65%, var(--ink));
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <nav aria-label="工作区">
+        <span class="brand"
+          ><svg
+            aria-hidden="true"
+            width="24"
+            height="24"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2.3"
+          >
+            <path d="M2 7h17l-4-4m7 14H5l4 4M4 12h4m3 0h2m3 0h4" /></svg
+          >EDI</span
+        >
+        <button id="ops">当班核对</button><button id="setup">伙伴接入</button>
+        <small class="right">沙箱 · 模拟数据</small>
+      </nav>
+      <div id="view"></div>
+      <div class="row foot">
+        <span>12 月 17 日 · UTC+8　仅在本页演示，无真实外发</span
+        ><button class="link" id="reset">重置演示</button>
+      </div>
+    </main>
+    <script>
+      const $ = (id) => document.getElementById(id);
+      // 只使用固定演示数据，用户输入的核对依据不进入 HTML 或持久化存储。
+      const cases = [
+        {
+          ref: "PO-10428",
+          partner: "松桥贸易",
+          doc: "850 采购订单",
+          issue: "OMS 建单结果未知",
+          kind: "订单",
+          note: "订单推送超时。请先查 OMS 收单流水，确认这笔订单是否已经创建。",
+          proof:
+            "推送尝试  A-17  ·  映射 v7\n请求摘要  2f4d…92b1\n响应正文  未收到，不能据此判定失败",
+          rows: [
+            ["09:12:05", "收到采购订单", "传输层 · 已验签，已向伙伴返回 MDN"],
+            [
+              "09:12:07",
+              "已向伙伴发送 997",
+              "功能确认 · 1 个交易集通过语法校验",
+            ],
+            [
+              "09:12:38",
+              "推送 OMS 后未收到响应",
+              "业务交付 · 已暂停重试，等待人工核对",
+              1,
+            ],
+          ],
+        },
+        {
+          ref: "ASN-5026",
+          partner: "北岸供应",
+          doc: "856 发货通知",
+          issue: "收到迟到的 MDN",
+          kind: "回执",
+          note: "对方已返回有效回执，超过约定时间 6 分钟。核销仅处理传输超时，功能确认仍需跟踪。",
+          proof:
+            "发送尝试  A-24  ·  通信约定 v3\nOriginal-Message-ID  已匹配\n签名 / MIC  通过\nDisposition  processed",
+          rows: [
+            ["08:00:00", "已发送发货通知", "传输层 · 等待异步 MDN"],
+            ["08:30:00", "未在约定时间内收到 MDN", "超时记录保留，禁止重发", 1],
+            ["08:36:00", "已验证迟到的正向 MDN", "传输层 · 未收到对方的 997"],
+          ],
+        },
+        {
+          ref: "PO-10412",
+          partner: "北岸供应",
+          doc: "850 采购订单",
+          issue: "OMS 已接收",
+          kind: "订单",
+          note: "已按内部系统流水完成人工核对，未重新推送订单。",
+          proof: "推送尝试  A-08\n核对依据  演示工单 DEMO-12",
+          rows: [
+            ["07:18:09", "推送超时", "已记录原始尝试", 1],
+            ["07:35:00", "人工确认已接收", "内部系统 · 已同步，无重复外发"],
+          ],
+        },
+      ];
+      let selected, done, filter, screen, mobile, ready, approved;
+      function reset() {
+        selected = 0;
+        done = [null, null, "OMS 已接收"];
+        filter = "全部";
+        screen = "ops";
+        mobile = false;
+        ready = false;
+        approved = false;
+        render();
+      }
+      function render() {
+        $("ops").setAttribute("aria-pressed", screen === "ops");
+        $("setup").setAttribute("aria-pressed", screen === "setup");
+        if (screen === "setup") {
+          onboard();
+          return;
+        }
+        const shown = cases
+          .map((c, i) => i)
+          .filter(
+            (i) =>
+              filter === "全部" || (filter === "待核对" ? !done[i] : done[i]),
+          );
+        if (!shown.includes(selected)) selected = shown[0];
+        const c = cases[selected],
+          left = done.filter((x) => !x).length;
+        $("view").className = mobile ? "show-detail" : "list-only";
+        $("view").innerHTML =
+          `<div class="bar"><h1>待核对 ${left} <small> / 共 3 笔</small></h1><select aria-label="筛选待办" id="filter">${["全部", "待核对", "已核销"].map((x) => "<option " + (filter === x ? "selected" : "") + ">" + x + "</option>").join("")}</select></div>
+ <div class="layout"><aside aria-label="交易列表">${shown.map((i) => `<button class="pick" id="pick${i}" aria-pressed="${selected === i}"><span class="line"><span class="id">${cases[i].ref}</span><small class="${done[i] ? "ok" : "warn"}">${done[i] ? "已核销" : "待核对"}</small></span><strong>${done[i] || cases[i].issue}</strong><small>${cases[i].partner} · ${cases[i].doc.slice(0, 3)}</small></button>`).join("") || '<p class="empty">当前没有待核对事项。</p><button class="link" id="clear">查看全部</button>'}</aside>
+ ${
+   c
+     ? `<div><button id="back" class="link mobile">← 返回队列</button><article aria-label="交易详情"><div class="line"><span class="id">${c.ref}</span><small>${c.partner} / ${c.doc}</small></div>
+ <h2 id="title" tabindex="-1" class="${done[selected] ? "ok" : "warn"}">${done[selected] || c.issue}</h2>
+ <p class="summary">${done[selected] && selected !== 2 ? "核对已保存 · 未发出任何报文。" + (selected === 1 ? "迟到记录保留，继续跟踪 997。" : done[selected] === "已确认未接收" ? "可另行申请手动重投。" : "本次订单已同步。") : c.note}</p>
+ <div class="line"><h3>处理轨迹</h3><small>按发生时间</small></div>
+ <ol>${c.rows.map((r) => `<li><time>${r[0]}</time><span class="mark ${r[3] ? "warn" : "ok"}">${r[3] ? "!" : "✓"}</span><div>${r[1]}<small>${r[2]}</small></div></li>`).join("")}${done[selected] && selected !== 2 ? '<li><time>本次</time><span class="mark ok">✓</span><div>人工核对 · ' + done[selected] + "<small>已记录依据，外发 0 次</small></div></li>" : ""}</ol>
+ <details><summary>查看${selected === 1 ? "回执验证" : "推送"}证据</summary><pre>${c.proof}</pre></details>
+ <div id="action"></div></article></div>`
+     : ""
+ }</div>`;
+        $("filter").onchange = (e) => {
+          filter = e.target.value;
+          mobile = false;
+          render();
+          $("filter").focus();
+        };
+        shown.forEach(
+          (i) =>
+            ($("pick" + i).onclick = () => {
+              selected = i;
+              mobile = true;
+              render();
+              $("title").focus();
+            }),
+        );
+        if (!c) {
+          $("clear").onclick = () => {
+            filter = "全部";
+            render();
+          };
+          return;
+        }
+        $("back").onclick = () => {
+          mobile = false;
+          render();
+          $("pick" + selected).focus();
+        };
+        if (!done[selected]) {
+          $("action").innerHTML =
+            '<div class="line"><small>自动重发已禁用</small><button id="start" class="primary">' +
+            (selected === 1 ? "核销迟到回执" : "记录核对结果") +
+            "</button></div>";
+          $("start").onclick = review;
+        } else
+          $("action").innerHTML =
+            '<small class="ok">✓ 已核销 · 保留原始事件</small>';
+      }
+      function review() {
+        const receipt = selected === 1;
+        $("action").innerHTML =
+          `<form class="review" id="form"><h3>${receipt ? "核销传输超时" : "记录 OMS 核对结果"}</h3>
+ ${receipt ? "" : `<label><input type="radio" name="out" required value="OMS 已接收"> 已查到收单流水</label><label><input type="radio" name="out" value="已确认未接收"> 已确认未接收</label>`}
+ <label>核对依据<textarea id="reason" required minlength="5" maxlength="1024" rows="2" placeholder="请填写演示工单号，勿输入真实资料"></textarea></label>
+ <p class="hint">若证据不足，请取消并保持待核对。</p>
+ <div id="confirm" hidden><p id="impact"></p><label><input id="sure" type="checkbox"> 已核对伙伴、单据和证据</label></div>
+ <div class="actions"><button type="button" id="cancel" class="outline">取消</button><button class="primary" id="save">预览影响</button></div></form>`;
+        const f = $("form"),
+          reason = $("reason"),
+          sure = $("sure");
+        $("cancel").onclick = () => {
+          render();
+          $("start").focus();
+        };
+        reason.oninput = () =>
+          reason.setCustomValidity(
+            reason.value.trim().length < 5 ? "请填写至少 5 个有效字符" : "",
+          );
+        f.onsubmit = (e) => {
+          e.preventDefault();
+          if (!f.reportValidity() || reason.value.trim().length < 5) return;
+          const out = receipt
+            ? "迟到回执已核销"
+            : f.querySelector("[name=out]:checked").value;
+          if ($("confirm").hidden) {
+            $("impact").textContent =
+              cases[selected].partner +
+              " · " +
+              cases[selected].ref +
+              " → " +
+              out +
+              "。只更新此笔记录，外发 0 次。";
+            $("confirm").hidden = false;
+            reason.readOnly = true;
+            f.querySelectorAll("[name=out]").forEach(
+              (x) => (x.disabled = true),
+            );
+            sure.required = true;
+            $("save").textContent = "确认保存";
+            sure.focus();
+            return;
+          }
+          if (!sure.checked || done[selected]) return;
+          done[selected] = out;
+          filter = "全部";
+          render();
+          $("title").focus();
+        };
+        f.querySelector("input:not([type=checkbox]),textarea").focus();
+      }
+      function onboard() {
+        $("view").className = "";
+        $("view").innerHTML =
+          `<div class="bar"><h1>松桥贸易 <small> / 850 入站</small></h1><span class="id">v7 → v8</span></div>
+ <section class="box"><div class="line"><h2>约定发布检查</h2><span class="${approved ? "ok" : "warn"}">${approved ? "沙箱已启用 v8" : ready ? "等待批准" : "回归未通过"}</span></div>
+ <p class="summary">v8 调整了订单行的数量映射。通信配置未变，现有订单沿用 v7。</p>
+ ${[
+   ["身份与通信", "双方 AS2 身份已匹配，签名回执已验证", true],
+   ["约定与映射", "X12 004010 · 指南 v3 · 订单映射 v8", true],
+   [
+     "样例回归",
+     ready
+       ? "12 / 12 通过，已重新验证数量精度"
+       : "11 / 12 通过，一份小数数量被截断",
+     ready,
+   ],
+   [
+     "批准并启用",
+     approved
+       ? "仅沙箱新收订单使用 v8"
+       : ready
+         ? "请检查变更范围"
+         : "等待样例全部通过",
+     approved,
+   ],
+ ]
+   .map(
+     ([name, info, pass]) =>
+       `<div class="check"><span class="mark ${pass ? "ok" : "warn"}">${pass ? "✓" : "!"}</span><div><b>${name}</b><small>${info}</small></div></div>`,
+   )
+   .join("")}
+ <details open><summary>样例 12 · PO1 数量</summary><pre>输入 PO102      2.50\n预期 quantity   2.50\n实际 quantity   ${ready ? "2.50  ✓" : "2     ×"}</pre></details>
+ ${ready && !approved ? '<label><input type="checkbox" id="approve"> 确认只对松桥贸易沙箱新收的 850 生效</label>' : ""}
+ <div class="actions">${!ready ? '<button id="run" class="outline">模拟修正并重跑</button>' : ""}<button class="primary" id="publish" disabled>${approved ? "已启用 v8" : "启用沙箱版本"}</button></div></section>`;
+        if (!ready)
+          $("run").onclick = () => {
+            ready = true;
+            onboard();
+            $("approve").focus();
+          };
+        if (ready && !approved) {
+          $("approve").onchange = (e) =>
+            ($("publish").disabled = !e.target.checked);
+          $("publish").onclick = () => {
+            if ($("approve").checked) {
+              approved = true;
+              onboard();
+            }
+          };
+        }
+      }
+      $("ops").onclick = () => {
+        screen = "ops";
+        mobile = false;
+        render();
+      };
+      $("setup").onclick = () => {
+        screen = "setup";
+        render();
+      };
+      $("reset").onclick = reset;
+      reset();
+    </script>
+  </body>
+</html>

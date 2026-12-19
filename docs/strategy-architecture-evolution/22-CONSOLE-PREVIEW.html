@@ -1,0 +1,4300 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; img-src data:"
+    />
+    <title>AI EDI · 集成控制台</title>
+    <style>
+      :root {
+        --ink: var(--foreground, #15243f);
+        --paper: color-mix(
+          in srgb,
+          var(--card, #fff) 22%,
+          light-dark(#fff, #151e2c)
+        );
+        --rule: color-mix(
+          in srgb,
+          var(--border, #e1e7f0) 45%,
+          light-dark(#e1e7f0, #405572)
+        );
+        --quiet: color-mix(
+          in srgb,
+          var(--muted-foreground, #63758f) 87%,
+          var(--ink)
+        );
+        --b: light-dark(#2858db, #87a8ff);
+        --teal: light-dark(#00897c, #3cd4ba);
+        --gold: light-dark(#ac5906, #ffc479);
+        --red: light-dark(#c43c50, #ff93a1);
+        --shade: color-mix(in srgb, var(--paper) 96%, var(--b));
+        --hover: color-mix(in srgb, var(--b) 8%, var(--paper));
+        --canvas: color-mix(in srgb, var(--paper) 96%, #728fba);
+        --mono: var(--font-mono, "SFMono-Regular", Consolas, monospace);
+        --radius-ui: var(--radius, 10px);
+        --gap: 22px;
+        --pad: 26px;
+        color-scheme: light dark;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        color: var(--ink);
+        font: 14px/1.55
+          var(
+            --font-sans,
+            -apple-system,
+            BlinkMacSystemFont,
+            "PingFang SC",
+            "Microsoft YaHei",
+            sans-serif
+          );
+        font-variant-numeric: tabular-nums;
+        -webkit-font-smoothing: antialiased;
+      }
+      button,
+      input,
+      select,
+      textarea {
+        font: inherit;
+        color: inherit;
+        border: 0;
+        background: none;
+        margin: 0;
+        padding: 0;
+      }
+      button,
+      select,
+      summary {
+        cursor: pointer;
+      }
+      button {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 7px;
+        white-space: nowrap;
+        line-height: 1.45;
+      }
+      button:disabled {
+        cursor: default;
+        opacity: 0.45;
+      }
+      button:focus-visible,
+      input:focus-visible,
+      select:focus-visible,
+      textarea:focus-visible,
+      summary:focus-visible {
+        outline: 2px solid var(--b);
+        outline-offset: 2px;
+      }
+      h1,
+      h2,
+      h3,
+      p {
+        margin: 0;
+      }
+      h1 {
+        font-size: 25px;
+        letter-spacing: -0.6px;
+        line-height: 1.35;
+        font-weight: 680;
+      }
+      h2 {
+        font-size: 16px;
+        letter-spacing: -0.2px;
+        font-weight: 650;
+      }
+      h3 {
+        font-size: 14px;
+      }
+      small,
+      .small {
+        font-size: 12px;
+        color: var(--quiet);
+      }
+      strong,
+      b {
+        font-weight: 620;
+      }
+      svg {
+        flex-shrink: 0;
+        display: block;
+      }
+      code,
+      .mono {
+        font: 12px/1.6 var(--mono);
+        overflow-wrap: anywhere;
+      }
+      code {
+        color: var(--b);
+      }
+      #shell {
+        max-width: 1510px;
+        display: grid;
+        grid-template-columns: 204px minmax(0, 1fr);
+        margin: auto;
+        position: relative;
+        isolation: isolate;
+      }
+      aside {
+        display: flex;
+        flex-direction: column;
+        border-right: 1px solid var(--rule);
+        background: var(--paper);
+        padding: 0 14px 17px;
+      }
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        height: 68px;
+        padding-left: 10px;
+        font-size: 20px;
+        font-weight: 760;
+        letter-spacing: -0.8px;
+      }
+      .brand span {
+        display: inline-block;
+        letter-spacing: -0.6px;
+      }
+      .brand svg {
+        color: var(--b);
+      }
+      .group {
+        font-size: 11px;
+        font-weight: 600;
+        letter-spacing: 1.5px;
+        color: var(--quiet);
+        margin: 21px 10px 7px;
+      }
+      aside nav button,
+      .navlink {
+        width: 100%;
+        justify-content: flex-start;
+        padding: 10px 12px;
+        border-radius: 7px;
+        gap: 11px;
+        color: color-mix(in srgb, var(--quiet) 56%, var(--ink));
+        font-weight: 500;
+        margin: 1px 0;
+      }
+      aside nav button:hover,
+      .navlink:hover {
+        background: var(--canvas);
+      }
+      aside nav button.active,
+      .navlink.active {
+        background: var(--hover);
+        color: var(--b);
+        font-weight: 640;
+      }
+      .count {
+        display: inline-grid;
+        place-items: center;
+        font: 600 11px/1.3 var(--mono);
+        background: var(--hover);
+        color: var(--b);
+        min-width: 19px;
+        height: 19px;
+        padding: 0 5px;
+        border-radius: 6px;
+      }
+      aside .count {
+        margin-left: auto;
+        color: var(--red);
+        background: color-mix(in srgb, var(--red) 9%, transparent);
+      }
+      .tail {
+        margin-top: auto;
+        padding: 28px 9px 0;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 12px;
+        color: var(--quiet);
+      }
+      main {
+        min-width: 0;
+        min-height: 590px;
+        background: var(--canvas);
+      }
+      header {
+        height: 68px;
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        padding: 0 var(--pad);
+        border-bottom: 1px solid var(--rule);
+        background: var(--paper);
+      }
+      header .crumb,
+      .flex,
+      .between,
+      .flow,
+      .tabs,
+      .right,
+      .legend,
+      .kpis,
+      .line {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      .between {
+        justify-content: space-between;
+      }
+      .flow {
+        flex-wrap: wrap;
+      }
+      .right {
+        margin-left: auto;
+      }
+      .crumb {
+        color: var(--quiet);
+        font-size: 13px;
+      }
+      .crumb b {
+        color: var(--ink);
+        font-weight: 540;
+      }
+      header .search {
+        width: clamp(180px, 22vw, 300px);
+        background: var(--canvas);
+        color: var(--quiet);
+        padding: 8px 11px;
+        font-size: 12px;
+        border-radius: 7px;
+        justify-content: flex-start;
+      }
+      kbd {
+        margin-left: auto;
+        font: 11px var(--mono);
+        border: 1px solid var(--rule);
+        border-radius: 5px;
+        padding: 2px 5px;
+        background: var(--paper);
+      }
+      .avatar {
+        width: 31px;
+        height: 31px;
+        display: grid;
+        place-items: center;
+        border-radius: 50%;
+        background: color-mix(in srgb, var(--b) 16%, var(--paper));
+        color: var(--b);
+        font-weight: 650;
+        font-size: 13px;
+      }
+      .icon {
+        padding: 6px;
+        border-radius: 6px;
+        color: var(--quiet);
+        position: relative;
+      }
+      .icon:hover,
+      .ghost:hover {
+        background: var(--hover);
+        color: var(--b);
+      }
+      .notify:after {
+        content: "";
+        position: absolute;
+        right: 5px;
+        top: 5px;
+        border-radius: 50%;
+        width: 6px;
+        height: 6px;
+        background: var(--red);
+        border: 1.5px solid var(--paper);
+      }
+      #content {
+        padding: var(--pad);
+        display: flex;
+        flex-direction: column;
+        gap: var(--gap);
+      }
+      .head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        flex-wrap: wrap;
+      }
+      .head p {
+        font-size: 12px;
+        color: var(--quiet);
+        margin-top: 5px;
+      }
+      .seg {
+        display: inline-flex;
+        background: var(--paper);
+        border: 1px solid var(--rule);
+        padding: 3px;
+        border-radius: 8px;
+        gap: 3px;
+      }
+      .seg button {
+        font-size: 12px;
+        color: var(--quiet);
+        padding: 5px 13px;
+        font-weight: 540;
+        border-radius: 5px;
+      }
+      .seg button.on,
+      .seg button:hover {
+        background: var(--hover);
+        color: var(--b);
+      }
+      .seg button.on {
+        font-weight: 650;
+      }
+      .panel {
+        background: var(--paper);
+        border: 1px solid var(--rule);
+        border-radius: var(--radius-ui);
+        min-width: 0;
+        padding: 20px;
+        box-shadow: 0 2px 4px #19376403;
+      }
+      .panel.flush {
+        padding: 0;
+        overflow: hidden;
+      }
+      .paneltop {
+        padding: 17px 20px;
+        gap: 12px;
+        flex-wrap: wrap;
+      }
+      .stats {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 30%;
+        padding: 0;
+      }
+      .stats > div {
+        padding: 20px 22px;
+        min-width: 0;
+      }
+      .stats > div + div {
+        border-left: 1px solid var(--rule);
+      }
+      .big {
+        font-size: 32px;
+        font-weight: 660;
+        line-height: 1.2;
+        letter-spacing: -1.1px;
+      }
+      .jumbo {
+        font-size: 22px;
+        font-weight: 680;
+        letter-spacing: -0.7px;
+        line-height: 1.25;
+      }
+      .big small,
+      .jumbo small {
+        letter-spacing: 0;
+        font-weight: 440;
+      }
+      .legend {
+        font-size: 12px;
+        gap: 15px;
+        color: var(--quiet);
+      }
+      .dot {
+        display: inline-block;
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: currentColor;
+        vertical-align: 1px;
+        margin-right: 6px;
+      }
+      .blue,
+      .link {
+        color: var(--b);
+      }
+      .good {
+        color: var(--teal);
+      }
+      .warn {
+        color: var(--gold);
+      }
+      .bad {
+        color: var(--red);
+      }
+      .link {
+        font-size: 13px;
+        font-weight: 550;
+      }
+      .link:hover {
+        text-decoration: underline;
+        text-underline-offset: 4px;
+      }
+      .chart {
+        position: relative;
+        margin-top: 15px;
+        min-width: 0;
+      }
+      .chart svg {
+        width: 100%;
+        height: 145px;
+        overflow: visible;
+      }
+      .axis {
+        display: flex;
+        justify-content: space-between;
+        color: var(--quiet);
+        font-size: 11px;
+        font-family: var(--mono);
+        margin: 5px 0 0 27px;
+      }
+      .chart .tip {
+        pointer-events: none;
+        position: absolute;
+        background: var(--paper);
+        border: 1px solid var(--rule);
+        border-radius: 7px;
+        box-shadow: 0 4px 18px #1e386218;
+        font-size: 12px;
+        line-height: 1.8;
+        padding: 7px 10px;
+        z-index: 2;
+        top: 5px;
+      }
+      .ring {
+        position: relative;
+        max-width: 145px;
+        margin: 9px auto 7px;
+      }
+      .ring svg {
+        width: 100%;
+      }
+      .center {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+      }
+      .slarow {
+        margin-top: 5px;
+        font-size: 12px;
+      }
+      .slarow span {
+        color: var(--quiet);
+      }
+      .pill {
+        font-size: 12px;
+        padding: 3px 8px;
+        border-radius: 5px;
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        white-space: nowrap;
+        line-height: 1.45;
+        font-weight: 540;
+        background: color-mix(in srgb, currentColor 9%, transparent);
+      }
+      .doc {
+        font: 600 12px var(--mono);
+        color: var(--b);
+        background: var(--hover);
+        border-radius: 5px;
+        padding: 4px 7px;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        text-align: left;
+        font-size: 13px;
+        white-space: nowrap;
+      }
+      th {
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--quiet);
+        background: var(--canvas);
+        padding: 10px 12px;
+      }
+      td {
+        padding: 14px 12px;
+        border-top: 1px solid var(--rule);
+      }
+      td:first-child,
+      th:first-child {
+        padding-left: 20px;
+      }
+      td:last-child,
+      th:last-child {
+        padding-right: 20px;
+        text-align: right;
+      }
+      tr[data-go] {
+        cursor: pointer;
+      }
+      tr[data-go]:hover td {
+        background: var(--shade);
+      }
+      td small {
+        display: block;
+        margin-top: 2px;
+      }
+      .tablebox {
+        overflow-x: auto;
+      }
+      .foot {
+        border-top: 1px solid var(--rule);
+        padding: 12px 20px;
+        color: var(--quiet);
+        font-size: 12px;
+      }
+      .foot button {
+        font-size: 12px;
+      }
+      .scroll {
+        overflow-x: auto;
+        scrollbar-width: thin;
+      }
+      .btn,
+      .ghost,
+      select,
+      .text {
+        padding: 8px 12px;
+        border: 1px solid var(--rule);
+        border-radius: 7px;
+        background: var(--paper);
+        font-size: 13px;
+        line-height: 1.5;
+      }
+      .btn {
+        color: #fff;
+        background: #2858db;
+        border-color: #2858db;
+        font-weight: 550;
+      }
+      .btn:not(:disabled):hover {
+        background: #1945c3;
+      }
+      .ghost {
+        color: var(--ink);
+      }
+      .text {
+        min-width: 0;
+        width: 100%;
+        display: block;
+        margin-top: 6px;
+      }
+      select {
+        max-width: 100%;
+        font-size: 12px;
+      }
+      .tabs {
+        gap: 20px;
+        overflow: auto;
+        border-bottom: 1px solid var(--rule);
+        scrollbar-width: thin;
+      }
+      .tabs button {
+        padding: 10px 0;
+        color: var(--quiet);
+        border-bottom: 2px solid transparent;
+        font-size: 13px;
+      }
+      .tabs button.on {
+        color: var(--b);
+        border-color: var(--b);
+        font-weight: 650;
+      }
+      .stack {
+        display: grid;
+        gap: 14px;
+        min-width: 0;
+      }
+      .cols {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 16px;
+        min-width: 0;
+      }
+      .note {
+        background: var(--shade);
+        padding: 13px;
+        border-radius: 7px;
+        font-size: 13px;
+        line-height: 1.7;
+        overflow-wrap: anywhere;
+      }
+      .note p {
+        margin-top: 4px;
+        color: var(--quiet);
+      }
+      .line {
+        padding: 14px 0;
+        border-bottom: 1px solid var(--rule);
+        gap: 13px;
+        min-width: 0;
+      }
+      .line:last-child {
+        border-bottom: 0;
+        padding-bottom: 0;
+      }
+      .line small {
+        display: block;
+      }
+      .line > div {
+        min-width: 0;
+        overflow-wrap: anywhere;
+      }
+      .itemicon {
+        display: grid;
+        place-items: center;
+        width: 34px;
+        height: 34px;
+        border-radius: 9px;
+        color: var(--b);
+        background: var(--hover);
+        flex-shrink: 0;
+      }
+      .track {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        flex-wrap: wrap;
+      }
+      .node {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        padding: 10px;
+        border: 1px solid var(--rule);
+        border-radius: 8px;
+        background: var(--paper);
+        font-size: 13px;
+      }
+      .node small {
+        display: block;
+      }
+      .canvas {
+        background-image: radial-gradient(var(--rule) 1px, transparent 1px);
+        background-size: 13px 13px;
+        padding: 24px 12px;
+        border-radius: 7px;
+        border: 1px solid var(--rule);
+      }
+      .field {
+        display: block;
+        font-size: 13px;
+        font-weight: 520;
+      }
+      .field input,
+      .field select {
+        font-weight: 430;
+      }
+      textarea {
+        width: 100%;
+        min-height: 78px;
+        resize: vertical;
+      }
+      input[type="checkbox"],
+      input[type="radio"] {
+        accent-color: var(--b);
+      }
+      #veil {
+        background: rgb(12 27 51/0.35);
+        position: absolute;
+        inset: 0;
+        z-index: 5;
+        display: flex;
+        justify-content: flex-end;
+        align-items: flex-start;
+      }
+      #veil[hidden],
+      [hidden] {
+        display: none !important;
+      }
+      .drawer {
+        background: var(--paper);
+        padding: 21px 23px;
+        width: min(100%, 480px);
+        max-height: 100%;
+        overflow-y: auto;
+        box-shadow: -10px 0 35px #11213a12;
+        outline: none;
+        position: relative;
+        min-height: 100%;
+        border-left: 1px solid var(--rule);
+        overflow-wrap: anywhere;
+      }
+      .drawer h2 {
+        font-size: 19px;
+      }
+      .drawer .stack {
+        gap: 17px;
+      }
+      .drawer > div:first-child {
+        margin-bottom: 15px;
+      }
+      .drawer .tabs {
+        gap: 16px;
+      }
+      .timeline {
+        margin-top: 3px;
+      }
+      .event {
+        padding: 0 0 17px 22px;
+        position: relative;
+        font-size: 13px;
+      }
+      .event:last-child {
+        padding-bottom: 0;
+      }
+      .event:before {
+        content: "";
+        position: absolute;
+        left: 1px;
+        top: 6px;
+        border: 2px solid currentColor;
+        width: 9px;
+        height: 9px;
+        border-radius: 50%;
+        box-sizing: border-box;
+      }
+      .event:not(:last-child):after {
+        content: "";
+        position: absolute;
+        left: 5px;
+        top: 18px;
+        bottom: -3px;
+        border-left: 1px solid var(--rule);
+      }
+      .event b {
+        color: var(--ink);
+      }
+      .event small {
+        display: block;
+        margin-top: 3px;
+      }
+      pre {
+        white-space: pre-wrap;
+        font: 12px/1.9 var(--mono);
+        padding: 14px;
+        border-radius: 7px;
+        background: var(--canvas);
+        overflow-wrap: anywhere;
+        margin: 7px 0;
+      }
+      details summary {
+        font-size: 13px;
+        color: var(--b);
+      }
+      .empty {
+        padding: 25px;
+        text-align: center;
+        color: var(--quiet);
+        font-size: 13px;
+      }
+      .mobile {
+        display: none;
+      }
+      #notice {
+        position: absolute;
+        z-index: 12;
+        left: 50%;
+        top: 72px;
+        transform: translateX(-50%);
+        font-size: 13px;
+        background: var(--ink);
+        color: var(--paper);
+        border-radius: 9px;
+        padding: 10px 16px;
+        box-shadow: 0 4px 15px #0002;
+        max-width: 85%;
+        width: max-content;
+      }
+      #results button {
+        width: 100%;
+        justify-content: space-between;
+        text-align: left;
+        padding: 13px 6px;
+        white-space: normal;
+        border-bottom: 1px solid var(--rule);
+        font-size: 13px;
+      }
+      #results button:hover {
+        background: var(--shade);
+      }
+      @media (min-width: 1100px) {
+        .stats > div {
+          padding: 23px 26px;
+        }
+        .ring {
+          max-width: 163px;
+        }
+        .chart svg {
+          height: 163px;
+        }
+        aside nav button {
+          padding-block: 11px;
+        }
+      }
+      @media (max-width: 1050px) {
+        :root {
+          --gap: 16px;
+          --pad: 18px;
+        }
+        #shell {
+          grid-template-columns: 165px minmax(0, 1fr);
+        }
+        aside {
+          padding-inline: 10px;
+        }
+        aside nav button {
+          padding: 9px;
+          gap: 8px;
+          font-size: 13px;
+        }
+        .brand,
+        header {
+          height: 57px;
+        }
+        .brand {
+          font-size: 18px;
+          padding-left: 7px;
+        }
+        .wide {
+          display: none;
+        }
+        .stats > div {
+          padding: 16px;
+        }
+        .ring {
+          max-width: 128px;
+        }
+        .chart svg {
+          height: 126px;
+        }
+        .group {
+          margin-top: 15px;
+        }
+        th,
+        td {
+          padding: 12px 8px;
+        }
+        td:first-child,
+        th:first-child {
+          padding-left: 14px;
+        }
+        td:last-child,
+        th:last-child {
+          padding-right: 14px;
+        }
+        .paneltop {
+          padding: 14px;
+        }
+        .panel:not(.flush, .stats) {
+          padding: 15px;
+        }
+        .legend {
+          gap: 9px;
+        }
+        .seg button {
+          padding: 5px 9px;
+        }
+        .head h1 {
+          font-size: 22px;
+        }
+      }
+      @media (max-width: 850px) {
+        :root {
+          --pad: 13px;
+          --gap: 13px;
+        }
+        #shell {
+          grid-template-columns: 129px minmax(0, 1fr);
+        }
+        aside {
+          padding-inline: 7px;
+        }
+        .brand {
+          font-size: 16px;
+          gap: 7px;
+        }
+        .brand svg {
+          width: 24px;
+        }
+        .group {
+          font-size: 10px;
+          margin: 13px 9px 5px;
+        }
+        aside nav button {
+          font-size: 12px;
+          padding: 8px 7px;
+          gap: 7px;
+        }
+        aside nav svg {
+          width: 15px;
+        }
+        .tail {
+          padding: 20px 5px 0;
+          font-size: 11px;
+        }
+        header {
+          gap: 8px;
+        }
+        header .search {
+          width: 150px;
+          padding: 7px 8px;
+        }
+        .avatar {
+          width: 27px;
+          height: 27px;
+        }
+        .crumb {
+          font-size: 12px;
+          gap: 5px;
+        }
+        .crumbnote {
+          display: none;
+        }
+        .paneltop {
+          gap: 8px;
+        }
+        .stats {
+          grid-template-columns: minmax(0, 1fr) 31%;
+        }
+        .stats > div {
+          padding: 14px 13px;
+        }
+        .big {
+          font-size: 25px;
+        }
+        .jumbo {
+          font-size: 19px;
+        }
+        .ring {
+          max-width: 115px;
+          margin: 12px auto 7px;
+        }
+        .slarow,
+        .legend {
+          font-size: 11px;
+        }
+        .legend {
+          gap: 7px;
+        }
+        .slarow .dot {
+          margin-right: 4px;
+        }
+        h2 {
+          font-size: 14px;
+        }
+        .head h1 {
+          font-size: 20px;
+        }
+        .head p {
+          font-size: 11px;
+        }
+        .medium {
+          display: none;
+        }
+        td {
+          font-size: 12px;
+        }
+        td,
+        th {
+          padding: 11px 6px;
+        }
+        th {
+          font-size: 11px;
+        }
+        .doc,
+        .mono,
+        code {
+          font-size: 11px;
+        }
+        .doc {
+          padding: 4px 5px;
+        }
+        .pill {
+          font-size: 11px;
+          padding: 3px 6px;
+        }
+        .chart svg {
+          height: 122px;
+        }
+        .axis {
+          font-size: 10px;
+        }
+        .foot {
+          padding: 11px 14px;
+        }
+        .link {
+          font-size: 12px;
+        }
+        .seg button {
+          padding: 4px 8px;
+        }
+        .btn,
+        .ghost {
+          font-size: 12px;
+          padding: 7px 9px;
+        }
+        .cols {
+          gap: 11px;
+        }
+        .paneltop h2 {
+          font-size: 15px;
+        }
+      }
+      @media (max-width: 680px) {
+        #shell {
+          display: block;
+        }
+        aside {
+          display: none;
+        }
+        .mobile {
+          display: inline-flex;
+        }
+        header {
+          height: 50px;
+        }
+        .crumb {
+          display: none !important;
+        }
+        header .search {
+          width: auto;
+          background: transparent;
+          padding: 4px;
+        }
+        header .search span,
+        kbd {
+          display: none;
+        }
+        .brand.mobile {
+          height: auto;
+          padding: 0;
+        }
+        .line {
+          gap: 8px;
+        }
+        .stats {
+          grid-template-columns: 1fr;
+        }
+        .stats > div + div {
+          border: 0;
+          border-top: 1px solid var(--rule);
+          display: grid;
+          grid-template-columns: 70px auto 1fr;
+          column-gap: 12px;
+          align-items: center;
+          padding-block: 10px;
+        }
+        .ring {
+          grid-row: 1/3;
+          grid-column: 1;
+          margin: 0;
+        }
+        .ring .center > small {
+          display: none;
+        }
+        .jumbo small {
+          font-size: 9px;
+        }
+        .jumbo {
+          font-size: 13px;
+        }
+        .slatitle {
+          grid-row: 1/3;
+          grid-column: 2;
+        }
+        .slarow {
+          grid-column: 3;
+          margin: 0;
+        }
+        .cols {
+          grid-template-columns: 1fr;
+        }
+        .head p {
+          margin-top: 3px;
+        }
+        .head {
+          gap: 9px;
+        }
+        .head h1 {
+          font-size: 19px;
+        }
+        .tiny {
+          display: none;
+        }
+        .drawer {
+          padding: 16px;
+        }
+        .drawer h2 {
+          font-size: 17px;
+        }
+        .drawer .stack {
+          gap: 13px;
+        }
+        .paneltop {
+          padding: 12px;
+        }
+        .tabs {
+          gap: 15px;
+        }
+        .small,
+        small {
+          font-size: 11px;
+        }
+        .line {
+          font-size: 13px;
+        }
+        .line .btn,
+        .line .ghost {
+          flex-shrink: 0;
+        }
+        td:first-child,
+        th:first-child {
+          padding-left: 10px;
+        }
+        td:last-child,
+        th:last-child {
+          padding-right: 10px;
+        }
+        .paneltop .seg button {
+          font-size: 11px;
+          padding: 4px 6px;
+        }
+        .paneltop .seg {
+          gap: 0;
+        }
+        .foot {
+          font-size: 11px;
+        }
+        .mobile.sub {
+          display: block;
+          margin-top: 3px;
+        }
+        .head .seg button {
+          font-size: 11px;
+        }
+        .axis {
+          font-size: 9px;
+        }
+      }
+      @media (max-width: 410px) {
+        :root {
+          --pad: 10px;
+          --gap: 10px;
+        }
+        .stats > div {
+          padding: 12px;
+        }
+        .head p {
+          display: none;
+        }
+        .slatitle h2 {
+          font-size: 13px;
+        }
+        .stats > div + div {
+          column-gap: 8px;
+          grid-template-columns: 62px auto 1fr;
+        }
+        .jumbo {
+          font-size: 12px;
+        }
+        .pill {
+          font-size: 10px;
+        }
+        td {
+          font-size: 11px;
+        }
+        .head .seg button {
+          padding: 4px 6px;
+        }
+        .paneltop .seg {
+          padding: 1px;
+        }
+        .paneltop .count {
+          display: none;
+        }
+        .doc {
+          font-size: 10px;
+        }
+        .paneltop h2 {
+          font-size: 14px;
+        }
+        .drawer .tabs {
+          gap: 12px;
+        }
+      }
+
+      /* AI 工作台复用控制台的颜色与布局。紧凑导航为四个常用 AI 入口留出空间。 */
+      :root {
+        --ai-ink: light-dark(#5650c8, #b2abff);
+        --ai-fill: color-mix(in srgb, var(--ai-ink) 8%, var(--paper));
+      }
+      aside nav button {
+        padding-block: 8px;
+        margin-block: 0;
+      }
+      .group {
+        margin-top: 15px;
+      }
+      .tail {
+        padding-top: 15px;
+      }
+      .ai-launch {
+        color: var(--ai-ink);
+        background: var(--ai-fill);
+        font-size: 12px;
+        border-radius: 7px;
+        padding: 8px 10px;
+        gap: 5px;
+        font-weight: 620;
+      }
+      .ai-launch:hover,
+      .suggest:hover {
+        box-shadow: inset 0 0 0 1px var(--ai-ink);
+      }
+      .navlink[data-go="go:chat"].active,
+      .navlink[data-go="go:chat"]:hover {
+        background: var(--ai-fill);
+        color: var(--ai-ink);
+      }
+      .ask-icon {
+        width: 31px;
+        height: 31px;
+        display: inline-grid;
+        place-items: center;
+        color: white;
+        background: linear-gradient(145deg, #386cf1, #6651cb);
+        border-radius: 10px;
+        flex-shrink: 0;
+      }
+      .chat-layout {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: 18px;
+        align-items: start;
+      }
+      .chat-side {
+        display: none;
+      }
+      .conversation {
+        display: flex;
+        flex-direction: column;
+        gap: 18px;
+        min-width: 0;
+      }
+      .conversation > div {
+        min-width: 0;
+      }
+      .conv-top {
+        padding-bottom: 14px;
+        border-bottom: 1px solid var(--rule);
+      }
+      .question {
+        background: var(--hover);
+        padding: 11px 15px;
+        font-size: 14px;
+        max-width: 90%;
+        align-self: flex-end;
+        border-radius: 13px 13px 3px 13px;
+        overflow-wrap: anywhere;
+      }
+      .response {
+        display: grid;
+        gap: 12px;
+        min-width: 0;
+      }
+      .response > p,
+      .answer-copy {
+        font-size: 14px;
+        line-height: 1.8;
+        overflow-wrap: anywhere;
+      }
+      .response h2 {
+        font-size: 18px;
+        line-height: 1.5;
+        letter-spacing: -0.3px;
+      }
+      .ai-byline {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+      }
+      .ai-byline > small {
+        margin-left: auto;
+      }
+      .ai-stamp {
+        font-weight: 660;
+        font-size: 14px;
+      }
+      .evidence {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        border: 1px solid var(--rule);
+        border-radius: 9px;
+        overflow: hidden;
+        background: var(--shade);
+      }
+      .evidence button {
+        padding: 13px 14px;
+        display: grid;
+        justify-items: start;
+        gap: 4px;
+        justify-content: normal;
+        position: relative;
+        white-space: normal;
+        text-align: left;
+        font-size: 13px;
+        min-width: 0;
+      }
+      .evidence button:hover {
+        background: var(--hover);
+      }
+      .evidence button + button {
+        border-left: 1px solid var(--rule);
+      }
+      .evidence .trace-marker {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 11px;
+        font-family: var(--mono);
+        font-weight: 620;
+      }
+      .trace-marker i {
+        display: grid;
+        place-items: center;
+        border-radius: 50%;
+        width: 15px;
+        height: 15px;
+        background: color-mix(in srgb, currentColor 11%, transparent);
+      }
+      .evidence small {
+        font: 11px var(--mono);
+      }
+      .evidence .warn {
+        background: color-mix(in srgb, var(--gold) 6%, var(--paper));
+      }
+      .evidence button b {
+        color: var(--ink);
+      }
+      .source-link,
+      .suggest {
+        display: inline-flex;
+        gap: 5px;
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--quiet);
+        border-radius: 6px;
+        padding: 6px 9px;
+        border: 1px solid var(--rule);
+        background: var(--paper);
+      }
+      .source-link {
+        font-size: 12px;
+        color: var(--b);
+        background: var(--hover);
+        border-color: transparent;
+      }
+      .sources {
+        display: flex;
+        gap: 6px;
+        flex-wrap: wrap;
+        align-items: center;
+      }
+      .composer {
+        padding: 12px 13px 10px;
+        border: 1px solid color-mix(in srgb, var(--ai-ink) 33%, var(--rule));
+        border-radius: 12px;
+        background: var(--paper);
+        box-shadow: 0 2px 6px #46239a08;
+      }
+      .composer:focus-within {
+        outline: 2px solid var(--ai-fill);
+        border-color: var(--ai-ink);
+      }
+      .composer textarea {
+        display: block;
+        resize: vertical;
+        min-height: 50px;
+        outline: none;
+        line-height: 1.6;
+        font-size: 14px;
+      }
+      .composer textarea::placeholder {
+        color: var(--quiet);
+      }
+      .composer .send {
+        background: var(--b);
+        color: var(--paper);
+        border-radius: 8px;
+        width: 32px;
+        height: 32px;
+      }
+      .composer .send:disabled {
+        opacity: 0.55;
+      }
+      .composer .model-name {
+        font-size: 12px;
+        color: var(--quiet);
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
+        overflow: hidden;
+      }
+      .model-name span {
+        white-space: nowrap;
+        text-overflow: ellipsis;
+        overflow: hidden;
+      }
+      .chat-context {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+        flex-wrap: wrap;
+      }
+      .chat-bottom {
+        display: grid;
+        gap: 11px;
+        margin-top: auto;
+      }
+      .chat-bottom > small {
+        text-align: center;
+        font-size: 11px;
+      }
+      .chartbar {
+        height: 8px;
+        border-radius: 6px;
+        background: var(--rule);
+        overflow: hidden;
+        margin-top: 8px;
+      }
+      .chartbar i {
+        display: block;
+        height: 100%;
+        border-radius: inherit;
+        background: var(--b);
+      }
+      .chunk {
+        padding: 12px 0;
+        border-top: 1px solid var(--rule);
+        font-size: 13px;
+      }
+      .chunk p {
+        color: var(--quiet);
+        margin-top: 5px;
+      }
+      .chunk .flow {
+        margin-top: 10px;
+      }
+      .side-item {
+        display: grid;
+        gap: 6px;
+        justify-content: start;
+        white-space: normal;
+        text-align: left;
+        padding: 11px 0;
+        border-bottom: 1px solid var(--rule);
+        width: 100%;
+        overflow-wrap: anywhere;
+        font-size: 13px;
+      }
+      .side-item:hover {
+        color: var(--b);
+      }
+      .subtle {
+        color: var(--quiet);
+        font-size: 12px;
+      }
+      .ai-aside .note {
+        margin-top: 4px;
+      }
+      .broadcast {
+        display: flex;
+        gap: 12px;
+        align-items: start;
+      }
+      .drawer .evidence button {
+        padding: 10px 8px;
+        font-size: 12px;
+      }
+      .drawer .response h2 {
+        font-size: 16px;
+      }
+      .drawer .response > p {
+        font-size: 13px;
+      }
+      .drawer .response {
+        gap: 11px;
+      }
+      .drawer .ai-action {
+        padding-top: 12px;
+        border-top: 1px solid var(--rule);
+      }
+      .ai-action .btn,
+      .ai-action .ghost {
+        font-size: 13px;
+      }
+      .ai-action {
+        gap: 8px;
+      }
+      .inline-ai {
+        display: flex;
+        align-items: center;
+        gap: 11px;
+        width: 100%;
+        white-space: normal;
+        text-align: left;
+        border: 1px solid var(--rule);
+        border-radius: 9px;
+        padding: 12px 14px;
+        background: var(--paper);
+        font-size: 13px;
+        justify-content: flex-start;
+      }
+      .inline-ai:hover {
+        border-color: var(--ai-ink);
+      }
+      .inline-ai small {
+        display: block;
+      }
+      .inline-ai > svg {
+        margin-left: auto;
+      }
+      .content-list .side-item:last-child {
+        border: 0;
+      }
+      @media (min-width: 1180px) {
+        .chat-layout {
+          grid-template-columns: minmax(0, 1fr) 248px;
+        }
+        .chat-side {
+          display: grid;
+          gap: 14px;
+        }
+        .conversation {
+          padding: 24px 28px;
+          min-height: 675px;
+        }
+        .chat-side .panel {
+          padding: 16px;
+        }
+      }
+      @media (max-width: 1050px) {
+        aside nav button {
+          padding-block: 7px;
+        }
+        .group {
+          margin: 12px 9px 4px;
+        }
+        .response > p,
+        .answer-copy,
+        .question {
+          font-size: 13px;
+        }
+        .response h2 {
+          font-size: 17px;
+        }
+        .chat-context,
+        .ai-action {
+          gap: 6px;
+        }
+      }
+      @media (max-width: 850px) {
+        .group {
+          margin: 10px 8px 3px;
+        }
+        aside nav button {
+          padding: 7px;
+        }
+        .tail {
+          padding-top: 13px;
+        }
+        header .right {
+          gap: 5px;
+        }
+        header .search {
+          width: auto;
+          min-width: 0;
+        }
+        header kbd {
+          display: none;
+        }
+        .ai-launch {
+          padding: 7px 8px;
+        }
+        .response h2 {
+          font-size: 16px;
+        }
+        .conversation {
+          gap: 14px;
+        }
+        .evidence button {
+          padding: 12px 10px;
+        }
+        .chat-head .ghost,
+        .chat-head .btn {
+          padding: 6px 9px;
+        }
+        .response {
+          gap: 11px;
+        }
+        .ai-byline > small {
+          font-size: 11px;
+        }
+        .conv-top {
+          padding-bottom: 12px;
+        }
+        .question {
+          font-size: 13px;
+        }
+        .ai-action .btn,
+        .ai-action .ghost {
+          font-size: 12px;
+        }
+      }
+      @media (max-width: 680px) {
+        #bar .ai-launch span {
+          display: none;
+        }
+        #bar .ai-launch {
+          padding: 6px;
+        }
+        #bar .brand.mobile {
+          font-size: 14px;
+          gap: 3px;
+        }
+        #bar .brand.mobile svg {
+          width: 21px;
+        }
+        #bar select {
+          font-size: 11px;
+          padding: 6px;
+          max-width: 89px;
+        }
+        #bar .icon {
+          padding: 4px;
+        }
+        .chat-head .ghost,
+        .chat-head .btn {
+          font-size: 11px;
+        }
+        .question {
+          max-width: 97%;
+        }
+        .chat-context {
+          gap: 6px;
+        }
+        .evidence button,
+        .drawer .evidence button {
+          font-size: 11px;
+          padding: 9px 6px;
+        }
+        .evidence .trace-marker {
+          font-size: 10px;
+          gap: 3px;
+        }
+        .evidence small {
+          font-size: 10px;
+        }
+        .ask-icon {
+          width: 27px;
+          height: 27px;
+          border-radius: 8px;
+        }
+        .ai-stamp {
+          font-size: 13px;
+        }
+        .ai-byline > small {
+          font-size: 10px;
+        }
+        .ai-byline {
+          gap: 6px;
+        }
+        .conversation {
+          gap: 13px;
+        }
+        .source-link,
+        .suggest {
+          font-size: 11px;
+          padding: 5px 7px;
+        }
+        .composer {
+          padding: 9px;
+        }
+        .composer .send {
+          width: 29px;
+          height: 29px;
+        }
+        .composer .model-name {
+          max-width: 75%;
+        }
+        .ai-action .btn,
+        .ai-action .ghost {
+          padding: 6px 8px;
+        }
+        .chat-head {
+          gap: 8px;
+        }
+        .chat-head .flex {
+          gap: 5px;
+        }
+        .chat-context .mono {
+          font-size: 10px;
+        }
+      }
+      @media (max-width: 365px) {
+        #bar .avatar {
+          display: none;
+        }
+        .ai-byline .small {
+          display: none;
+        }
+        .conv-top small {
+          display: none;
+        }
+        .ai-action button {
+          font-size: 11px !important;
+        }
+        .chat-head .ghost {
+          font-size: 0;
+          gap: 0;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="shell">
+      <aside id="side"></aside>
+      <main>
+        <header id="bar"></header>
+        <div id="content"></div>
+      </main>
+      <div id="veil" hidden>
+        <section
+          class="drawer"
+          tabindex="-1"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="dt"
+          id="drawer"
+        ></section>
+      </div>
+      <div id="notice" hidden role="status"></div>
+    </div>
+    <script>
+      const $ = (id) => document.getElementById(id);
+      const safe = (v) =>
+        String(v).replace(
+          /[&<>"']/g,
+          (c) =>
+            ({
+              "&": "&amp;",
+              "<": "&lt;",
+              ">": "&gt;",
+              '"': "&quot;",
+              "'": "&#39;",
+            })[c],
+        );
+      const icons = {
+        chat: "M3 4h18v13H9l-6 4V4Z M7 9h10M7 13h6",
+        insight: "M3 3v18h18M7 16l4-5 4 2 6-8M16 5h5v5",
+        agent: "M4 6h16v14H4zM9 3h6v5H9zM8 14l3 3 5-6",
+        book: "M12 6Q7 3 2 5v15q5-2 10 1 5-3 10-1V5q-5-2-10 1v15",
+        up: "M12 20V4M5 11l7-7 7 7",
+        down: "M5 9l7 7 7-7",
+        edit: "M4 16 16 4l4 4L8 20H4v-4ZM13 7l4 4",
+        home: "M3 3h7v8H3z M14 3h7v5h-7z M3 15h7v6H3z M14 12h7v9h-7z",
+        alert: "M12 3 2 20h20L12 3Z M12 9v4m0 3v.4",
+        balance: "M4 5h15m-4-3 4 3-4 3M20 19H5l4 3m0-6-4 3M7 12l3 3 6-6",
+        bell: "M5 10a7 7 0 0 1 14 0c0 5 2 5 2 7H3c0-2 2-2 2-7 M10 20q2 3 4 0",
+        order: "M5 2h10l4 4v16H5z M14 2v6h5 M8 12h8M8 16h5",
+        stock: "M3 7 12 2l9 5v10l-9 5-9-5z M3 7l9 5 9-5M12 12v10M8 4.5l9 5",
+        mail: "M2 5h20v14H2z M2 6l10 7 10-7",
+        partner:
+          "M15 20v-2a5 5 0 0 0-5-5H7a5 5 0 0 0-5 5v2 M12 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0 M16 4a3 3 0 0 1 0 6 M18 14q4 1 4 6",
+        map: "M3 3h5v5H3z M16 16h5v5h-5z M3 16h5v5H3z M16 3h5v5h-5z M8 5h2q2 0 2 4v6q0 4 2 4h2 M8 19h2M14 5h2",
+        flow: "M3 3h6v5H3z M15 16h6v5h-6z M3 16h6v5H3z M6 8v8 M6 12h10q2 0 2 4",
+        shield: "M12 2 4 5v6q0 7 8 11 8-4 8-11V5z M8 11l3 3 5-5",
+        ai: "M11 2q1.5 8.5 10 10-8.5 1.5-10 10Q9.5 13.5 2 12q7.5-1.5 9-10Z M19 2v5M16.5 4.5h5",
+        audit: "M3 12a9 9 0 1 0 2-6L3 9m0-5v5h5M12 7v5l3 2",
+        search: "M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Zm-2 5 6 6",
+        right: "M9 5l7 7-7 7",
+        arrow: "M4 12h16M14 6l6 6-6 6",
+        close: "M5 5l14 14M19 5 5 19",
+        menu: "M3 5h18M3 12h18M3 19h18",
+        check: "m4 12 5 5L20 6",
+        clock: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 6v6l4 2",
+        plus: "M4 12h16M12 4v16",
+        reset: "M4 10a8 8 0 1 1 1 7M4 4v6h6",
+        cpu: "M5 5h14v14H5z M9 9h6v6H9z M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3",
+      };
+      const ic = (name, size = 17) =>
+        '<svg width="' +
+        size +
+        '" height="' +
+        size +
+        '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="' +
+        icons[name] +
+        '"/></svg>';
+      const logo =
+        '<svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true"><path fill="#2b61ee" d="M1 8 14 1h16L17 8 4 15H1z"/><path fill="#16b2ac" d="M1 19 14 12h16L17 19 4 26H1z"/><path fill="#2b61ee" d="M10 30 23 23h8v7z"/></svg><span>AI EDI</span>';
+      const nav = [
+        ["工作台", "home", "运营概览"],
+        ["工作台", "alert", "异常中心"],
+        ["工作台", "balance", "对账与告警"],
+        ["单据", "order", "订单履约"],
+        ["单据", "stock", "库存同步"],
+        ["单据", "mail", "报文中心"],
+        ["接入", "partner", "交易伙伴"],
+        ["接入", "map", "映射工坊"],
+        ["接入", "flow", "工作流"],
+        ["AI 工作台", "chat", "智能对话"],
+        ["AI 工作台", "insight", "运营分析"],
+        ["AI 工作台", "agent", "Agent 任务"],
+        ["AI 工作台", "book", "知识库"],
+        ["治理", "shield", "证书与权限"],
+        ["治理", "ai", "AI 配置"],
+        ["治理", "audit", "审计日志"],
+      ];
+      const companies = ["松桥贸易", "北岸供应", "远星汽配"];
+      const cases = [
+        [
+          "PO-10428",
+          "850",
+          0,
+          "OMS 建单结果未知",
+          "待核对",
+          "09:12",
+          "我",
+          "推送超时，内部系统可能已经建单。核实收单流水后再记录结果。",
+        ],
+        [
+          "INV-0618",
+          "846",
+          2,
+          "库存数量下降 38%",
+          "已拦截",
+          "09:04",
+          "未认领",
+          "本批可售库存由 12,500 件降至 7,750 件，超过 25% 的拦截阈值。",
+        ],
+        [
+          "ASN-5026",
+          "856",
+          1,
+          "收到迟到的 MDN",
+          "待核对",
+          "08:36",
+          "我",
+          "对方回执已通过签名与 MIC 校验，晚于约定时限 6 分钟。仍需跟踪功能确认。",
+        ],
+        [
+          "PO-10416",
+          "855",
+          0,
+          "997 部分拒绝",
+          "已拒绝",
+          "08:21",
+          "林晓",
+          "对方接受了 3 个交易集，拒绝了 1 个。请核对拒绝项的数量格式。",
+        ],
+        [
+          "IV-9021",
+          "810",
+          1,
+          "发票金额差异",
+          "待对账",
+          "08:05",
+          "未认领",
+          "应开金额 1,240.00 USD，实际发票 1,260.00 USD，差额 20.00 USD。",
+        ],
+        [
+          "PO-10412",
+          "850",
+          1,
+          "OMS 已接收",
+          "已同步",
+          "07:45",
+          "林晓",
+          "已核对内部系统收单流水。",
+        ],
+        [
+          "INV-0617",
+          "846",
+          0,
+          "批次已交付",
+          "已送达",
+          "07:16",
+          "系统",
+          "12,460 行库存已交付，回执已验证。",
+        ],
+        [
+          "ACK-3721",
+          "997",
+          2,
+          "功能确认已发送",
+          "已送达",
+          "06:57",
+          "系统",
+          "对收到的采购订单已发送功能确认。",
+        ],
+      ];
+      const taskData = [
+        [
+          ["09:12:04", "收到 850 采购订单", "验签通过，向伙伴返回 MDN"],
+          ["09:12:07", "已发送 997", "1 个交易集通过语法检查"],
+          ["09:12:08", "映射完成", "订单映射 v7 · 3 项商品"],
+          ["09:12:38", "未收到 OMS 响应", "请求 A-17 超时，禁止自动重发"],
+        ],
+        [
+          ["09:03:01", "IMAP 收件", "获取库存附件，摘要已登记"],
+          ["09:03:44", "完成格式校验", "8,742 个 SKU，文件结构正常"],
+          ["09:04:05", "发送前拦截", "较上批下降 38%，尚未发送"],
+        ],
+        [
+          ["08:00:00", "已发送发货通知", "消息 A-24 · 等待异步 MDN"],
+          ["08:30:00", "超过回执时限", "保留原始超时记录"],
+          ["08:36:00", "验签成功", "原消息标识、MIC 均匹配，待核销"],
+        ],
+        [
+          ["08:18:00", "发送订单确认", "4 个交易集"],
+          ["08:18:03", "收到正向 MDN", "传输完成"],
+          ["08:21:00", "997 部分拒绝", "交易集 0004 的 ACK02 数量格式不符"],
+        ],
+        [
+          ["08:02:00", "发票已送达", "发票 IV-9021 已确认"],
+          ["08:05:00", "自动对账发现差异", "PO-10401 · 差额 20.00 USD"],
+        ],
+      ];
+      const links = [
+        "PO-10428",
+        "INV-0618",
+        "PO-10402",
+        "PO-10416",
+        "PO-10401",
+        "PO-10412",
+        "INV-0617",
+        "PO-10411",
+      ];
+      let state, drawerReturn, tid;
+      function reset() {
+        state = {
+          page: "chat",
+          current: 0,
+          threads: [
+            { prompt: seedQuestion, kind: "0", scope: -1 },
+            { prompt: "分析当班异常", kind: "summary", scope: -1 },
+            { prompt: "为什么库存被拦截？", kind: "1", scope: -1 },
+            { prompt: "起草 850 工作流", kind: "workflow", scope: -1 },
+          ],
+          drafts: [],
+          period: 0,
+          filter: 0,
+          partner: -1,
+          tab: 0,
+          done: {},
+          owners: {},
+          reviewed: false,
+          published: false,
+          logs: [
+            ["09:12", "系统", "订单推送转入人工核对", "PO-10428"],
+            ["09:04", "系统", "库存质量规则拦截", "INV-0618"],
+            ["08:50", "林晓", "保存映射草稿", "850 · v8"],
+            ["08:36", "系统", "验证迟到回执", "ASN-5026"],
+          ],
+          provider: ["DeepSeek", "研发网关"],
+          model: "DeepSeek / DeepSeek Chat",
+        };
+        closePanel(false);
+        render();
+      }
+      const action = (go, txt, cls = "ghost") =>
+        '<button type="button" class="' +
+        cls +
+        '" data-go="' +
+        go +
+        '">' +
+        txt +
+        "</button>";
+      const iconBtn = (go, name, title) =>
+        '<button type="button" aria-label="' +
+        title +
+        '" title="' +
+        title +
+        '" class="icon" data-go="' +
+        go +
+        '">' +
+        ic(name) +
+        "</button>";
+      const pill = (txt, col = "good") =>
+        '<span class="pill ' + col + '">' + txt + "</span>";
+      const itemIcon = (x) => '<span class="itemicon">' + ic(x, 19) + "</span>";
+      const head = (a, b = "", c = "") =>
+        '<div class="head"><div><h1>' +
+        a +
+        "</h1>" +
+        (b ? "<p>" + b + "</p>" : "") +
+        "</div>" +
+        c +
+        "</div>";
+      const seg = (items, active, prefix, cls = "seg") =>
+        '<div class="' +
+        cls +
+        '">' +
+        items
+          .map((x, i) => action(prefix + ":" + i, x, active === i ? "on" : ""))
+          .join("") +
+        "</div>";
+      const tabs = (items) => seg(items, state.tab, "tab", "tabs");
+      const row = (icon, name, info, end = "") =>
+        '<div class="line">' +
+        itemIcon(icon) +
+        "<div><b>" +
+        name +
+        "</b><small>" +
+        info +
+        '</small></div><span class="right">' +
+        end +
+        "</span></div>";
+      const box = (title, body, extra = "") =>
+        '<section class="panel flush"><div class="between paneltop"><h2>' +
+        title +
+        "</h2>" +
+        extra +
+        "</div>" +
+        body +
+        "</section>";
+      const table = (titles, rows) =>
+        '<div class="tablebox"><table><thead><tr>' +
+        titles
+          .map((x) => '<th class="' + (x[1] || "") + '">' + x[0] + "</th>")
+          .join("") +
+        "</tr></thead><tbody>" +
+        rows.join("") +
+        "</tbody></table></div>" +
+        (!rows.length ? '<div class="empty">当前筛选下没有记录</div>' : "");
+      const pane = (name, detail) =>
+        '<div class="panel"><h2>' + name + "</h2>" + detail + "</div>";
+      const show = (i) => state.partner === -1 || cases[i][2] === state.partner;
+      const active = () =>
+        cases
+          .map((_, i) => i)
+          .filter((i) => i < 5 && !state.done[i] && show(i));
+      const owner = (i) => state.owners[i] || cases[i][6];
+      const log = (msg, target) =>
+        state.logs.unshift(["刚刚", "我", msg, target]);
+      function toast(s) {
+        $("notice").textContent = s;
+        $("notice").hidden = false;
+        clearTimeout(tid);
+        tid = setTimeout(() => ($("notice").hidden = true), 2800);
+      }
+      function sidebar() {
+        return nav
+          .map(
+            ([g, k, n], i) =>
+              (nav[i - 1]?.[0] !== g
+                ? '<div class="group">' + g + "</div>"
+                : "") +
+              action(
+                "go:" + k,
+                ic(k) +
+                  n +
+                  (k === "alert" && active().length
+                    ? '<span class="count">' + active().length + "</span>"
+                    : ""),
+                "navlink " + (k === state.page ? "active" : ""),
+              ),
+          )
+          .join("");
+      }
+      function render() {
+        const [group, page, name] = nav.find((a) => a[1] === state.page);
+        $("side").innerHTML =
+          '<div class="brand">' +
+          logo +
+          "</div><nav>" +
+          sidebar() +
+          '</nav><div class="tail"><span><i class="dot good"></i>演示环境</span>' +
+          iconBtn("reset", "reset", "重置演示") +
+          "</div>";
+        $("bar").innerHTML =
+          iconBtn("menu", "menu", "展开导航").replace(
+            'class="icon"',
+            'class="icon mobile"',
+          ) +
+          '<div class="brand mobile">' +
+          logo +
+          '</div><div class="crumb">' +
+          group +
+          ic("right", 12) +
+          "<b>" +
+          name +
+          '</b></div><div class="right">' +
+          action(
+            "search",
+            ic("search", 16) + "<span>搜索单据</span><kbd>⌘ K</kbd>",
+            "search",
+          ) +
+          (nav.findIndex((x) => x[1] === page) < 6
+            ? '<select id="partner" aria-label="伙伴筛选">' +
+              ["全部伙伴", ...companies]
+                .map(
+                  (c, i) =>
+                    "<option " +
+                    (state.partner === i - 1 ? "selected" : "") +
+                    ' value="' +
+                    (i - 1) +
+                    '">' +
+                    c +
+                    "</option>",
+                )
+                .join("") +
+              "</select>"
+            : "") +
+          action(
+            "assist",
+            ic("ai", 16) + "<span>AI 助手</span>",
+            "ai-launch",
+          ).replace("<button", '<button aria-label="AI 助手"') +
+          iconBtn("go:balance", "bell", "查看告警").replace(
+            'class="icon"',
+            'class="icon notify"',
+          ) +
+          '<div class="avatar" title="值班员 · 许">许</div></div>';
+        $("content").innerHTML = pages[page]();
+        if (page === "home") bindChart();
+      }
+
+      const fmt = (n) => n.toLocaleString("en-US");
+      const arrs = [
+        [
+          [
+            21, 17, 19, 14, 22, 31, 23, 28, 46, 64, 51, 72, 65, 46, 55, 73, 87,
+            76, 53, 64, 82, 99, 76, 84,
+          ],
+          [
+            12, 11, 13, 9, 12, 20, 16, 19, 31, 43, 34, 47, 40, 28, 33, 50, 63,
+            52, 38, 42, 56, 69, 51, 61,
+          ],
+        ],
+        [
+          [38, 46, 60, 58, 72, 85, 91],
+          [27, 38, 33, 41, 54, 48, 62],
+        ],
+        [
+          [
+            52, 48, 58, 45, 60, 43, 39, 46, 65, 85, 78, 69, 52, 59, 71, 62, 67,
+            88, 75, 80, 66, 77, 52, 66, 78, 91, 76, 80, 89, 96,
+          ],
+          [
+            24, 29, 34, 30, 41, 35, 25, 27, 42, 54, 51, 58, 34, 38, 47, 42, 40,
+            59, 46, 50, 48, 50, 35, 48, 58, 72, 68, 56, 62, 73,
+          ],
+        ],
+      ];
+      function data() {
+        const p = state.period,
+          share = [1, 0.48, 0.32, 0.2][state.partner + 1],
+          sums = [
+            [7126, 5360],
+            [53124, 37986],
+            [213740, 168114],
+          ][p].map((n) => Math.round(n * share));
+        const curves = arrs[p].map((l, i) => {
+          const w = l.map((v, k) =>
+              Math.max(
+                1,
+                v + Math.round(Math.sin(k * 1.3 + i) * state.partner * 6),
+              ),
+            ),
+            sum = w.reduce((a, b) => a + b);
+          let x = 0;
+          return w.map((n, j) => {
+            const m = Math.round((n * sums[i]) / sum);
+            x += m;
+            return j === w.length - 1 ? m + sums[i] - x : m;
+          });
+        });
+        const top =
+          Math.ceil(Math.max(...curves.flat()) / (p ? 2000 : 200)) *
+          (p ? 2000 : 200);
+        return { p, sums, curves, top };
+      }
+      function freq(i, p) {
+        return p
+          ? new Date(Date.UTC(2026, 11, 18 - (p === 1 ? 6 : 29) + i))
+              .toISOString()
+              .slice(5, 10)
+              .replace("-", "/")
+          : "0" +
+              Math.floor((i * 25) / 60) +
+              ":" +
+              String((i * 25) % 60).padStart(2, "0");
+      }
+      function plot(d) {
+        const { p, sums, curves, top } = d,
+          n = curves[0].length;
+        function path(seq, color, id) {
+          const points = seq.map((v, i) => [
+            (i * 500) / (n - 1),
+            143 - (137 * v) / top,
+          ]);
+          let s = "M" + points[0].join(",");
+          for (let j = 1; j < n; j++) {
+            const [a, b] = points[j - 1],
+              [x, y] = points[j];
+            s +=
+              " C" +
+              (a + x) / 2 +
+              " " +
+              b +
+              " " +
+              (a + x) / 2 +
+              " " +
+              y +
+              " " +
+              x +
+              " " +
+              y;
+          }
+          return (
+            '<defs><linearGradient id="' +
+            id +
+            '" x2="0%" y2="100%"><stop stop-color="' +
+            color +
+            '" stop-opacity=".17"/><stop offset="100%" stop-color="' +
+            color +
+            '" stop-opacity="0"/></linearGradient></defs><path d="' +
+            s +
+            ' L500 143 H0Z" fill="url(#' +
+            id +
+            ')"/><path d="' +
+            s +
+            '" stroke="' +
+            color +
+            '" fill="none" stroke-width="2.15" vector-effect="non-scaling-stroke"/>'
+          );
+        }
+        return (
+          '<div class="between"><h2>报文流量</h2><div class="legend"><span><i class="dot blue"></i>接收 ' +
+          fmt(sums[0]) +
+          '</span><span><i class="dot good"></i>发送 ' +
+          fmt(sums[1]) +
+          '</span></div></div><div style="margin-top:7px" class="flex"><span class="big">' +
+          fmt(sums[0] + sums[1]) +
+          '</span><small>份报文</small></div><div class="chart"><div style="position:absolute;left:0;top:-1px;bottom:-4px;display:flex;flex-direction:column;justify-content:space-between;font:10px var(--mono);color:var(--quiet)">' +
+          [4, 3, 2, 1, 0]
+            .map(
+              (f) =>
+                "<span>" +
+                (top >= 2000
+                  ? (top * f) / 4000 + (f ? "k" : "")
+                  : (top * f) / 4) +
+                "</span>",
+            )
+            .join("") +
+          '</div><div style="margin-left:30px"><svg id="trend" viewBox="0 0 500 148" preserveAspectRatio="none" role="img" aria-label="接收与发送报文量趋势">' +
+          [6, 40.25, 74.5, 108.75, 143]
+            .map(
+              (y) =>
+                '<path d="M0 ' +
+                y +
+                'H500" stroke="var(--rule)" stroke-dasharray="4 4"/>',
+            )
+            .join("") +
+          path(curves[0], "var(--b)", "rx") +
+          path(curves[1], "var(--teal)", "tx") +
+          '<path id="cursor" stroke="var(--quiet)" stroke-dasharray="3 3"/></svg></div><div id="tip" class="tip" hidden></div></div><div class="axis">' +
+          (p === 0
+            ? ["00:00", "02:00", "04:00", "06:00", "08:00", "09:35"]
+            : (p === 1 ? [0, 1, 2, 3, 4, 5, 6] : [0, 6, 12, 18, 24, 29]).map(
+                (i) => freq(i, p),
+              )
+          )
+            .map((x) => "<span>" + x + "</span>")
+            .join("") +
+          "</div>"
+        );
+      }
+      function bindChart() {
+        const svg = $("trend"),
+          { p, curves } = data(),
+          n = curves[0].length;
+        svg.onpointermove = (e) => {
+          const r = svg.getBoundingClientRect(),
+            i = Math.max(
+              0,
+              Math.min(
+                n - 1,
+                Math.round(((e.clientX - r.left) / r.width) * (n - 1)),
+              ),
+            );
+          $("cursor").setAttribute("d", "M" + (500 * i) / (n - 1) + " 4v140");
+          $("tip").hidden = false;
+          $("tip").style.left =
+            Math.min(r.width - 74, Math.max(3, (r.width * i) / (n - 1) - 12)) +
+            "px";
+          $("tip").innerHTML =
+            "<b>" +
+            freq(i, p) +
+            '</b><br><i class="dot blue"></i>接收 ' +
+            fmt(curves[0][i]) +
+            '<br><i class="dot good"></i>发送 ' +
+            fmt(curves[1][i]);
+        };
+        svg.onpointerleave = () => {
+          $("tip").hidden = true;
+          $("cursor").removeAttribute("d");
+        };
+      }
+      function ring() {
+        const v =
+          [99.86, 99.92, 99.88][state.period] +
+          [0, 0.02, 0.04, -0.06][state.partner + 1];
+        const mdn = v + 0.04,
+          ack = v - 0.04;
+        const circle = (r, n, col) =>
+          '<circle cx="68" cy="68" r="' +
+          r +
+          '" fill="none" stroke="' +
+          col +
+          '" stroke-width="9" pathLength="100" stroke-dasharray="' +
+          n +
+          ' 100" transform="rotate(-90 68 68)"/>';
+        return (
+          '<div class="slatitle between"><h2>回执准时率</h2>' +
+          action("go:balance", ic("right", 14), "icon tiny").replace(
+            "<button",
+            '<button aria-label="查看对账与告警"',
+          ) +
+          '</div><div class="ring"><svg viewBox="0 0 136 136">' +
+          circle(60, 100, "var(--rule)") +
+          circle(47, 100, "var(--rule)") +
+          circle(60, mdn, "var(--b)") +
+          circle(47, ack, "var(--teal)") +
+          '</svg><div class="center"><span class="jumbo">' +
+          v.toFixed(2) +
+          '<small>%</small></span><small>综合准时率</small></div></div><div class="slarow between"><span><i class="dot blue"></i>MDN</span><b>' +
+          mdn.toFixed(2) +
+          '%</b></div><div class="slarow between"><span><i class="dot good"></i>997</span><b>' +
+          ack.toFixed(2) +
+          "%</b></div>"
+        );
+      }
+      function workTable(ids) {
+        return table(
+          [
+            ["单据编号"],
+            ["伙伴", "tiny"],
+            ["待处理事项"],
+            ["时间", "wide"],
+            ["负责人", "medium"],
+            ["操作"],
+          ],
+          ids.map((i) => {
+            const [ref, t, k, name, status, time] = cases[i];
+            return (
+              '<tr data-go="case:' +
+              i +
+              '"><td><span class="doc">' +
+              t +
+              '</span> <b class="mono">' +
+              ref +
+              '</b><small class="mobile sub">' +
+              companies[k] +
+              '</small></td><td class="tiny">' +
+              companies[k] +
+              '</td><td><i class="dot ' +
+              (state.done[i] ? "good" : [1, 3].includes(i) ? "bad" : "warn") +
+              '"></i>' +
+              (state.done[i] || name) +
+              '</td><td class="wide mono">' +
+              time +
+              '</td><td class="medium">' +
+              owner(i) +
+              "</td><td>" +
+              action(
+                "case:" + i,
+                state.done[i]
+                  ? "查看"
+                  : ["核对", "复核", "核销", "排查", "对账"][i] +
+                      ic("right", 13),
+                "link",
+              ) +
+              "</td></tr>"
+            );
+          }),
+        );
+      }
+      function queue(full = false) {
+        const ids = active().filter(
+          (i) =>
+            !state.filter ||
+            owner(i) === (state.filter === 1 ? "我" : "未认领"),
+        );
+        return (
+          '<section class="panel flush"><div class="paneltop between"><div class="flex"><h2>当班待办</h2><span class="count">' +
+          active().length +
+          "</span></div>" +
+          seg(["全部", "我的", "未认领"], state.filter, "filter") +
+          "</div>" +
+          workTable(ids) +
+          '<div class="foot between"><span>' +
+          ids.length +
+          " 笔待处理 · 按风险排序</span>" +
+          (full
+            ? action("go:audit", "查看审计记录 " + ic("arrow", 15), "link")
+            : action("go:alert", "异常中心 " + ic("arrow", 15), "link")) +
+          "</div></section>"
+        );
+      }
+      function docTable(ids, mode) {
+        return table(
+          [
+            ["单据编号"],
+            ["伙伴", "tiny"],
+            ["类型", "medium"],
+            ["当前状态"],
+            ["时间", "wide"],
+            [""],
+          ],
+          ids.filter(show).map((i) => {
+            const [ref, t, k, name, status, time] = cases[i];
+            return (
+              '<tr data-go="case:' +
+              i +
+              '"><td><span class="doc">' +
+              t +
+              '</span> <span class="mono">' +
+              ref +
+              '</span><small class="mobile sub">' +
+              companies[k] +
+              '</small></td><td class="tiny">' +
+              companies[k] +
+              '</td><td class="medium">' +
+              {
+                850: "采购订单",
+                846: "库存报告",
+                856: "发货通知",
+                810: "发票",
+                855: "订单确认",
+                997: "功能确认",
+              }[t] +
+              "</td><td>" +
+              pill(
+                state.done[i] || status,
+                state.done[i] || i >= 5
+                  ? "good"
+                  : [1, 3].includes(i)
+                    ? "bad"
+                    : "warn",
+              ) +
+              '</td><td class="wide mono">' +
+              time +
+              "</td><td>" +
+              action("case:" + i, mode || "查看", "link") +
+              "</td></tr>"
+            );
+          }),
+        );
+      }
+      const pages = {
+        chat: chatPage,
+        insight: insightPage,
+        agent: agentPage,
+        book: knowledge,
+        home: () =>
+          head(
+            "运营概览",
+            '12 月 18 日 · 09:35 UTC+8　<span class="tiny">当班快照</span>',
+            seg(["今日", "近 7 天", "近 30 天"], state.period, "period"),
+          ) +
+          '<section class="panel stats"><div>' +
+          plot(data()) +
+          "</div><div>" +
+          ring() +
+          "</div></section>" +
+          queue() +
+          action(
+            "assist:summary",
+            assistantMark +
+              "<span><b>AI 当班简报</b><small>汇总当前待办，查看优先处理建议</small></span>" +
+              ic("right", 15),
+            "inline-ai",
+          ),
+        alert: () =>
+          head(
+            "异常中心",
+            "核对内部系统、回执和质量拦截记录",
+            action("search", ic("search") + "查找单据"),
+          ) +
+          queue(true) +
+          box(
+            "本班已处理",
+            workTable(Object.keys(state.done).map(Number).filter(show)),
+          ),
+        balance: () =>
+          head(
+            "对账与告警",
+            "12 月 18 日 · 扫描截至 09:35",
+            action("go:audit", "查看审计"),
+          ) +
+          tabs(["跨单据对账", "告警与巡检"]) +
+          (state.tab === 0
+            ? '<div class="note">核对采购订单、发货和发票金额。未收到回执的交易单独跟踪。</div>' +
+              box("需要核查的交易", docTable([4, 2, 3]), pill("扫描完成"))
+            : pane(
+                "运行告警",
+                row(
+                  "shield",
+                  "北岸供应 · 证书将在 14 天后到期",
+                  "2027-01-01 到期",
+                  action("go:shield", "查看证书", "link"),
+                ) +
+                  row(
+                    "clock",
+                    "发货回执延迟",
+                    "ASN-5026 · 迟到 6 分钟",
+                    action("case:2", "追踪", "link"),
+                  ) +
+                  row(
+                    "stock",
+                    "库存跌幅超过预警线",
+                    "INV-0618 · 38%",
+                    action("case:1", "复核", "link"),
+                  ),
+              )),
+        order: () =>
+          head(
+            "订单履约",
+            "从采购、确认到发货与开票",
+            action("search", ic("search") + "查找订单"),
+          ) +
+          tabs([
+            "全部",
+            "850 采购",
+            "855 确认",
+            "856 发货",
+            "810 发票",
+            "风控与 SKU",
+          ]) +
+          (state.tab === 5
+            ? skuPanel()
+            : box(
+                "履约单据",
+                docTable(
+                  [[0, 3, 2, 4, 5], [0, 5], [3], [2], [4]][state.tab],
+                  "追踪",
+                ),
+              ) +
+              pane(
+                "关联单据",
+                '<div class="note" style="margin-top:12px">选择一笔单据查看所属订单、回执证据和交付状态。一个订单可关联多次发货和多张发票。</div>',
+              )),
+        stock: () =>
+          head(
+            "库存同步",
+            "846 · 邮件附件与 Webhook 批次",
+            action("go:flow", "查看工作流"),
+          ) +
+          box("同步批次", docTable([1, 6])) +
+          pane(
+            "发送前质量检查",
+            row(
+              "stock",
+              "库存波动",
+              "较上批下降超过 25% 时暂停发送",
+              pill("已启用"),
+            ) +
+              row(
+                "shield",
+                "SKU 完整性",
+                "检查缺失、重复及无效数量",
+                pill("已启用"),
+              ),
+          ),
+        mail: () =>
+          head(
+            "报文中心",
+            "按单据、Message-ID、控制号追踪原始报文",
+            action("search", ic("search") + "搜索报文", "btn"),
+          ) +
+          tabs(["全部报文", "接收", "发送", "功能确认"]) +
+          box(
+            "AS2 · X12",
+            docTable(
+              [[0, 1, 2, 3, 4, 5, 6, 7], [0, 5], [1, 2, 3, 4, 6, 7], [7]][
+                state.tab
+              ],
+              "查看报文",
+            ),
+          ),
+        partner: () =>
+          head(
+            "交易伙伴",
+            "管理通信身份、连接和单据约定",
+            action("newPartner", ic("plus") + "添加伙伴", "btn"),
+          ) +
+          action(
+            "assist:guide",
+            assistantMark +
+              "<span><b>AI 读取实施指南</b><small>从松桥贸易的演示指南提取接入检查项</small></span>" +
+              ic("right", 15),
+            "inline-ai",
+          ) +
+          pane(
+            "伙伴目录",
+            companies
+              .concat(state.added || [])
+              .map((n, i) =>
+                row(
+                  "partner",
+                  n,
+                  i < 3
+                    ? [
+                        "AS2 · 850 / 855 / 856 / 810",
+                        "AS2 · 856 / 810",
+                        "IMAP + AS2 · 846",
+                      ][i]
+                    : "档案草稿 · 待配置通信身份",
+                  action(
+                    "partner:" + i,
+                    i === 0 && !state.published ? "接入检查" : "详情",
+                    "link",
+                  ),
+                ),
+              )
+              .join(""),
+          ) +
+          pane(
+            "待发布变更",
+            row(
+              "map",
+              "松桥贸易 · 850 入站",
+              "v7 → v8　订单明细数量精度",
+              action(
+                "partner:0",
+                state.published ? "已启用 v8" : "审核变更",
+                "link",
+              ),
+            ),
+          ),
+        map: () =>
+          head(
+            "映射工坊",
+            "松桥贸易 / 850 采购订单 / v8",
+            pill(
+              state.published ? "已发布" : state.reviewed ? "回归通过" : "草稿",
+              state.reviewed ? "good" : "warn",
+            ),
+          ) +
+          action(
+            "assist:mapping",
+            assistantMark +
+              "<span><b>AI 映射检查</b><small>依据指南检查样例，起草修订建议</small></span>" +
+              ic("right", 15),
+            "inline-ai",
+          ) +
+          box(
+            "字段映射",
+            table(
+              [["源字段"], ["目标字段"], ["转换规则"], ["样例结果"]],
+              [
+                ["BEG03", "order_id", "保留原值", "PO-10428"],
+                [
+                  "PO102",
+                  "quantity",
+                  state.reviewed ? "精确小数" : "转为整数",
+                  state.reviewed ? "2.50" : "2",
+                ],
+                ["PO104", "unit_price", "保留两位小数", "14.80"],
+              ].map(
+                (r, i) =>
+                  "<tr>" +
+                  r
+                    .map(
+                      (v) =>
+                        '<td class="mono ' +
+                        (i === 1 && !state.reviewed ? "bad" : "") +
+                        '">' +
+                        v +
+                        "</td>",
+                    )
+                    .join("") +
+                  "</tr>",
+              ),
+            ),
+          ) +
+          pane(
+            "样例回归",
+            row(
+              "map",
+              state.reviewed ? "12 / 12 通过" : "11 / 12 通过",
+              "样例 12 · 预期数量 2.50，实际 " +
+                (state.reviewed ? "2.50" : "2"),
+              state.reviewed
+                ? action("partner:0", "查看发布检查", "btn")
+                : action("fix", "修正并重跑", "btn"),
+            ) +
+              '<div class="note" style="margin-top:18px">试算只使用样例，不占用正式控制号，不向伙伴或 OMS 发出请求。</div>',
+          ),
+        flow: () =>
+          head("工作流", "按伙伴和方向查看当前执行版本") +
+          tabs(["850 采购入站", "846 库存出站", "856 发货通知"]) +
+          workflow(),
+        shield: () =>
+          head("证书与权限", "管理通信证书、有效期和账号范围") +
+          tabs(["证书管理", "账号权限", "运行设置"]) +
+          govern(),
+        ai: () =>
+          head("AI 配置", "模型连接、任务分配与工具权限") +
+          tabs(["模型供应商", "任务模型", "MCP 工具", "数据策略"]) +
+          aiPage(),
+        audit: () =>
+          head("审计日志", "本班操作记录 · UTC+8") +
+          box(
+            "活动记录",
+            table(
+              [["时间"], ["操作人"], ["事件"], ["对象"]],
+              state.logs.map(
+                (r) =>
+                  "<tr>" +
+                  r
+                    .map(
+                      (v, j) =>
+                        '<td class="' +
+                        (j === 0 || j === 3 ? "mono" : "") +
+                        '">' +
+                        v +
+                        "</td>",
+                    )
+                    .join("") +
+                  "</tr>",
+              ),
+            ),
+          ),
+      };
+      function workflow() {
+        const routes = [
+          [
+            "AS2 收件",
+            "验签与解密",
+            "校验 X12",
+            "映射 v" + (state.published ? 8 : 7),
+            "推送 OMS",
+          ],
+          ["IMAP 收件", "解析 CSV", "质量检查", "生成 846", "AS2 发送"],
+          ["Webhook", "订单校验", "映射 v3", "生成 856", "AS2 发送"],
+        ];
+        return (
+          '<div class="panel stack"><div class="between"><h2>' +
+          companies[[0, 2, 1][state.tab]] +
+          "</h2>" +
+          pill("已启用") +
+          '</div><div class="track canvas">' +
+          routes[state.tab]
+            .map(
+              (x, i) =>
+                (i ? ic("right", 13) : "") +
+                '<div class="node">' +
+                ic(["mail", "shield", "check", "map", "flow"][i]) +
+                "<b>" +
+                x +
+                "</b></div>",
+            )
+            .join("") +
+          '</div><div class="between"><small>外部结果未知时暂停自动重发</small>' +
+          action(
+            "case:" + state.tab,
+            "最近一次执行 " + ic("arrow", 15),
+            "link",
+          ) +
+          "</div></div>" +
+          pane(
+            "执行约束",
+            row(
+              "audit",
+              "锁定业务版本",
+              "在途任务保留创建时的映射版本。",
+              pill("已启用"),
+            ) +
+              row(
+                "shield",
+                "异常处理",
+                "进入异常中心等待核对。",
+                action("go:alert", "待办", "link"),
+              ),
+          )
+        );
+      }
+      function govern() {
+        return state.tab === 0
+          ? pane(
+              "证书有效期",
+              row(
+                "shield",
+                "本方签名证书",
+                "RSA 3072 · 2027-10-30 到期",
+                pill("有效"),
+              ) +
+                row(
+                  "shield",
+                  "北岸供应",
+                  "AS2 验签 · 2027-01-01 到期",
+                  action("cert", "14 天后到期", "link"),
+                ) +
+                row(
+                  "shield",
+                  "松桥贸易",
+                  "AS2 验签 · 2027-08-17 到期",
+                  pill("有效"),
+                ),
+            )
+          : state.tab === 1
+            ? pane(
+                "账号与伙伴范围",
+                row(
+                  "partner",
+                  "许 · 当前用户",
+                  "全部伙伴 · 核对与实施",
+                  pill("值班员", "blue"),
+                ) +
+                  row(
+                    "partner",
+                    "林晓",
+                    "松桥贸易、北岸供应 · 只读与对账",
+                    pill("运营", "blue"),
+                  ),
+              )
+            : pane(
+                "运行设置",
+                row("flow", "外发策略", "超时后人工核对", pill("已启用")) +
+                  row(
+                    "audit",
+                    "审计保留",
+                    "操作记录与证据分开存储",
+                    pill("已启用"),
+                  ) +
+                  row("clock", "时区", "Asia / Shanghai · UTC+8"),
+              );
+      }
+      function aiPage() {
+        return [
+          () =>
+            pane(
+              "OpenAI 兼容连接",
+              state.provider
+                .map((n, i) =>
+                  row(
+                    "cpu",
+                    n,
+                    i === 0
+                      ? "密钥已配置 · 1 个模型"
+                      : i === 1
+                        ? "本机网关 · 1 个模型"
+                        : "连接草稿",
+                    action("model:" + i, "编辑", "link"),
+                  ),
+                )
+                .join("") +
+                '<div style="margin-top:18px">' +
+                action(
+                  "model:" + state.provider.length,
+                  ic("plus") + "添加模型供应商",
+                  "btn",
+                ) +
+                "</div>",
+            ),
+          () =>
+            pane(
+              "模型分配",
+              row(
+                "ai",
+                "默认模型",
+                state.model,
+                action("selectModel", "更改", "link"),
+              ) +
+                ["意图识别", "复杂执行", "映射生成", "收发分析", "异常分析"]
+                  .map((x) => row("flow", x, "跟随默认模型"))
+                  .join(""),
+            ),
+          () =>
+            pane(
+              "工具授权",
+              row(
+                "cpu",
+                "本平台提供",
+                "订单追踪、库存状态、回执核查",
+                pill("只读", "blue"),
+              ) +
+                row(
+                  "flow",
+                  "本平台调用",
+                  "外部工具未授权",
+                  pill("已停用", "warn"),
+                ),
+            ),
+          () =>
+            pane(
+              "数据策略",
+              row(
+                "shield",
+                "原始报文外发",
+                "模型仅接收脱敏后的必要证据",
+                pill("已阻止"),
+              ) +
+                row(
+                  "audit",
+                  "用量审计",
+                  "按任务记录调用与用量",
+                  pill("已启用"),
+                ),
+            ),
+        ][state.tab]();
+      }
+
+      function panel(title, body) {
+        if ($("veil").hidden) drawerReturn = document.activeElement;
+        $("veil").hidden = false;
+        $("drawer").innerHTML =
+          '<div class="between"><h2 id="dt">' +
+          title +
+          "</h2>" +
+          iconBtn("close", "close", "关闭") +
+          '</div><div class="stack">' +
+          body +
+          "</div>";
+        $("drawer").scrollTop = 0;
+        $("drawer").focus();
+      }
+      function closePanel(restore = true) {
+        $("veil").hidden = true;
+        $("drawer").innerHTML = "";
+        if (restore && drawerReturn?.isConnected)
+          drawerReturn.focus({ preventScroll: true });
+      }
+      function refresh(msg) {
+        closePanel(false);
+        render();
+        if (msg) toast(msg);
+      }
+      function go(page) {
+        if (
+          [
+            ...aiPages,
+            "partner",
+            "map",
+            "flow",
+            "shield",
+            "ai",
+            "audit",
+          ].includes(state.page)
+        )
+          state.partner = -1;
+        if (aiPages.includes(page)) state.partner = -1;
+        if (page === "chat" && state.current >= 0)
+          state.partner = state.threads[state.current].scope;
+        state.page = page;
+        state.filter = 0;
+        state.tab = 0;
+        refresh();
+      }
+      const input = (name, label, value = "", place = "") =>
+        '<label class="field">' +
+        label +
+        '<input class="text" autocomplete="off" id="' +
+        name +
+        '" maxlength="80" value="' +
+        safe(value) +
+        '" placeholder="' +
+        safe(place) +
+        '"></label>';
+      function confirmBox(label, act, caption) {
+        return (
+          '<label class="flex small"><input type="checkbox" id="confirmed">' +
+          label +
+          '</label><div class="flow">' +
+          action("close", "取消") +
+          '<button disabled class="btn" id="confirmAction" data-go="' +
+          act +
+          '">' +
+          caption +
+          "</button></div>"
+        );
+      }
+      function task(i, tab = 0) {
+        const [ref, t, k, name, status, time, , desc] = cases[i],
+          done = state.done[i],
+          pending = i < 5 && !done;
+        const timeline = taskData[i] || [[time, "记录已归档", desc]];
+        const raw = [
+          "BEG*00*NE*PO-10428**20261218~",
+          "QTY*33*7750*EA~",
+          "BSN*00*ASN-5026*20261218*0800~",
+          "BAK*00*AC*PO-10416*20261218~",
+          "BIG*20261218*IV-9021**PO-10401~",
+          "BEG*00*NE*PO-10412**20261218~",
+          "QTY*33*12460*EA~",
+          "AK9*A*1*1*1~",
+        ][i];
+        let body =
+          '<div class="between"><span>' +
+          companies[k] +
+          " · " +
+          t +
+          "</span>" +
+          pill(done || status, pending ? "warn" : "good") +
+          '</div><div class="note"><b>' +
+          (done || name) +
+          "</b><p>" +
+          (done ? "核对记录已保存，未重新发送。原始事件保留。" : desc) +
+          "</p></div>" +
+          seg(
+            ["处理轨迹", "可读报文", "关联单据", "AI 诊断"],
+            tab,
+            "view:" + i,
+            "tabs",
+          );
+        if (tab === 0)
+          body +=
+            '<div class="timeline">' +
+            timeline
+              .concat(done ? [["刚刚", done, "人工核对 · 外发 0 次"]] : [])
+              .map(
+                ([tm, title, detail], j) =>
+                  '<div class="event ' +
+                  (i < 5 && j === timeline.length - 1 ? "warn" : "good") +
+                  '"><div class="between"><b>' +
+                  title +
+                  '</b><small class="mono">' +
+                  tm +
+                  "</small></div><small>" +
+                  detail +
+                  "</small></div>",
+              )
+              .join("") +
+            "</div>";
+        if (tab === 1)
+          body +=
+            "<div><h3>X12 · 004010</h3><pre>ST*" +
+            t +
+            "*0001~\n" +
+            raw +
+            "</pre>" +
+            row(
+              "mail",
+              "报文标识",
+              "MSG-" + (8401 + i) + " · ISA " + (100032124 + i),
+            ) +
+            row("order", "业务编号", links[i]) +
+            row("shield", "数据保护", "仅展示脱敏样例片段") +
+            "</div>";
+        if (tab === 2)
+          body =
+            '<div class="stack">' +
+            body +
+            "<div>" +
+            row(
+              t === "846" ? "stock" : "order",
+              links[i],
+              t === "846" ? "库存批次" : "采购订单",
+            ) +
+            row("mail", ref, t + " · 当前单据") +
+            row(
+              "clock",
+              i === 0 ? "OMS 收单流水" : i === 2 ? "功能确认 997" : "关联状态",
+              i === 0
+                ? done || "未取得响应，需人工核对"
+                : i === 2
+                  ? "等待伙伴确认"
+                  : done || status,
+            ) +
+            "</div>" +
+            action(
+              t === "846" ? "go:stock" : "go:order",
+              "查看" +
+                (t === "846" ? "库存批次" : "履约列表") +
+                ic("arrow", 14),
+              "link",
+            ) +
+            "</div>";
+        if (tab === 3)
+          body +=
+            '<div class="response">' +
+            aiTag() +
+            caseAnswer(i) +
+            "</div>" +
+            action("assist:" + i, ic("chat", 15) + "继续追问", "link");
+        if (pending) {
+          body +=
+            '<div class="between"><small>负责人 · ' +
+            owner(i) +
+            "</small>" +
+            (owner(i) === "未认领"
+              ? action("take:" + i, "认领待办", "link")
+              : "") +
+            "</div>";
+          body += action(
+            i === 0 || i === 2
+              ? "review:" + i
+              : i === 1
+                ? "go:stock"
+                : i === 3
+                  ? "view:3:1"
+                  : "go:balance",
+            [
+              "记录核对结果",
+              "查看库存批次",
+              "核销迟到回执",
+              "定位拒绝报文",
+              "查看对账清单",
+            ][i],
+            "btn",
+          );
+        } else body += action("go:audit", "查看审计记录", "link");
+        panel(ref, body);
+      }
+      function review(i) {
+        if (state.done[i]) return task(i);
+        panel(
+          cases[i][0] + " · 人工核对",
+          '<div class="note">' +
+            (i === 0
+              ? "确认未接收后可另行申请手动重投。若证据不足，请保留待核对。"
+              : "仅核销传输超时，保留迟到记录，继续跟踪 997。") +
+            "</div>" +
+            (i === 0
+              ? '<label><input type="radio" name="out" value="已确认接收"> 已查到收单流水</label><label><input type="radio" name="out" value="已确认未接收"> 已确认未接收</label>'
+              : "") +
+            '<label class="field">核对依据<textarea id="proof" class="text" maxlength="1024" placeholder="演示工单号，例如 DEMO-17"></textarea></label><div class="flow">' +
+            action("case:" + i, "返回") +
+            action("impact:" + i, "预览影响", "btn") +
+            "</div>",
+        );
+      }
+      function partner(i) {
+        const name = companies[i] || state.added?.[i - 3];
+        const done = state.published;
+        panel(
+          name,
+          i === 0
+            ? '<div class="between"><b>850 入站 · v7 → v8</b>' +
+                pill(done ? "已启用" : "待发布", done ? "good" : "warn") +
+                "</div><div>" +
+                row(
+                  "partner",
+                  "身份与连接",
+                  "双方 AS2 身份匹配",
+                  pill("已验证"),
+                ) +
+                row("shield", "签名回执", "证书与 MIC 匹配", pill("已验证")) +
+                row(
+                  "map",
+                  "指南和映射",
+                  "004010 · 映射 v8",
+                  action("go:map", "查看映射", "link"),
+                ) +
+                row(
+                  "check",
+                  "样例回归",
+                  state.reviewed ? "已验证数量精度" : "样例 12 的小数精度丢失",
+                  state.reviewed
+                    ? pill("12 / 12")
+                    : action("go:map", "11 / 12 · 修正", "link"),
+                ) +
+                '</div><div class="note">仅影响松桥贸易新收的 850。在途任务仍使用 v7。</div>' +
+                (done
+                  ? pill("沙箱已启用 v8")
+                  : state.reviewed
+                    ? confirmBox(
+                        "已核对版本差异和影响范围",
+                        "publish",
+                        "启用沙箱版本",
+                      )
+                    : '<button class="btn" disabled>通过全部样例后可发布</button>')
+            : "<div>" +
+                row(
+                  "partner",
+                  "连接状态",
+                  i > 2 ? "草稿 · 尚未配置" : "已启用",
+                ) +
+                row(
+                  "flow",
+                  "接入方式",
+                  i > 2
+                    ? "待配置"
+                    : i === 1
+                      ? "AS2 · 发货与开票"
+                      : "IMAP · 库存附件",
+                ) +
+                "</div>" +
+                (i > 2
+                  ? '<div class="note">演示只保存伙伴档案，不创建通信连接。</div>'
+                  : action("route:" + i, "查看工作流", "btn")),
+        );
+      }
+      function showSearch() {
+        panel(
+          "全局搜索",
+          '<input class="text" id="query" maxlength="100" placeholder="单据号、伙伴、Message-ID、控制号或页面" aria-label="搜索"><div id="results"></div>',
+        );
+        $("query").oninput = () => {
+          const q = $("query").value.trim().toLowerCase();
+          const results = cases
+            .map(([ref, t, k], i) => [
+              ref + " · " + t,
+              companies[k],
+              "case:" + i,
+              links[i] + " MSG-" + (8401 + i) + " " + (100032124 + i),
+            ])
+            .filter((_, i) => show(i))
+            .concat(nav.map(([g, k, n]) => [n, g, "go:" + k, ""]));
+          $("results").innerHTML =
+            results
+              .filter((x) => x.join(" ").toLowerCase().includes(q))
+              .slice(0, 9)
+              .map(([a, b, x]) =>
+                action(x, "<b>" + a + "</b><small>" + b + "</small>", ""),
+              )
+              .join("") || '<p class="empty">未找到匹配项</p>';
+        };
+        $("query").oninput();
+        $("query").focus();
+      }
+      function model(i) {
+        const entry = state.connections?.[i] || [
+          state.provider[i] || "",
+          i === 0
+            ? "https://api.deepseek.com"
+            : i === 1
+              ? "http://127.0.0.1:18899/v1"
+              : "",
+          i === 0 ? "deepseek-chat" : i === 1 ? "qwen3-32b" : "",
+        ];
+        panel(
+          "模型供应商",
+          "<small>OpenAI 兼容接口 · 演示环境</small>" +
+            input("providerName", "名称", entry[0]) +
+            input(
+              "base",
+              "API 基础地址",
+              entry[1],
+              "https://api.example.com/v1",
+            ) +
+            '<label class="field">API Key<input class="text" disabled type="password" placeholder="演示环境不收集密钥"></label>' +
+            input("defaultModel", "供应商默认模型 ID", entry[2]) +
+            "<details><summary>高级设置 · 接口路径</summary><pre>/v1/chat/completions\n/v1/models</pre></details>" +
+            action("discover", "获取模型与容量") +
+            '<div id="models"></div>' +
+            action("saveModel:" + i, "保存到演示环境", "btn"),
+        );
+      }
+      // 预览只从当前演示单据构建答案和草稿。所有操作留在内存中，不调用外部模型。
+      const assistantMark =
+        '<span class="ask-icon">' + ic("ai", 19) + "</span>";
+      const aiBooks = [
+        [
+          "850 订单推送核对",
+          "松桥贸易 · 运维手册 v3",
+          "997 表示对交易集语法的确认。只有 OMS 的收单记录或经授权的人工核对，才能证明订单已同步。推送响应未知时禁止自动重投。",
+          0,
+        ],
+        [
+          "846 库存波动规则",
+          "远星汽配 · 质量策略 v2",
+          "可售库存较上批下降超过 25% 时暂停发送。先核实文件完整性与仓库范围，再由值班员复核。",
+          1,
+        ],
+        [
+          "856 异步回执时限",
+          "北岸供应 · AS2 约定 v3",
+          "回执时限为 30 分钟。核对原始消息标识、签名和 MIC 后可人工核销迟到回执。997 仍需单独跟踪。",
+          2,
+        ],
+        [
+          "855 部分拒绝处理",
+          "松桥贸易 · 实施指南 v3",
+          "按功能组和交易集定位拒绝段。先用失败样例回归，不能重发已接受的交易集。",
+          3,
+        ],
+        [
+          "810 分票与差额",
+          "北岸供应 · 对账手册 v2",
+          "确认发票对应的 PO、发货数量、币种、税费、运费与累计开票额。存在差额时交由财务核对。",
+          4,
+        ],
+        [
+          "850 数量映射约定",
+          "松桥贸易 · 实施指南 v3",
+          "采购行 PO102 的小数精度应完整保留。样本 2.50 对应目标 quantity 2.50，禁止截断成整数。",
+          0,
+        ],
+      ];
+      const aiNotes = [
+        [
+          "997 已发出，OMS 是否建单仍待核对。",
+          "09:12:38，订单推送等待 30 秒后超时。997 只能证明报文通过了语法检查，无法证明 OMS 已经收单。",
+          "先用 PO-10428 查询 OMS 收单流水。查到记录后再核销，避免重复下单。",
+        ],
+        [
+          "库存跌幅超过拦截阈值 13 个百分点。",
+          "可售库存从 12,500 件降到 7,750 件，下降了 38%。质量检查在发送前拦截了这个批次。",
+          "核对附件是否覆盖全部仓库，再决定是否更正文件。",
+        ],
+        [
+          "MDN 迟到 6 分钟，原始超时记录仍需保留。",
+          "原消息标识、签名和 MIC 均匹配，回执有效。当前证据只能证明传输层已送达。",
+          "可人工核销传输超时，继续跟踪 997。",
+        ],
+        [
+          "4 个交易集中有 1 个被拒绝。",
+          "对方返回的 997 指向交易集 0004 的 ACK02 数量格式。其他 3 个交易集已经被接受。",
+          "对照伙伴指南检查数量格式，只回归失败的交易集。",
+        ],
+        [
+          "发票比应开金额多 20.00 USD。",
+          "PO-10401 应开 1,240.00 USD，实际开票 1,260.00 USD。现有记录不能确认差异来源。",
+          "核对发货明细、运费、税额与分票余额，再交财务确认。",
+        ],
+      ];
+      const samples = [
+        ["待办", "分析当班异常", "summary"],
+        ["库存", "为什么库存被拦截？", "1"],
+        ["接入", "起草 850 工作流", "workflow"],
+        ["映射", "检查映射样例", "mapping"],
+      ];
+      const aiPages = ["chat", "insight", "agent", "book"];
+      const seedQuestion =
+        "松桥贸易的 PO-10428 已经回了 997，为什么还没同步到 OMS？";
+      const aiTag = () =>
+        '<div class="ai-byline">' +
+        assistantMark +
+        '<b class="ai-stamp">EDI 助手</b><small class="small">只读分析</small><small>模拟结果 · 09:35</small></div>';
+      function evidence(i) {
+        const events = taskData[i] || [];
+        if (!events.length) return "";
+        const titles = [
+          ["850 已接收", "997 已发送", "OMS 超时"],
+          ["附件已收取", "格式通过", "发送前拦截"],
+          ["856 已发送", "回执超时", "验签通过"],
+          ["855 已发送", "MDN 已收", "部分拒绝"],
+          ["发票已发", "发现金额差异"],
+        ];
+        const entries = i === 0 ? [events[0], events[1], events[3]] : events;
+        return (
+          '<div class="evidence" style="grid-template-columns:repeat(' +
+          entries.length +
+          ',1fr)">' +
+          entries
+            .map(([time, title], j) => {
+              const warn = i === 2 ? j === 1 : j === entries.length - 1;
+              const l = [
+                ["AS2", "X12", "HTTP"],
+                ["IMAP", "CSV", "846"],
+                ["AS2", "MDN", "MDN"],
+                ["AS2", "MDN", "997"],
+                ["810", "PO"],
+              ][i][j];
+              return action(
+                "view:" + i + ":0",
+                `<span class="trace-marker"><i>${ic(warn ? "clock" : "check", 12)}</i>${l}</span><b>${titles[i][j] || title}</b><small>${time}</small>`,
+                warn ? "warn" : "good",
+              );
+            })
+            .join("") +
+          "</div>"
+        );
+      }
+      function caseAnswer(i) {
+        const [ref, t, k, title, status, time, , desc] = cases[i],
+          done = state.done[i];
+        const [conclusion, why, next] = done
+          ? [
+              done + "，已记录人工核对结果。",
+              "原始处理轨迹仍可查阅，本次核对未发出报文。",
+              "如需追溯，可查看本班审计记录。",
+            ]
+          : aiNotes[i] || [title, desc, ""];
+        return `<h2>${conclusion}</h2><p>${why}</p>${evidence(i)}
+ ${next ? "<p><b>建议</b>　" + next + "</p>" : ""}
+ <div class="sources"><small>依据</small>${action("view:" + i + ":0", ic("audit", 13) + "处理轨迹", "source-link")}${i < 5 ? action("read:" + i, ic("book", 13) + aiBooks[i][0], "source-link") : ""}</div>
+ <div class="flow ai-action">${
+   action("case:" + i, ic("order", 15) + "查看单据") +
+   (done || i >= 5
+     ? action("go:audit", "审计记录")
+     : action("draft:" + i, ic("edit", 15) + "生成核对草稿", "btn"))
+ }</div>`;
+      }
+      function pendingAnswer(scope) {
+        const ids = active().filter((i) => scope < 0 || cases[i][2] === scope);
+        return (
+          "<h2>当前有 " +
+          ids.length +
+          " 笔待处理事项。</h2><div>" +
+          ids
+            .map((i) =>
+              row(
+                "order",
+                cases[i][0],
+                cases[i][3],
+                action("ask:" + i, "分析", "link"),
+              ),
+            )
+            .join("") +
+          "</div>" +
+          action("go:insight", "查看运营分析 " + ic("arrow", 14), "link")
+        );
+      }
+      function studioAnswer(kind) {
+        const mapping = kind === "mapping",
+          guide = kind === "guide";
+        const steps = guide
+          ? ["双方身份", "回执要求", "字段约定"]
+          : mapping
+            ? ["PO102", "精确小数", "quantity"]
+            : ["AS2 收件", "验签", "X12 校验", "字段映射", "OMS 推送"];
+        return (
+          "<h2>" +
+          (guide
+            ? "松桥贸易 · 从指南提取 3 项检查内容"
+            : mapping
+              ? state.reviewed
+                ? "样例 12 已通过数量精度检查。"
+                : "发现 1 处数量精度丢失。"
+              : "松桥贸易 · 850 入站工作流草稿") +
+          '</h2><div class="track canvas">' +
+          steps
+            .map(
+              (x, j) =>
+                (j ? ic("right", 12) : "") +
+                '<span class="node">' +
+                x +
+                "</span>",
+            )
+            .join("") +
+          "</div><p>" +
+          (guide
+            ? "按约定核对 AS2 双方标识、签名 MDN 和行项目数量精度。这里只整理检查内容，不修改伙伴配置。"
+            : mapping
+              ? "样例输入 2.50，预期输出 2.50，当前输出 " +
+                (state.reviewed
+                  ? "2.50。"
+                  : "2。建议保留精确小数，修正后重跑 12 个样例。")
+              : "语法校验后独立跟踪 997。推送超时转人工核对，禁止自动重发。使用测试样例验证后才可申请发布。") +
+          '</p><div class="flow">' +
+          action("read:5", "查看指南", "link") +
+          action("draft:" + kind, "保存检查草稿", "btn") +
+          action(
+            guide ? "partner:0" : mapping ? "go:map" : "go:flow",
+            guide ? "接入检查" : mapping ? "映射工坊" : "查看现有流程",
+          ) +
+          "</div>"
+        );
+      }
+      function answer(kind, scope = -1) {
+        if (kind === "sku")
+          return show(0)
+            ? '<h2>商品编码匹配，包装数量仍需核实。</h2><p>松桥贸易的 SB-42 与内部 AX-042 的 UPC 相同，但订单单位为箱，目录单位为件。直接同步会造成数量偏差。</p><div class="note">请核对每箱件数和计价单位，再由商品负责人确认映射。候选由规则匹配生成，助手不会自动写入。</div>' +
+                action("skuPage", "查看风控与 SKU", "link")
+            : "当前伙伴没有 SKU 样例";
+        if (kind === "summary") return pendingAnswer(scope);
+        if (["mapping", "guide", "workflow"].includes(kind))
+          return studioAnswer(kind);
+        if (kind === "blocked")
+          return (
+            "<h2>此操作需要人工确认。</h2><p>助手不能发送报文、放行库存、修改权限或发布配置。请先查看证据，在对应业务页完成授权操作。</p>" +
+            action("go:alert", "查看异常中心", "link")
+          );
+        if (kind === "help")
+          return "<p>离线演示支持按样例单据编号排查、汇总当班异常、查看指南和起草工作流。请尝试输入「分析 PO-10428」。</p>";
+        if (kind === "unmatched")
+          return "<p>当前范围内没有匹配的演示单据。请检查编号或切换伙伴。</p>";
+        const i = Number(kind);
+        return cases[i] && show(i)
+          ? caseAnswer(i)
+          : "<p>该单据不在当前伙伴范围内。</p>";
+      }
+      function suggestions(list = samples) {
+        return (
+          '<div class="sources">' +
+          list
+            .map(([, text, kind]) => action("ask:" + kind, text, "suggest"))
+            .join("") +
+          "</div>"
+        );
+      }
+      function composer(side = false) {
+        return `<div class="composer"><textarea rows="2" id="${side ? "sideQuestion" : "question"}" maxlength="240" placeholder="${side ? "继续追问当前内容…" : "输入单据编号、排查异常，或起草工作流…"}" aria-label="${side ? "侧边助手提问" : "智能对话提问"}"></textarea>
+ <div class="between"><button class="model-name" data-go="chatModel">${ic("cpu", 15)}<span>${state.threads[state.current]?.model || state.nextModel || state.model}</span>${ic("down", 13)}</button><button class="send" data-go="${side ? "sideSend" : "send"}" aria-label="发送问题">${ic("up", 18)}</button></div></div>`;
+      }
+      function contextChip(i) {
+        return cases[i]
+          ? action(
+              "case:" + i,
+              ic("order", 15) + companies[cases[i][2]] + " / " + cases[i][0],
+              "source-link",
+            )
+          : pill("当班数据", "blue");
+      }
+      function chatPage() {
+        const q = state.threads[state.current],
+          i = Number(q?.kind);
+        const ctx = q
+          ? q.kind === "sku"
+            ? pill("SKU 风控", "blue")
+            : contextChip(i)
+          : pill("新对话", "blue");
+        return `<div class="head chat-head"><h1>智能对话</h1><div class="flex">${action("history", ic("audit", 15) + "历史会话")}${action("newChat", ic("plus", 15) + "新对话", "btn")}</div></div>
+ <div class="chat-layout"><section class="panel conversation">
+ <div class="between conv-top"><div class="chat-context">${ctx}</div><small>演示环境 · 不会外发</small></div>
+ ${
+   q
+     ? '<div class="question">' +
+       safe(q.prompt) +
+       '</div><div class="response">' +
+       aiTag() +
+       answer(q.kind, q.scope) +
+       "</div>"
+     : '<div class="response">' +
+       aiTag() +
+       "<h2>今天需要核查哪笔业务？</h2><p>可以查询演示单据，生成核对清单，或从实施指南起草配置。</p>" +
+       action("ask:0", "分析 PO-10428 为什么没有同步", "inline-ai") +
+       action("ask:guide", "提取松桥贸易的接入要求", "inline-ai") +
+       "</div>"
+ }
+ <div class="chat-bottom">${suggestions(samples.slice(0, 3))}${composer()}<small>仅使用模拟数据 · 请勿输入真实订单、账号或密钥</small></div>
+ </section>
+ <div class="chat-side">${pane("最近会话", '<div class="content-list">' + historyRows(4) + "</div>") + pane("快捷入口", row("agent", "Agent 任务", "查看执行记录", action("go:agent", ic("right"), "link")) + row("book", "知识库", "查看引用依据", action("go:book", ic("right"), "link")))}</div></div>`;
+      }
+      function historyRows(limit = 20) {
+        return state.threads
+          .slice(0, limit)
+          .map((q, j) =>
+            action(
+              "openChat:" + j,
+              "<b>" +
+                safe(q.prompt.slice(0, 55)) +
+                "</b><small>" +
+                (cases[q.kind]?.[0] || "业务分析") +
+                " · " +
+                (j === state.current ? "当前会话" : "查看对话") +
+                "</small>",
+              "side-item",
+            ),
+          )
+          .join("");
+      }
+      function ask(kind, prompt, scope = -1) {
+        if (kind === "sku" && !prompt)
+          prompt = "这笔订单的 SKU 可以直接匹配吗？";
+        if (!prompt)
+          prompt =
+            samples.find((x) => x[2] === kind)?.[1] ||
+            (kind === "0"
+              ? seedQuestion
+              : kind === "guide"
+                ? "从实施指南提取松桥贸易的接入要求"
+                : cases[kind]
+                  ? "分析单据 " + cases[kind][0]
+                  : "助手可以做什么？");
+        state.threads.unshift({
+          kind,
+          prompt,
+          scope,
+          model: state.threads[state.current]?.model || state.nextModel,
+        });
+        state.threads.length = Math.min(20, state.threads.length);
+        state.current = 0;
+        state.partner = scope;
+        state.page = "chat";
+        state.tab = 0;
+        refresh();
+      }
+      function interpret(q, context) {
+        const key = q.toUpperCase();
+        if (/重发|重推|发送给|放行|发布|删除|修改权限/.test(q))
+          return "blocked";
+        const i = cases.findIndex((c) => key.includes(c[0]));
+        if (i !== -1) return show(i) ? String(i) : "unmatched";
+        if (/(?:PO|ASN|IV|INV|ACK)-\d+/i.test(q)) return "unmatched";
+        if (/SKU|风控|商品编码/.test(key)) return "sku";
+        if (/指南|接入/.test(q)) return "guide";
+        if (/工作流|编排/.test(q)) return "workflow";
+        if (/映射|MAP|PO102/.test(key)) return "mapping";
+        if (/当班|汇总|报告|日报|今天|所有|全部/.test(q)) return "summary";
+        if (
+          context != null &&
+          cases[context] &&
+          /这|为什么|处理|原因|怎么|核对|结果/.test(q)
+        )
+          return context;
+        const idx = cases.findIndex((r, j) => show(j) && key.includes(r[1]));
+        if (idx !== -1) return String(idx);
+        if (/库存|发货|发票|订单|回执/.test(q)) {
+          const n = /库存/.test(q)
+            ? 1
+            : /发货|回执/.test(q)
+              ? 2
+              : /发票/.test(q)
+                ? 4
+                : 0;
+          return show(n) ? String(n) : "unmatched";
+        }
+        return /异常/.test(q) ? "summary" : "help";
+      }
+      function insightPage() {
+        const ids = active(),
+          total = ids.length;
+        const clusters = [
+          ["等待核对", [0, 2]],
+          ["质量或语法问题", [1, 3]],
+          ["金额差异", [4]],
+        ];
+        return (
+          head(
+            "运营分析",
+            "12 月 18 日 · 截至 09:35 · 当前模拟班次",
+            action("ask:summary", ic("chat", 15) + "追问报告", "btn"),
+          ) +
+          '<div class="panel stack"><div class="broadcast">' +
+          assistantMark +
+          '<div><h2>当班简报</h2><p class="answer-copy">当前有 ' +
+          total +
+          " 笔待办，其中 " +
+          ids.filter((i) => owner(i) === "未认领").length +
+          " 笔尚未认领。" +
+          (ids.includes(0)
+            ? "优先核对松桥贸易的 OMS 收单流水，避免重复建单。"
+            : "请继续核查质量拦截和对账差异。") +
+          "</p></div></div>" +
+          clusters
+            .map(([name, a]) => {
+              const n = ids.filter((i) => a.includes(i)).length;
+              return (
+                '<div><div class="between"><b>' +
+                name +
+                "</b><small>" +
+                n +
+                ' 笔</small></div><div class="chartbar"><i style="width:' +
+                (100 * n) / Math.max(total, 1) +
+                '%"></i></div></div>'
+              );
+            })
+            .join("") +
+          "</div>" +
+          box("报告引用的单据", workTable(ids), pill("可追溯", "blue"))
+        );
+      }
+      function draftText(kind) {
+        if (!cases[kind])
+          return [
+            "松桥贸易 · " +
+              {
+                mapping: "映射修订",
+                workflow: "850 入站工作流",
+                guide: "伙伴接入检查",
+              }[kind],
+            kind === "mapping"
+              ? "PO102 → quantity，保留精确小数。回归样例 2.50 → 2.50，核对其他 11 个样例。"
+              : kind === "guide"
+                ? "核实双方 AS2 ID 和签名证书，检查回执策略、数量精度与样例结果。"
+                : "AS2 接收 → 验签 → X12 校验 → 映射 → OMS。语法回执独立跟踪，超时转人工核对。",
+          ];
+        const i = Number(kind);
+        return [
+          cases[i][0] + " · 核对草稿",
+          companies[cases[i][2]] +
+            " / " +
+            cases[i][1] +
+            "\n" +
+            aiNotes[i][1] +
+            "\n" +
+            aiNotes[i][2],
+        ];
+      }
+      function draftPanel(kind) {
+        const [title, copy] = draftText(kind);
+        panel(
+          title,
+          '<div class="note">只保存到演示任务中心。不会修改单据、发布配置或执行重投。</div><label class="field">草稿内容<textarea class="text" id="draftCopy" rows="6" maxlength="600">' +
+            safe(copy) +
+            '</textarea></label><div class="flow">' +
+            action("close", "取消") +
+            action("saveDraft:" + kind, "保存至任务中心", "btn") +
+            "</div>",
+        );
+      }
+      function agentPage() {
+        return (
+          head(
+            "Agent 任务",
+            "查看执行步骤、证据与待审核草稿",
+            action("ask:workflow", ic("plus", 15) + "起草工作流", "btn"),
+          ) +
+          tabs(["全部任务", "待审核草稿", "已完成"]) +
+          '<div class="panel stack">' +
+          (state.tab === 2
+            ? ""
+            : state.drafts
+                .map((d, j) =>
+                  row(
+                    "edit",
+                    draftText(d.kind)[0],
+                    "草稿 · 待审核 · 未执行",
+                    action("inspect:" + j, "查看", "link"),
+                  ),
+                )
+                .join("")) +
+          (state.tab === 1
+            ? !state.drafts.length
+              ? '<div class="empty">没有待审核草稿。可在智能对话中生成。</div>'
+              : ""
+            : [0, 2, 5]
+                .map((i) =>
+                  row(
+                    "check",
+                    i === 5 ? "指南字段提取" : cases[i][0] + " · 诊断",
+                    "已完成 · 只读 · 3 个步骤",
+                    action("run:" + i, "执行详情", "link"),
+                  ),
+                )
+                .join("")) +
+          "</div>"
+        );
+      }
+      function execution(i) {
+        const guide = i === 5;
+        panel(
+          guide ? "指南字段提取" : cases[i][0] + " · 诊断",
+          '<div class="between">' +
+            pill("已完成") +
+            "<small>模拟执行 · 外发 0 次</small></div>" +
+            [
+              guide ? "读取指南 v3" : "查询单据与处理轨迹",
+              guide ? "提取 3 项接入要求" : "核对回执和投递记录",
+              "生成建议，等待人工判断",
+            ]
+              .map((t, k) => row("check", "步骤 " + (k + 1), t, pill("完成")))
+              .join("") +
+            action(guide ? "read:5" : "case:" + i, "查看原始依据", "btn"),
+        );
+      }
+      function knowledge() {
+        const entries = aiBooks
+          .map(
+            ([name, source], i) =>
+              '<div data-article="' +
+              i +
+              '">' +
+              row("book", name, source, action("read:" + i, "阅读", "link")) +
+              "</div>",
+          )
+          .join("");
+        return (
+          head("知识库", "实施指南、对账手册与操作规则 · 模拟资料") +
+          '<div class="panel"><input class="text" type="search" id="findBook" placeholder="按伙伴、单据类型或关键词查找" aria-label="查找知识条目">' +
+          entries +
+          '<div class="empty" hidden id="noBook">没有匹配的条目</div></div>'
+        );
+      }
+      function readBook(i) {
+        const [title, source, rule, k] = aiBooks[i];
+        panel(
+          title,
+          '<div class="between"><small>' +
+            source +
+            "</small>" +
+            pill("已审核") +
+            '</div><div class="note">' +
+            rule +
+            "</div>" +
+            action(
+              "ask:" + (i === 5 ? "mapping" : k),
+              ic("ai", 15) + "结合此条目分析",
+              "btn",
+            ) +
+            action("case:" + k, "查看关联单据"),
+        );
+      }
+
+      function skuPanel() {
+        if (!show(0))
+          return '<div class="panel empty">当前伙伴没有待复核的 SKU 样例</div>';
+        return (
+          pane(
+            "接单前风险复核",
+            row(
+              "shield",
+              "松桥贸易 · 850 草稿",
+              "采购行 03 · 伙伴 SKU 未建立映射",
+              pill("待人工复核", "warn"),
+            ) +
+              action(
+                "assist:sku",
+                assistantMark +
+                  "<span><b>查看风险解释</b><small>对比商品规格与建议匹配项</small></span>" +
+                  ic("right", 14),
+                "inline-ai",
+              ),
+          ) +
+          pane(
+            "SKU 匹配建议",
+            row(
+              "stock",
+              "SB-42 → AX-042",
+              "UPC 一致 · 包装单位待确认",
+              action("assist:sku", "查看依据", "link"),
+            ),
+          )
+        );
+      }
+      function sideContext() {
+        const page = state.page;
+        if (page === "chat")
+          return state.threads[state.current]?.kind || "summary";
+        if (page === "order" && state.tab === 5)
+          return show(0) ? "sku" : "summary";
+        if (page === "map") return "mapping";
+        if (page === "partner" || page === "book") return "guide";
+        if (page === "flow")
+          return state.tab ? ["workflow", "1", "2"][state.tab] : "workflow";
+        if (["stock", "order", "mail", "balance"].includes(page)) {
+          const listed =
+            page === "stock"
+              ? [1, 6]
+              : page === "order"
+                ? [[0, 3, 2, 4, 5], [0, 5], [3], [2], [4]][state.tab]
+                : page === "mail"
+                  ? [[0, 1, 2, 3, 4, 5, 6, 7], [0, 5], [1, 2, 3, 4, 6, 7], [7]][
+                      state.tab
+                    ]
+                  : [4, 2, 3];
+          return String(listed.find(show) ?? "summary");
+        }
+        return "summary";
+      }
+      function sideAssistant(kind = sideContext(), q = "") {
+        state.sideKind = kind;
+        const current = nav.find((x) => x[1] === state.page)[2];
+        panel(
+          "AI 助手",
+          '<div class="between"><small>' +
+            current +
+            " · " +
+            (state.partner >= 0 ? companies[state.partner] : "演示数据") +
+            "</small>" +
+            action("ask:" + kind, "在工作台打开 " + ic("arrow", 14), "link") +
+            "</div>" +
+            (cases[kind] ? "<div>" + contextChip(kind) + "</div>" : "") +
+            (q ? '<p class="question">' + safe(q) + "</p>" : "") +
+            '<div class="response">' +
+            answer(kind, state.partner) +
+            "</div>" +
+            composer(true),
+        );
+      }
+      function submitQuestion(side) {
+        const box = $(side ? "sideQuestion" : "question");
+        const q = box?.value.trim();
+        if (!q) {
+          box?.focus();
+          return;
+        }
+        const kind = interpret(
+          q,
+          side ? state.sideKind : state.threads[state.current]?.kind,
+        );
+        if (side) sideAssistant(kind, q);
+        else ask(kind, q, state.partner);
+      }
+      document.addEventListener("input", (e) => {
+        if (e.target.id !== "findBook") return;
+        let hits = 0;
+        document.querySelectorAll("[data-article]").forEach((el) => {
+          el.hidden = !aiBooks[el.dataset.article]
+            .join(" ")
+            .toLowerCase()
+            .includes(e.target.value.trim().toLowerCase());
+          if (!el.hidden) hits++;
+        });
+        $("noBook").hidden = hits > 0;
+      });
+
+      document.addEventListener("click", (e) => {
+        if (e.target === $("veil")) {
+          closePanel();
+          return;
+        }
+        const target = e.target.closest("[data-go]");
+        if (!target || target.disabled) return;
+        const [cmd, id, extra] = target.dataset.go.split(":"),
+          i = Number(id);
+        switch (cmd) {
+          case "skuPage":
+            state.page = "order";
+            state.tab = 5;
+            refresh();
+            break;
+          case "chatModel": {
+            state.returnToSide = !!$("sideQuestion");
+            state.buffer = (
+              state.returnToSide ? $("sideQuestion") : $("question")
+            ).value;
+            panel(
+              "本次对话模型",
+              "<small>只影响当前演示对话，业务默认模型保持不变。</small>" +
+                state.provider
+                  .map((name, j) =>
+                    row(
+                      "cpu",
+                      name,
+                      safe(
+                        state.connections?.[j]?.[2] ||
+                          (j ? "qwen3-32b" : "deepseek-chat"),
+                      ),
+                      action("chooseChat:" + j, "选用", "link"),
+                    ),
+                  )
+                  .join(""),
+            );
+            break;
+          }
+          case "chooseChat": {
+            const label =
+              state.provider[i] +
+              " / " +
+              safe(
+                state.connections?.[i]?.[2] ||
+                  (i ? "qwen3-32b" : "deepseek-chat"),
+              );
+            if (state.current >= 0) state.threads[state.current].model = label;
+            else state.nextModel = label;
+            if (state.returnToSide) sideAssistant(state.sideKind);
+            else refresh();
+            const field = state.returnToSide
+              ? $("sideQuestion")
+              : $("question");
+            field.value = state.buffer;
+            field.focus();
+            break;
+          }
+          case "assist":
+            sideAssistant(id);
+            break;
+          case "send":
+          case "sideSend":
+            submitQuestion(cmd === "sideSend");
+            break;
+          case "ask":
+            ask(id, undefined, state.partner);
+            break;
+          case "history":
+            panel(
+              "历史会话",
+              '<div class="content-list">' + historyRows() + "</div>",
+            );
+            break;
+          case "openChat":
+            state.current = i;
+            state.partner = state.threads[i].scope;
+            refresh();
+            break;
+          case "newChat":
+            state.current = -1;
+            state.nextModel = null;
+            state.partner = -1;
+            refresh();
+            $("question").focus();
+            break;
+          case "draft":
+            draftPanel(id);
+            break;
+          case "saveDraft": {
+            const copy = $("draftCopy").value.trim();
+            if (!copy) {
+              toast("请填写草稿内容");
+              return;
+            }
+            state.drafts.unshift({ kind: id, copy });
+            log("保存 AI 草稿", draftText(id)[0]);
+            go("agent");
+            state.tab = 1;
+            render();
+            toast("仅保存草稿，未对外发送");
+            break;
+          }
+          case "inspect": {
+            const d = state.drafts[i],
+              k = d.kind;
+            panel(
+              draftText(k)[0],
+              "<small>待审核 · 未执行</small><pre>" +
+                safe(d.copy) +
+                "</pre>" +
+                action(
+                  cases[k]
+                    ? "case:" + k
+                    : k === "guide"
+                      ? "partner:0"
+                      : k === "mapping"
+                        ? "go:map"
+                        : "go:flow",
+                  "查看关联业务",
+                  "btn",
+                ) +
+                action("go:audit", "审计记录", "link"),
+            );
+            break;
+          }
+          case "run":
+            execution(i);
+            break;
+          case "read":
+            readBook(i);
+            break;
+
+          case "go":
+            go(id);
+            break;
+          case "close":
+            closePanel();
+            break;
+          case "menu":
+            panel(
+              "AI EDI",
+              "<nav>" + sidebar() + "</nav>" + action("reset", "重置演示"),
+            );
+            break;
+          case "reset":
+            reset();
+            toast("已重置演示数据");
+            break;
+          case "search":
+            showSearch();
+            break;
+          case "period":
+          case "filter":
+          case "tab":
+            state[cmd] = i;
+            render();
+            break;
+          case "case":
+          case "view":
+            task(i, Number(extra || 0));
+            break;
+          case "take":
+            state.owners[i] = "我";
+            log("认领待办", cases[i][0]);
+            render();
+            task(i);
+            break;
+          case "review":
+            review(i);
+            break;
+          case "impact": {
+            const outcome =
+              i === 2
+                ? "迟到回执已核销"
+                : document.querySelector("input[name=out]:checked")?.value;
+            if (!outcome || $("proof").value.trim().length < 5) {
+              toast("请选择核对结果，并填写至少 5 个字的依据");
+              return;
+            }
+            state.decision = outcome;
+            panel(
+              "确认核对结果",
+              '<div class="note"><b>' +
+                cases[i][0] +
+                " · " +
+                companies[cases[i][2]] +
+                "</b><p>" +
+                outcome +
+                " · 仅更新 1 笔，外发 0 次</p></div>" +
+                confirmBox(
+                  "已核对伙伴、单据与依据",
+                  "resolve:" + i,
+                  "确认保存",
+                ),
+            );
+            break;
+          }
+          case "resolve":
+            if ($("confirmed")?.checked && !state.done[i]) {
+              state.done[i] = state.decision;
+              log(state.decision, cases[i][0]);
+              refresh("已保存，未重新发送报文");
+            }
+            break;
+          case "partner":
+            partner(i);
+            break;
+          case "route":
+            state.page = "flow";
+            state.tab = i === 1 ? 2 : 1;
+            refresh();
+            break;
+          case "newPartner":
+            panel(
+              "添加伙伴",
+              input("org", "伙伴名称", "", "填写演示名称") +
+                action("addOrg", "保存档案草稿", "btn"),
+            );
+            break;
+          case "addOrg":
+            if (!$("org").value.trim()) {
+              toast("请输入伙伴名称");
+              return;
+            }
+            (state.added ??= []).push(safe($("org").value.trim()));
+            log("新增伙伴档案", "草稿");
+            refresh("已添加演示档案");
+            break;
+          case "fix":
+            state.reviewed = true;
+            log("映射样例 12 / 12 通过", "850 · v8");
+            refresh("数量精度已修正，全部样例通过");
+            break;
+          case "publish":
+            if (state.reviewed && $("confirmed")?.checked && !state.published) {
+              state.published = true;
+              log("启用沙箱映射", "850 · v8");
+              refresh("已在沙箱启用 v8");
+            }
+            break;
+          case "cert":
+            panel(
+              "北岸供应 · 证书巡检",
+              row("shield", "AS2 验签证书", "2027-01-01 到期 · 剩余 14 天") +
+                '<div class="note">请先与伙伴核对新证书指纹，完成沙箱验签与双证过渡验证。此预览不接收真实证书。</div>' +
+                action("partner:1", "查看伙伴"),
+            );
+            break;
+          case "model":
+            model(i);
+            break;
+          case "discover":
+            $("models").innerHTML =
+              "<small>模拟目录 · 选择默认模型</small>" +
+              ["qwen3-32b", "deepseek-chat", "qwen3-coder"]
+                .map((m, j) =>
+                  row(
+                    "cpu",
+                    m,
+                    ["32K", "64K", "128K"][j],
+                    action("use:" + m, "选择", "link"),
+                  ),
+                )
+                .join("");
+            break;
+          case "use":
+            $("defaultModel").value = id;
+            $("models").innerHTML = "";
+            break;
+          case "saveModel": {
+            const d = ["providerName", "base", "defaultModel"].map((k) =>
+              $(k).value.trim(),
+            );
+            if (d.some((x) => !x)) {
+              toast("请补齐名称、地址及默认模型");
+              return;
+            }
+            (state.connections ??= {})[i] = d;
+            state.provider[i] = safe(d[0]);
+            log("保存模型连接", safe(d[0]));
+            refresh("仅本页生效");
+            break;
+          }
+          case "selectModel":
+            panel(
+              "默认任务模型",
+              state.provider
+                .map((p, k) =>
+                  row(
+                    "cpu",
+                    p,
+                    safe(
+                      state.connections?.[k]?.[2] ||
+                        (k ? "qwen3-32b" : "deepseek-chat"),
+                    ),
+                    action("bind:" + k, "选择", "link"),
+                  ),
+                )
+                .join(""),
+            );
+            break;
+          case "bind":
+            state.model =
+              state.provider[i] +
+              " / " +
+              safe(
+                state.connections?.[i]?.[2] ||
+                  (i ? "qwen3-32b" : "deepseek-chat"),
+              );
+            log("更改默认模型", state.provider[i]);
+            refresh();
+            break;
+        }
+      });
+      document.addEventListener("change", (e) => {
+        if (e.target.id === "partner") {
+          state.partner = Number(e.target.value);
+          state.filter = 0;
+          render();
+        }
+        if (e.target.id === "confirmed")
+          $("confirmAction").disabled = !e.target.checked;
+      });
+      document.addEventListener("keydown", (e) => {
+        if (
+          e.key === "Enter" &&
+          !e.shiftKey &&
+          !e.isComposing &&
+          ["question", "sideQuestion"].includes(e.target.id)
+        ) {
+          e.preventDefault();
+          submitQuestion(e.target.id === "sideQuestion");
+          return;
+        }
+        if (e.key === "Escape") closePanel();
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+          e.preventDefault();
+          showSearch();
+        }
+        if (e.key === "Enter" && e.target.id === "query")
+          $("results").querySelector("button")?.click();
+        if (e.key === "Tab" && !$("veil").hidden) {
+          const nodes = [
+            ...$("drawer").querySelectorAll(
+              "button:not([disabled]),input:not([disabled]),summary,textarea",
+            ),
+          ].filter((x) => x.getClientRects().length);
+          if (
+            e.shiftKey &&
+            (document.activeElement === nodes[0] ||
+              document.activeElement === $("drawer"))
+          ) {
+            e.preventDefault();
+            nodes.at(-1)?.focus();
+          } else if (!e.shiftKey && document.activeElement === nodes.at(-1)) {
+            e.preventDefault();
+            nodes[0]?.focus();
+          }
+        }
+      });
+      reset();
+    </script>
+  </body>
+</html>

@@ -1,0 +1,128 @@
+{
+  "metadata": {
+    "project": "ai_edi",
+    "generatedAt": "2026-12-01",
+    "gitCommit": "3b239fa",
+    "verifiedBaseline": {
+      "ciFastGate": {
+        "command": "bash scripts/ci.sh",
+        "exitCode": 0,
+        "javaTestsRun": 1196,
+        "javaFailures": 0,
+        "javaSkipped": 47,
+        "frontendTestFiles": 67,
+        "frontendTestsPassed": 236,
+        "aiOffAndArchitectureTests": "2/2 PASS",
+        "evidenceStatus": "VERIFIED"
+      },
+      "protocolGate": {
+        "command": "MAVEN_OFFLINE=true ./scripts/test-java.sh protocol",
+        "exitCode": 1,
+        "as2WireTests": "ALL EXECUTED PASSED",
+        "reproducedFailure": "AgentRuntimeServiceTest.slowToolCannotExceedTotalDeadline:111 expected:<TIMEOUT> but was:<LIMIT_REACHED>",
+        "evidenceStatus": "REPRODUCED"
+      }
+    }
+  },
+  "acceptanceSuites": [
+    {
+      "id": "ACC-PROTO-01",
+      "category": "Protocol & Interop",
+      "name": "AS2 双向加解密、签名、压缩与同步/异步 MDN 互操作",
+      "gateLevel": "Phase 1A (P0)",
+      "targetCriteria": "SHA-256/384/512 + AES-128/256 + ZLIB（签名前/后）+ 同步/异步 MDN + HTTP Basic/Bearer 出入站认证 + 反代可信 CIDR 全通过；篡改签名/MIC/错误证书 100% 拒收；重复 Message-ID 同内容重放原 MDN、异内容回否定 MDN",
+      "currentStatus": "PARTIAL",
+      "linkedBacklogIds": ["OPT-001", "OPT-002", "OPT-009"]
+    },
+    {
+      "id": "ACC-PROTO-02",
+      "category": "Protocol & Interop",
+      "name": "本方与伙伴双证书在线平滑轮换（RSA + ECDSA）",
+      "gateLevel": "Phase 1A (P0)",
+      "targetCriteria": "ACTIVE+PARALLEL 证书切换窗口期间持续双向收发 AS2 零失败、零停机",
+      "currentStatus": "FAILED",
+      "linkedBacklogIds": ["OPT-012"]
+    },
+    {
+      "id": "ACC-PROTO-03",
+      "category": "Protocol & Interop",
+      "name": "X12 多版本流式解析与 997 标准合规确认（含大文件）",
+      "gateLevel": "Phase 1A (P0)",
+      "targetCriteria": "004010/005010 动态分隔符全通过；10MB/100MB 入站 X12 均正常生成合法 997（堆增量 < 128MB）；多 ST 错误精准归属且 AK304/AK403 仅含标准数字码无中文；不对 997 回 997",
+      "currentStatus": "FAILED",
+      "linkedBacklogIds": ["OPT-005", "OPT-016"]
+    },
+    {
+      "id": "ACC-BIZ-01",
+      "category": "Business Regression",
+      "name": "核心五单据端到端闭环回归（850/855/856/846/810 + 跨单据对账）",
+      "gateLevel": "Phase 1B (P1)",
+      "targetCriteria": "Golden Dataset 全部脱敏真实样本 100% 通过：多 PO1/乱序限定符 850、AC/AD/RD/RJ 855、多层级/跨日 856、Webhook+IMAP 846、BigDecimal/三单核对 810；2,000 单窗口全量对账无截断",
+      "currentStatus": "PARTIAL",
+      "linkedBacklogIds": ["OPT-015", "OPT-016"]
+    },
+    {
+      "id": "ACC-SEC-01",
+      "category": "Security Negative",
+      "name": "跨伙伴 IDOR 与 Fail-Closed 权限隔离负向套件",
+      "gateLevel": "Phase 1A (P0)",
+      "targetCriteria": "单伙伴 VIEWER 访问 7 处历史漏洞端点及全部 17 个 Agent 工具（含后台异步派发）与 MCP 通道均 100% 拦截跨伙伴数据；未绑定 OA 用户返回空集/403；登录/失败事件 100% 写入 edi_audit_log",
+      "currentStatus": "FAILED",
+      "linkedBacklogIds": ["OPT-008"]
+    },
+    {
+      "id": "ACC-SEC-02",
+      "category": "Security Negative",
+      "name": "全站出站 SSRF、AS2 边缘防护与主密钥安全负向套件",
+      "gateLevel": "Phase 1A (P0)",
+      "targetCriteria": "所有出站配置提交 169.254.169.254 / 127.0.0.1 / RFC1918 / 302 跳转 / DNS Rebinding 均 100% 拒收；未知 AS2 头限流拒收不写 8MiB 临时文件；空主密钥启动 Fail-Closed；历史凭证轮换 S1-S11 签核完成",
+      "currentStatus": "FAILED",
+      "linkedBacklogIds": ["OPT-004", "OPT-009", "OPT-012"]
+    },
+    {
+      "id": "ACC-AI-01",
+      "category": "AI Governance & Offline",
+      "name": "AI 数据最小化 DLP、预算计量与 AI-off 确定性回归",
+      "gateLevel": "Phase 1A (P0)",
+      "targetCriteria": "AiOffRegressionTest 持续通过；allowRawPayloadToAi=false 强制拦截含原始 EDI 的 fromSample() 与诊断请求；LOCAL_ONLY 全局阻止外网模型；Agent 对话真实扣减每日 Token 预算",
+      "currentStatus": "FAILED",
+      "linkedBacklogIds": ["OPT-010", "OPT-018"]
+    },
+    {
+      "id": "ACC-FAULT-01",
+      "category": "Fault Injection & Reliability",
+      "name": "12 项混沌故障注入与一致性验证",
+      "gateLevel": "Phase 1B (P0/P1)",
+      "targetCriteria": "入站异步 MDN+入队失败 0 伪正面 MDN；850 写回崩溃不毒化重试；OMS 超时转 UNCONFIRMED 不自动重发；187MB 846 运行中重启节点 B 不杀节点 A 任务；start.sh 滚动发布 0 SIGKILL；安全重放异步终态准确",
+      "currentStatus": "UNKNOWN",
+      "linkedBacklogIds": ["OPT-002", "OPT-003", "OPT-007", "OPT-011", "OPT-013", "OPT-014", "OPT-015"]
+    },
+    {
+      "id": "ACC-PERF-01",
+      "category": "Performance & Streaming",
+      "name": "50k/日稳态压测与 187MB/500MB 846 混合流式压测",
+      "gateLevel": "Phase 1B (P0/P1)",
+      "targetCriteria": "2 节点 + MySQL 8 + 对象存储持续 2h 50k/日等效（峰 20 TPS）+ 并发 500MB 846（Webhook+IMAP）：普通报文 P95 < 1s、997 P95 < 5s（不受 IMAP/846 阻塞）、JVM 堆增量 < 256MB、Full GC = 0、丢包率 0%",
+      "currentStatus": "UNKNOWN",
+      "linkedBacklogIds": ["OPT-004", "OPT-005", "OPT-006", "OPT-014", "OPT-019"]
+    },
+    {
+      "id": "ACC-MIG-01",
+      "category": "Migration & Cutover",
+      "name": "知行之桥 7-14 天只读 Shadow 字段级对账与 3 分钟回滚演练",
+      "gateLevel": "Phase 1B (Cutover Gate)",
+      "targetCriteria": "连续 7 天 850 JSON 与 855/856/810/846 X12 业务段与知行之桥 100% 一致；控制号 N+100000 跳跃衔接验证无碰撞；3 分钟 Nginx 代理回滚演练实测达标",
+      "currentStatus": "BLOCKED",
+      "linkedBacklogIds": ["OPT-001", "OPT-002", "OPT-004", "OPT-005", "OPT-006", "OPT-012", "OPT-014", "OPT-019"]
+    },
+    {
+      "id": "ACC-PLAT-01",
+      "category": "Platform & Architecture",
+      "name": "DDD 架构门禁、无代码扩展新伙伴与多协议验证",
+      "gateLevel": "Phase 2 (P2)",
+      "targetCriteria": "ArchUnit 覆盖全部 7 Maven 模块零违例；ai-edi-app < 2,000 LOC；SFTP/FTPS + 声明式 DAG + 不可变 Schema/Mapping 支持无 Java 代码 <= 3 天接入新伙伴",
+      "currentStatus": "NOT_STARTED",
+      "linkedBacklogIds": ["OPT-020", "OPT-021", "OPT-022", "OPT-023"]
+    }
+  ]
+}
