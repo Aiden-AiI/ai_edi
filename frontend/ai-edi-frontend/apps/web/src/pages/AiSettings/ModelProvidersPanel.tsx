@@ -25,17 +25,9 @@ import type {
 
 const INHERIT = "inherit"
 const MAX_OUTPUT_AUTO = 0
-const DSH_PROVIDER_ID = "dsh-our-free-model"
-const DSH_GATEWAY_URL = "http://127.0.0.1:18899"
-const WORKBUDDY_PROVIDER_ID = "dsh-workbuddy-ai"
-const WORKBUDDY_GATEWAY_URL = "http://127.0.0.1:18326"
-const WORKBUDDY_MODEL = "workbuddy-ai/deepseek-v4.1-flash"
-const OLLAMA_PROVIDER_ID = "ollama"
-const OLLAMA_GATEWAY_URL = "http://127.0.0.1:11434"
-const OLLAMA_MODEL = "qwen2.5:14b"
 const MAX_PROVIDER_MODELS = 64
 const isLoopbackHttp = (url: string) =>
-  /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/i.test(url.trim())
+  /^http:\/\/(127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/i.test(url.trim())
 const roles: [string, string, string][] = [
   ["DEFAULT", "默认模型", "对话和未单独指定的任务阶段使用此模型"],
   ["INTENT", "意图识别", "需要语义判断时调用，适合响应快、成本低的模型"],
@@ -118,7 +110,6 @@ function ProviderList({
   )
   const [dirty, setDirty] = useState(false)
   const [tested, setTested] = useState<Record<string, string>>({})
-  const [addOpen, setAddOpen] = useState(false)
   const [openProvider, setOpenProvider] = useState<string>()
   const [discovering, setDiscovering] = useState("")
   const [discoveries, setDiscoveries] = useState<
@@ -132,19 +123,39 @@ function ProviderList({
   >({})
   const action = useAction()
   const saved = new Set(initial.items.map((p) => p.id))
-  const dshConfigured = items.some((p) => p.id === DSH_PROVIDER_ID)
-  const workbuddyConfigured = items.some((p) => p.id === WORKBUDDY_PROVIDER_ID)
   function edit(index: number, patch: Partial<ModelProviderDraft>) {
+    const id = items[index].id
+    // 连接信息变更后不能继续导入原端点的模型，也不能显示旧的测试结果。
+    if ("baseUrl" in patch || "modelsPath" in patch || "apiKey" in patch) {
+      setDiscoveries((all) => {
+        const next = { ...all }
+        delete next[id]
+        return next
+      })
+      setDiscoveryErrors((all) => ({ ...all, [id]: "" }))
+    }
+    setTested((all) => ({ ...all, [id]: "" }))
     setItems((all) => all.map((p, i) => (i === index ? { ...p, ...patch } : p)))
     setDirty(true)
   }
-  function addProvider(
-    provider: ModelProviderDraft & { keyConfigured: boolean }
-  ) {
-    setItems((all) => [...all, provider])
+  function addProvider() {
+    const id = "p" + crypto.getRandomValues(new Uint32Array(2)).join("-")
+    setItems((all) => [
+      ...all,
+      {
+        id,
+        name: "",
+        baseUrl: "",
+        completionsPath: "/v1/chat/completions",
+        modelsPath: "/v1/models",
+        model: "",
+        models: [],
+        apiKey: "",
+        keyConfigured: false,
+      },
+    ])
     setDirty(true)
-    setAddOpen(false)
-    setOpenProvider(provider.id)
+    setOpenProvider(id)
   }
   function saveProviders() {
     return action.run(
@@ -181,13 +192,14 @@ function ProviderList({
       })
       setDiscoveries((all) => ({ ...all, [provider.id]: result }))
       const configuredIds = new Set(modelsOf(provider).map((model) => model.id))
-      // 刷新时默认选择已配置模型，聚合网关的其他模型由用户按需加入。
+      // 新连接只预选唯一候选，避免将聚合网关返回的全部模型自动加入目录。
       const existing = result.models.filter((model) =>
         configuredIds.has(model.id)
       )
-      const preselected = existing.length
-        ? existing
-        : result.models.slice(0, MAX_PROVIDER_MODELS - configuredIds.size)
+      const preselected =
+        configuredIds.size === 0 && result.models.length === 1
+          ? result.models
+          : existing
       setSelectedModels((all) => ({
         ...all,
         [provider.id]: preselected.map((model) => model.id),
@@ -274,7 +286,10 @@ function ProviderList({
       <div className="model-settings-section-head">
         <div>
           <h2>模型供应商</h2>
-          <p>填写供应商连接信息，并维护该渠道可用的模型。</p>
+          <p>
+            支持 OpenAI
+            兼容接口。每个连接独立管理地址、密钥和模型，可多次接入同一服务。
+          </p>
         </div>
       </div>
       <Feedback error={action.error} notice={action.notice} />
@@ -287,7 +302,11 @@ function ProviderList({
             key={p.id}
             role="group"
             aria-label={p.name || "新供应商"}
-            className={`model-provider-card${openProvider === p.id ? "is-open" : ""}`}
+            className={
+              openProvider === p.id
+                ? "model-provider-card is-open"
+                : "model-provider-card"
+            }
           >
             <button
               type="button"
@@ -301,22 +320,26 @@ function ProviderList({
             >
               <span className="model-provider-identity">
                 <strong>{p.name || "新供应商"}</strong>
-                <span>{p.id}</span>
+                <span>{saved.has(p.id) ? p.id : "OpenAI 兼容 · 未保存"}</span>
               </span>
               <span className="model-provider-summary">
                 <span
                   className={
-                    p.keyConfigured || isLoopbackHttp(p.baseUrl)
+                    p.apiKey.trim() ||
+                    p.keyConfigured ||
+                    isLoopbackHttp(p.baseUrl)
                       ? "model-status-dot is-ready"
                       : "model-status-dot is-missing"
                   }
                   aria-hidden="true"
                 />
-                {p.keyConfigured
-                  ? "已配置"
-                  : isLoopbackHttp(p.baseUrl)
-                    ? "本地可免密"
-                    : "需要 API Key"}
+                {p.apiKey.trim()
+                  ? "密钥待保存"
+                  : p.keyConfigured
+                    ? "密钥已配置"
+                    : isLoopbackHttp(p.baseUrl)
+                      ? "本地可免密"
+                      : "需要 API Key"}
                 <span aria-hidden="true">·</span>
                 {modelsOf(p).length} 个模型
               </span>
@@ -332,73 +355,93 @@ function ProviderList({
                   <Field label="名称">
                     <Input
                       value={p.name}
-                      placeholder="DeepSeek"
+                      maxLength={80}
+                      placeholder="例如：研发网关"
                       onChange={(e) => edit(index, { name: e.target.value })}
                     />
                   </Field>
-                  <Field label="API 基础地址">
+                  <Field
+                    label="API 基础地址"
+                    hint="支持 HTTPS 或后端本机 http://127.0.0.1:端口，可带 /v1。"
+                  >
                     <Input
                       value={p.baseUrl}
-                      placeholder="https://api.deepseek.com"
+                      disabled={discovering === p.id}
+                      placeholder="https://api.example.com/v1"
                       onChange={(e) => edit(index, { baseUrl: e.target.value })}
-                    />
-                  </Field>
-                  <Field label="请求路径">
-                    <Input
-                      value={p.completionsPath}
-                      placeholder="/v1/chat/completions"
-                      onChange={(e) =>
-                        edit(index, { completionsPath: e.target.value })
-                      }
-                    />
-                  </Field>
-                  <Field label="模型列表路径">
-                    <Input
-                      value={p.modelsPath || "/v1/models"}
-                      placeholder="/v1/models"
-                      onChange={(e) =>
-                        edit(index, { modelsPath: e.target.value })
-                      }
-                    />
-                  </Field>
-                  <Field label="供应商默认模型 ID">
-                    <Input
-                      value={p.model}
-                      placeholder="deepseek-chat"
-                      onChange={(e) => edit(index, { model: e.target.value })}
                     />
                   </Field>
                   <Field label="API Key">
                     <Input
                       type="password"
                       autoComplete="new-password"
+                      disabled={discovering === p.id}
                       value={p.apiKey}
                       placeholder={
                         p.keyConfigured
-                          ? "已配置，留空保留现有密钥"
+                          ? "请求地址不变时，留空保留原密钥"
                           : isLoopbackHttp(p.baseUrl)
-                            ? "本地回环地址（如 Ollama）可留空"
-                            : p.id === WORKBUDDY_PROVIDER_ID
-                              ? "粘贴 DSH 渠道转发 API Key"
-                              : p.id === DSH_PROVIDER_ID
-                                ? "粘贴 DSH 本地转发 API Key"
-                                : "输入 API Key"
+                            ? "本机接口未启用鉴权时可留空"
+                            : "输入 API Key"
                       }
                       onChange={(e) => edit(index, { apiKey: e.target.value })}
                     />
                   </Field>
+                  <Field label="供应商默认模型 ID">
+                    <Input
+                      list={"models-" + p.id}
+                      value={p.model}
+                      placeholder="从已导入的模型中选择，或输入模型 ID"
+                      onChange={(e) => edit(index, { model: e.target.value })}
+                    />
+                  </Field>
+                  <datalist id={"models-" + p.id}>
+                    {p.models?.map((model, i) => (
+                      <option key={i} value={model.id}>
+                        {model.name}
+                      </option>
+                    ))}
+                  </datalist>
                 </div>
+                <details className="model-provider-paths">
+                  <summary>高级设置 · 接口路径</summary>
+                  <div className="model-provider-fields">
+                    <Field label="请求路径">
+                      <Input
+                        value={p.completionsPath}
+                        placeholder="/v1/chat/completions"
+                        onChange={(e) =>
+                          edit(index, { completionsPath: e.target.value })
+                        }
+                      />
+                    </Field>
+                    <Field label="模型列表路径">
+                      <Input
+                        value={p.modelsPath ?? "/v1/models"}
+                        disabled={discovering === p.id}
+                        placeholder="/v1/models"
+                        onChange={(e) =>
+                          edit(index, { modelsPath: e.target.value })
+                        }
+                      />
+                    </Field>
+                  </div>
+                </details>
                 <div className="model-catalog">
                   <div className="model-catalog-head">
                     <div>
                       <strong>模型</strong>
-                      <p>配置模型 ID、显示名称和渠道容量上限。</p>
+                      <p>
+                        从接口获取并选择模型，也可以手动填写。保存后可测试默认模型。
+                      </p>
                     </div>
                     <div className="model-catalog-actions">
                       <Button
                         variant="outline"
                         size="sm"
-                        disabled={discovering === p.id || !p.baseUrl.trim()}
+                        disabled={
+                          !!discovering || !p.baseUrl.trim() || action.busy
+                        }
                         onClick={() => void discover(p)}
                       >
                         {discovering === p.id ? "正在获取…" : "获取模型与容量"}
@@ -525,6 +568,8 @@ function ProviderList({
                           placeholder="provider/model-id"
                           onChange={(e) =>
                             edit(index, {
+                              model:
+                                p.model === entry.id ? e.target.value : p.model,
                               models: (p.models ?? []).map((item, i) =>
                                 i === modelIndex
                                   ? {
@@ -614,6 +659,7 @@ function ProviderList({
                         aria-label={`移除模型 ${modelIndex + 1}`}
                         onClick={() =>
                           edit(index, {
+                            model: p.model === entry.id ? "" : p.model,
                             models: (p.models ?? []).filter(
                               (_, i) => i !== modelIndex
                             ),
@@ -657,7 +703,7 @@ function ProviderList({
                     {tested[p.id] && <span role="status">{tested[p.id]}</span>}
                   </div>
                   <Button
-                    disabled={action.busy || !dirty}
+                    disabled={action.busy || !!discovering || !dirty}
                     onClick={() => void saveProviders()}
                   >
                     保存供应商
@@ -669,135 +715,21 @@ function ProviderList({
         ))}
       </div>
       <div className="model-provider-add">
-        {addOpen && (
-          <div className="model-provider-add-card">
-            <div>
-              <strong>添加模型供应商</strong>
-              <p>选择预设，或配置任意 OpenAI 兼容接口。</p>
-            </div>
-            <div className="model-provider-presets">
-              <button
-                type="button"
-                aria-label="接入 WorkBuddy 模型"
-                disabled={items.length >= 12 || workbuddyConfigured}
-                onClick={() =>
-                  addProvider({
-                    id: WORKBUDDY_PROVIDER_ID,
-                    name: "WorkBuddy 国际版 (DSH)",
-                    baseUrl: WORKBUDDY_GATEWAY_URL,
-                    completionsPath: "/v1/chat/completions",
-                    modelsPath: "/v1/models",
-                    model: WORKBUDDY_MODEL,
-                    models: [
-                      {
-                        id: WORKBUDDY_MODEL,
-                        name: "DeepSeek V4.1 Flash · WorkBuddy 免费",
-                        contextTokens: 1000000,
-                        maxOutputTokens: 128000,
-                      },
-                    ],
-                    apiKey: "",
-                    keyConfigured: false,
-                  })
-                }
-              >
-                <strong>WorkBuddy</strong>
-                <span>DSH 渠道转发</span>
-              </button>
-              <button
-                type="button"
-                aria-label="接入 DSH 插件"
-                disabled={items.length >= 12 || dshConfigured}
-                onClick={() =>
-                  addProvider({
-                    id: DSH_PROVIDER_ID,
-                    name: "DSH Our Free Model",
-                    baseUrl: DSH_GATEWAY_URL,
-                    completionsPath: "/v1/chat/completions",
-                    modelsPath: "/v1/models",
-                    model: "kilo-auto/free",
-                    models: [defaultSpec("kilo-auto/free")],
-                    apiKey: "",
-                    keyConfigured: false,
-                  })
-                }
-              >
-                <strong>DSH 免费模型</strong>
-                <span>本地模型转发</span>
-              </button>
-              <button
-                type="button"
-                aria-label="接入 Ollama 本地模型"
-                disabled={
-                  items.length >= 12 ||
-                  items.some((p) => p.id === OLLAMA_PROVIDER_ID)
-                }
-                onClick={() =>
-                  addProvider({
-                    id: OLLAMA_PROVIDER_ID,
-                    name: "Ollama 本地模型",
-                    baseUrl: OLLAMA_GATEWAY_URL,
-                    completionsPath: "/v1/chat/completions",
-                    modelsPath: "/v1/models",
-                    model: OLLAMA_MODEL,
-                    models: [defaultSpec(OLLAMA_MODEL)],
-                    apiKey: "",
-                    keyConfigured: false,
-                  })
-                }
-              >
-                <strong>Ollama 本地模型</strong>
-                <span>127.0.0.1:11434 · 免密</span>
-              </button>
-              <button
-                type="button"
-                aria-label="添加供应商"
-                disabled={items.length >= 12}
-                onClick={() =>
-                  addProvider({
-                    id: "p" + Date.now().toString(36),
-                    name: "",
-                    baseUrl: "",
-                    completionsPath: "/v1/chat/completions",
-                    modelsPath: "/v1/models",
-                    model: "",
-                    models: [],
-                    apiKey: "",
-                    keyConfigured: false,
-                  })
-                }
-              >
-                <strong>自定义供应商</strong>
-                <span>OpenAI 兼容接口</span>
-              </button>
-            </div>
-            <div className="model-provider-add-footer">
-              <a
-                href="http://127.0.0.1:3080"
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                打开本机 DSH
-              </a>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => setAddOpen(false)}
-              >
-                取消
-              </Button>
-            </div>
-          </div>
-        )}
-        {!addOpen && (
-          <button
-            type="button"
-            className="model-provider-add-button"
-            disabled={items.length >= 12}
-            onClick={() => setAddOpen(true)}
+        <button
+          type="button"
+          className="model-provider-add-button"
+          disabled={items.length >= 12 || action.busy}
+          onClick={addProvider}
+        >
+          <span aria-hidden="true">＋</span> 添加模型供应商
+        </button>
+        {dirty && !items.some((p) => p.id === openProvider) && (
+          <Button
+            disabled={action.busy || !!discovering}
+            onClick={() => void saveProviders()}
           >
-            <span aria-hidden="true">＋</span> 添加模型供应商
-          </button>
+            保存供应商
+          </Button>
         )}
       </div>
     </section>
@@ -1032,7 +964,9 @@ function RoleBindings({
                           : 384000
                       }
                       value={
-                        r.maxOutputTokens === MAX_OUTPUT_AUTO ? "" : r.maxOutputTokens
+                        r.maxOutputTokens === MAX_OUTPUT_AUTO
+                          ? ""
+                          : r.maxOutputTokens
                       }
                       placeholder="跟随默认"
                       onChange={(e) =>

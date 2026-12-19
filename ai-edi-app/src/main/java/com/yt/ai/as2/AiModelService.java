@@ -97,7 +97,7 @@ public class AiModelService implements com.yt.ai.config.GracefulExecutors.Partic
     }
 
     private static final int MAX_PROVIDERS = 12;
-    private static final Duration DSH_CAPACITY_SNAPSHOT_MAX_AGE = Duration.ofMinutes(15);
+    private static final Duration CAPACITY_SNAPSHOT_MAX_AGE = Duration.ofMinutes(15);
 
     private volatile AgentModelPolicyService modelPolicy;
     private volatile com.yt.ai.config.AiGovernanceSettings governance;
@@ -132,7 +132,8 @@ public class AiModelService implements com.yt.ai.config.GracefulExecutors.Partic
             String host = u.getHost();
             return "http".equalsIgnoreCase(u.getScheme())
                     && host != null
-                    && ("127.0.0.1".equals(host) || "localhost".equalsIgnoreCase(host) || "[::1]".equals(host) || "::1".equals(host));
+                    // HTTP 本机免密仅允许明确回环 IP（与前端及 MappingAiController.resolveUrl 一致，规避 localhost 解析差异）
+                    && ("127.0.0.1".equals(host) || "[::1]".equals(host) || "::1".equals(host));
         } catch (IllegalArgumentException invalid) {
             return false;
         }
@@ -261,7 +262,7 @@ public class AiModelService implements com.yt.ai.config.GracefulExecutors.Partic
             String model = Objects.toString(p.model(), "").strip();
             if (name.isEmpty() || name.length() > 80 || model.isEmpty() || model.length() > 128)
                 throw new IllegalArgumentException("供应商「" + p.id() + "」的名称或默认模型无效");
-            var normalized = new Provider(p.id(), name, Objects.toString(p.baseUrl(), "").strip(), Objects.toString(p.completionsPath(), "").strip(), Objects.toString(p.modelsPath(), "/v1/models").strip(), model, null, normalizeModels(p.models(), p.id(), model));
+            var normalized = new Provider(p.id(), name, Objects.toString(p.baseUrl(), "").strip(), Objects.toString(p.completionsPath(), "").strip(), Objects.toString(p.modelsPath(), "/v1/models").strip(), model, null, normalizeModels(p.models(), model));
             String target = endpoint(normalized);
             String modelsTarget = modelsEndpoint(normalized);
             OutboundUrlGuard.validateModelEndpoint(target, isLoopbackHttpUrl(target), false);
@@ -293,18 +294,19 @@ public class AiModelService implements com.yt.ai.config.GracefulExecutors.Partic
     }
 
     private static List<ModelSpec> catalogModels(Provider provider) {
-        return provider.models().isEmpty()
-                ? List.of(defaultModelSpec(provider.id(), provider.model()))
-                : provider.models();
+        if (!provider.models().isEmpty()) return provider.models();
+        // 仅兼容历史上没有目录的单模型配置，新增连接的预算不依赖供应商品牌或模型名。
+        String modelId = provider.model();
+        if ("dsh-workbuddy-ai".equals(provider.id()) && "workbuddy-ai/deepseek-v4.1-flash".equals(modelId))
+            return List.of(new ModelSpec(modelId, "Deepseek-V4.1-Flash · WorkBuddy 免费", 1_000_000, 128_000));
+        return List.of(defaultModelSpec(modelId));
     }
 
-    private static ModelSpec defaultModelSpec(String providerId, String modelId) {
-        if ("dsh-workbuddy-ai".equals(providerId) && "workbuddy-ai/deepseek-v4.1-flash".equals(modelId))
-            return new ModelSpec(modelId, "Deepseek-V4.1-Flash · WorkBuddy 免费", 1_000_000, 128_000);
+    private static ModelSpec defaultModelSpec(String modelId) {
         return new ModelSpec(modelId, modelId, 32768, MAX_OUTPUT_AUTO);
     }
 
-    private static List<ModelSpec> normalizeModels(List<ModelSpec> requested, String providerId, String defaultModel) {
+    private static List<ModelSpec> normalizeModels(List<ModelSpec> requested, String defaultModel) {
         var models = new ArrayList<ModelSpec>();
         var ids = new HashSet<String>();
         for (var item : requested == null ? List.<ModelSpec>of() : requested) {
@@ -317,7 +319,7 @@ public class AiModelService implements com.yt.ai.config.GracefulExecutors.Partic
                 throw new IllegalArgumentException("供应商模型标识、名称或上下文/输出上限无效");
             models.add(item);
         }
-        if (!ids.contains(defaultModel)) models.add(0, defaultModelSpec(providerId, defaultModel));
+        if (!ids.contains(defaultModel)) models.add(0, defaultModelSpec(defaultModel));
         if (models.size() > 64) throw new IllegalArgumentException("每个供应商最多配置64个模型");
         return List.copyOf(models);
     }
@@ -406,7 +408,7 @@ public class AiModelService implements com.yt.ai.config.GracefulExecutors.Partic
             JsonNode root = json.readTree(response.body());
             JsonNode rows = root.path("data").isArray() ? root.path("data") : root.path("models");
             if (!rows.isArray()) throw new IllegalStateException("模型列表响应缺少 data 数组");
-            JsonNode capacities = dshCapacitySnapshot(request.uri());
+            JsonNode capacities = localCapacitySnapshot(id, request.uri());
             var discovered = new ArrayList<DiscoveredModel>();
             var ids = new HashSet<String>();
             for (JsonNode row : rows) {
@@ -450,24 +452,27 @@ public class AiModelService implements com.yt.ai.config.GracefulExecutors.Partic
         }
     }
 
-    private JsonNode dshCapacitySnapshot(URI endpoint) {
-        if (!"http".equalsIgnoreCase(endpoint.getScheme()) || !"/v1/models".equals(endpoint.getRawPath())
+    private JsonNode localCapacitySnapshot(String providerId, URI endpoint) {
+        if (!"http".equalsIgnoreCase(endpoint.getScheme()) || !validProviderId(providerId)
                 || !Set.of("127.0.0.1", "[::1]", "::1").contains(endpoint.getHost()))
             return MissingNode.getInstance();
         try {
-            var snapshot = store.read("ai/dsh-model-capacities.json", JsonNode.class);
+            // 不同连接可返回同名模型，容量快照必须与连接及模型列表地址一致。旧插件仍可读取原文件。
+            var snapshot = store.read("ai/model-capacities/" + providerId + ".json", JsonNode.class);
+            if (snapshot == null && "/v1/models".equals(endpoint.getRawPath()))
+                snapshot = store.read("ai/dsh-model-capacities.json", JsonNode.class);
             if (snapshot == null || !endpoint.toString().equals(firstText(snapshot, "endpoint")))
                 return MissingNode.getInstance();
             var timestamp = snapshot.path("generatedAt");
             if (!timestamp.isIntegralNumber() || !timestamp.canConvertToLong()) return MissingNode.getInstance();
             long generatedAt = timestamp.longValue();
             long now = System.currentTimeMillis();
-            if (generatedAt > now || generatedAt < now - DSH_CAPACITY_SNAPSHOT_MAX_AGE.toMillis())
+            if (generatedAt > now || generatedAt < now - CAPACITY_SNAPSHOT_MAX_AGE.toMillis())
                 return MissingNode.getInstance();
             var models = snapshot.path("models");
             return models.isObject() ? models : MissingNode.getInstance();
         } catch (IOException | IllegalArgumentException e) {
-            log.warn("读取本机 DSH 模型容量快照失败，使用网关模型列表 ({})", e.getClass().getSimpleName());
+            log.warn("读取本机模型容量快照失败，使用网关模型列表 ({})", e.getClass().getSimpleName());
             return MissingNode.getInstance();
         }
     }

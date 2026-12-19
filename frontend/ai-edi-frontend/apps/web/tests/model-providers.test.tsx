@@ -59,7 +59,7 @@ beforeEach(() => {
           },
         ],
       }
-    } else if (url.endsWith("/ai/model/providers/deepseek/discover"))
+    } else if (url.endsWith("/discover"))
       data = {
         metadataComplete: false,
         models: [
@@ -243,7 +243,6 @@ it("sends a new provider's key once and never echoes the configured flag", async
   render(<ModelProvidersPanel />)
   await screen.findByRole("combobox", { name: "意图识别已配置模型" })
   await user.click(screen.getByRole("button", { name: "添加模型供应商" }))
-  await user.click(screen.getByRole("button", { name: "添加供应商" }))
   const added = screen.getByRole("group", { name: "新供应商" })
   await user.type(within(added).getByLabelText("名称"), "Qwen")
   await user.type(
@@ -295,80 +294,74 @@ it("sends a new provider's key once and never echoes the configured flag", async
   expect(body.items[1].id).toMatch(/^[a-z0-9][a-z0-9_-]{0,31}$/)
 })
 
-it("adds the DSH plugin as a local OpenAI-compatible provider", async () => {
+it("uses one compatible connection for local gateways and imports only chosen models", async () => {
   const user = userEvent.setup()
   render(<ModelProvidersPanel />)
-  await screen.findByRole("combobox", { name: "意图识别已配置模型" })
-  await user.click(screen.getByRole("button", { name: "添加模型供应商" }))
-  await user.click(screen.getByRole("button", { name: "接入 DSH 插件" }))
-  const dsh = screen.getByRole("group", { name: "DSH Our Free Model" })
+  await user.click(
+    await screen.findByRole("button", { name: "添加模型供应商" })
+  )
+  expect(screen.queryByText(/DSH|WorkBuddy|Ollama/)).toBeNull()
+  const panel = within(screen.getByRole("group", { name: "新供应商" }))
+  await user.type(panel.getByLabelText("名称"), "研发网关")
   expect(
-    (within(dsh).getByLabelText("API 基础地址") as HTMLInputElement).value
-  ).toBe("http://127.0.0.1:18899")
+    screen
+      .getByRole("group", { name: "研发网关" })
+      .classList.contains("is-open")
+  ).toBe(true)
+  const endpoint = panel.getByLabelText("API 基础地址")
+  await user.type(endpoint, "http://127.0.0.1:18899/v1")
+  expect(panel.getByText(/本地可免密/)).toBeTruthy()
+  await user.click(panel.getByRole("button", { name: "获取模型与容量" }))
+  expect(await panel.findByText("已选择 0 个模型")).toBeTruthy()
+  await user.click(panel.getByRole("checkbox", { name: /DeepSeek Coder/ }))
+  await user.click(panel.getByRole("button", { name: "导入选中模型" }))
   expect(
-    (within(dsh).getByLabelText("供应商默认模型 ID") as HTMLInputElement).value
-  ).toBe("kilo-auto/free")
-  await user.type(within(dsh).getByLabelText("API Key"), "local-gateway-key")
-  await user.click(screen.getByRole("button", { name: "保存供应商" }))
+    (panel.getByLabelText("供应商默认模型 ID") as HTMLInputElement).value
+  ).toBe("deepseek-coder")
+  await user.click(panel.getByRole("button", { name: "保存供应商" }))
   await waitFor(() => expect(puts("/ai/model/providers")).toHaveLength(1))
-  expect(puts("/ai/model/providers")[0].items[1]).toEqual({
-    id: "dsh-our-free-model",
-    name: "DSH Our Free Model",
-    baseUrl: "http://127.0.0.1:18899",
+  const item = puts("/ai/model/providers")[0].items[1]
+  expect(item).toEqual({
+    id: expect.stringMatching(/^p[0-9]+-[0-9]+$/),
+    name: "研发网关",
+    baseUrl: "http://127.0.0.1:18899/v1",
     completionsPath: "/v1/chat/completions",
     modelsPath: "/v1/models",
-    model: "kilo-auto/free",
+    model: "deepseek-coder",
     models: [
       {
-        id: "kilo-auto/free",
-        name: "kilo-auto/free",
+        id: "deepseek-coder",
+        name: "DeepSeek Coder",
         contextTokens: 32768,
         maxOutputTokens: 0,
       },
     ],
-    apiKey: "local-gateway-key",
+    apiKey: "",
   })
 })
 
-it("adds the WorkBuddy international model through the channel relay", async () => {
+it("invalidates discovery on endpoint or key changes and supports custom paths", async () => {
   const user = userEvent.setup()
   render(<ModelProvidersPanel />)
-  await screen.findByRole("combobox", { name: "意图识别已配置模型" })
-  await user.click(screen.getByRole("button", { name: "添加模型供应商" }))
-  await user.click(screen.getByRole("button", { name: "接入 WorkBuddy 模型" }))
-  const workbuddy = screen.getByRole("group", {
-    name: "WorkBuddy 国际版 (DSH)",
-  })
-  expect(
-    (within(workbuddy).getByLabelText("API 基础地址") as HTMLInputElement).value
-  ).toBe("http://127.0.0.1:18326")
-  expect(
-    (within(workbuddy).getByLabelText("供应商默认模型 ID") as HTMLInputElement)
-      .value
-  ).toBe("workbuddy-ai/deepseek-v4.1-flash")
-  await user.type(
-    within(workbuddy).getByLabelText("API Key"),
-    "channel-relay-key"
+  const panel = within(await screen.findByRole("group", { name: "DeepSeek" }))
+  await user.click(panel.getByText("展开编辑模型及容量 ↓"))
+  await user.click(panel.getByText("高级设置 · 接口路径"))
+  const path = panel.getByLabelText("模型列表路径")
+  await user.clear(path)
+  await user.type(path, "/catalog")
+  const discover = panel.getByRole("button", { name: "获取模型与容量" })
+  await user.click(discover)
+  expect(await panel.findByText("发现 3 个模型")).toBeTruthy()
+  const request = fetchMock.mock.calls.find(([url]) =>
+    url.endsWith("/discover")
   )
-  await user.click(screen.getByRole("button", { name: "保存供应商" }))
-  await waitFor(() => expect(puts("/ai/model/providers")).toHaveLength(1))
-  expect(puts("/ai/model/providers")[0].items[1]).toEqual({
-    id: "dsh-workbuddy-ai",
-    name: "WorkBuddy 国际版 (DSH)",
-    baseUrl: "http://127.0.0.1:18326",
-    completionsPath: "/v1/chat/completions",
-    modelsPath: "/v1/models",
-    model: "workbuddy-ai/deepseek-v4.1-flash",
-    models: [
-      {
-        id: "workbuddy-ai/deepseek-v4.1-flash",
-        name: "DeepSeek V4.1 Flash · WorkBuddy 免费",
-        contextTokens: 1000000,
-        maxOutputTokens: 128000,
-      },
-    ],
-    apiKey: "channel-relay-key",
-  })
+  expect(JSON.parse(request![1].body).modelsPath).toBe("/catalog")
+  await user.type(panel.getByLabelText("API Key"), "replacement")
+  expect(panel.queryByText("发现 3 个模型")).toBeNull()
+  await user.click(discover)
+  expect(await panel.findByText("发现 3 个模型")).toBeTruthy()
+  await user.clear(panel.getByLabelText("API 基础地址"))
+  expect(panel.queryByText("发现 3 个模型")).toBeNull()
 })
 
 it("clears a phase binding when it follows the default model", async () => {
@@ -397,36 +390,27 @@ it("clears a phase binding when it follows the default model", async () => {
   })
 })
 
-it("adds the Ollama local model provider cleanly without requiring an API key", async () => {
+it("allows independent connections to the same service with a manually entered model", async () => {
   const user = userEvent.setup()
   render(<ModelProvidersPanel />)
-  await screen.findByRole("combobox", { name: "意图识别已配置模型" })
-  await user.click(screen.getByRole("button", { name: "添加模型供应商" }))
-  await user.click(screen.getByRole("button", { name: "接入 Ollama 本地模型" }))
-  const ollama = await screen.findByRole("group", {
-    name: "Ollama 本地模型",
-  })
-  expect(
-    (within(ollama).getByLabelText("API 基础地址") as HTMLInputElement).value
-  ).toBe("http://127.0.0.1:11434")
-  expect(within(ollama).getByText(/本地可免密/)).toBeTruthy()
+  const add = await screen.findByRole("button", { name: "添加模型供应商" })
+  for (const name of ["网关一", "网关二"]) {
+    await user.click(add)
+    const panel = within(screen.getByRole("group", { name: "新供应商" }))
+    await user.type(panel.getByLabelText("名称"), name)
+    await user.type(
+      panel.getByLabelText("API 基础地址"),
+      "http://127.0.0.1:11434"
+    )
+    await user.click(panel.getByRole("button", { name: /手动添加/ }))
+    await user.type(panel.getByLabelText(name + "模型1 ID"), "qwen2.5:14b")
+  }
   await user.click(screen.getByRole("button", { name: "保存供应商" }))
   await waitFor(() => expect(puts("/ai/model/providers")).toHaveLength(1))
-  expect(puts("/ai/model/providers")[0].items[1]).toEqual({
-    id: "ollama",
-    name: "Ollama 本地模型",
-    baseUrl: "http://127.0.0.1:11434",
-    completionsPath: "/v1/chat/completions",
-    modelsPath: "/v1/models",
-    model: "qwen2.5:14b",
-    models: [
-      {
-        id: "qwen2.5:14b",
-        name: "qwen2.5:14b",
-        contextTokens: 32768,
-        maxOutputTokens: 0,
-      },
-    ],
-    apiKey: "",
-  })
+  const [, a, b] = puts("/ai/model/providers")[0].items
+  expect(a.id).not.toBe(b.id)
+  expect(a.model).toBe("qwen2.5:14b")
+  expect(b.model).toBe(a.model)
+  expect(a.models).toEqual(b.models)
+  expect(a.apiKey).toBe("")
 })

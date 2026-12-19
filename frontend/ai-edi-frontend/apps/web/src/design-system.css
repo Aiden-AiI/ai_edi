@@ -1648,8 +1648,7 @@ a {
 }
 
 .model-provider-heading:hover,
-.model-provider-add-button:hover:not(:disabled),
-.model-provider-presets button:hover:not(:disabled) {
+.model-provider-add-button:hover:not(:disabled) {
   background: var(--cp-surface-hover);
   border-color: var(--cp-border-strong);
 }

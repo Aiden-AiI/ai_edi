@@ -1442,8 +1442,13 @@ main#main {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 14px 16px;
 }
-.model-provider-fields > .field:last-child {
-  grid-column: 1 / -1;
+.model-provider-paths summary {
+  cursor: pointer;
+  color: var(--muted-foreground);
+  font-size: 13px;
+}
+.model-provider-paths[open] summary {
+  margin-bottom: 12px;
 }
 .model-provider-fields .field,
 .model-entry .field {
@@ -1638,71 +1643,13 @@ main#main {
   border-color: #9aa8ba;
   background: #f8fafc;
 }
-.model-provider-add-button:focus-visible,
-.model-provider-presets button:focus-visible {
+.model-provider-add-button:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: 2px;
 }
-.model-provider-add-button:disabled,
-.model-provider-presets button:disabled {
+.model-provider-add-button:disabled {
   cursor: default;
   opacity: 0.45;
-}
-.model-provider-add-card {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  padding: 16px;
-  border-radius: 8px;
-  background: var(--muted);
-}
-.model-provider-add-card > div:first-child > strong {
-  font-size: 14px;
-}
-.model-provider-add-card p {
-  margin: 3px 0 0;
-  color: var(--muted-foreground);
-  font-size: 12px;
-}
-.model-provider-presets {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-}
-.model-provider-presets button {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 3px;
-  min-height: 66px;
-  padding: 11px 12px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--card);
-  color: var(--foreground);
-  cursor: pointer;
-  text-align: left;
-}
-.model-provider-presets button:hover:not(:disabled) {
-  border-color: #a9b5c5;
-  background: #fbfcfe;
-}
-.model-provider-presets button strong {
-  font-size: 13px;
-  font-weight: 650;
-}
-.model-provider-presets button span {
-  color: var(--muted-foreground);
-  font-size: 11px;
-}
-.model-provider-add-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-.model-provider-add-footer a {
-  color: var(--primary);
-  font-size: 12px;
 }
 .model-role-section {
   padding-top: 28px;
@@ -1800,8 +1747,7 @@ main#main {
     grid-row: 1;
   }
   .model-provider-fields,
-  .model-entry,
-  .model-provider-presets {
+  .model-entry {
     grid-template-columns: minmax(0, 1fr);
   }
   .model-catalog-head,
@@ -1819,9 +1765,6 @@ main#main {
   }
   .model-discovery-list > label > small {
     grid-column: 2;
-  }
-  .model-provider-fields > .field:last-child {
-    grid-column: auto;
   }
   .model-provider-actions,
   .model-role-footer {

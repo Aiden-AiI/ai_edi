@@ -109,21 +109,6 @@ bash scripts/dev.sh
 
 脚本会构建包含 React 前端的 JAR、在后台启动 EDI 后端，然后打开 <http://127.0.0.1:8091/#/partners>。前端由 Java 服务直接提供，无需另外启动 Vite 或静态服务器。EDI 后端日志位于 `data/dev/backend.log`。
 
-DSH 和 Our Free Model 插件由 `deepseek-harness` 独立启动、停止和配置。使用本地免费模型时，请在 DSH 中启用 `127.0.0.1:18899` 转发，并在 EDI 的模型提供商配置中使用基础地址 `http://127.0.0.1:18899`、请求路径 `/v1/chat/completions`。EDI 启动脚本不管理 DSH 进程，也不修改 `~/.dsh/` 下的配置；模型服务未运行不会阻止 EDI 启动，但相关模型调用需要该服务可用。`status` 仅对 `18899` 做只读连接检查。
-
-使用 Our Free Model 的 **渠道网关**时，可将 `scripts/dsh-model-capacities.mjs` 复制到 `~/.dsh/profiles/desktop/`，在同目录的 `cordis.patch.yml` 追加以下条目。将端口改成 EDI 中配置的渠道网关端口，`snapshot` 设为实际 AS2 数据目录下的 `ai/dsh-model-capacities.json` 绝对路径。AS2 数据目录由 `EDI_AS2_DATA_DIR` 指定，默认相对于 EDI 工作目录为 `data/as2`。启动 EDI 后该目录应可由运行 DSH 的同一用户写入。
-
-```yaml
-- insert:
-    - id: ai-edi-model-capacities
-      name: ./dsh-model-capacities.mjs
-      config:
-        endpoint: http://127.0.0.1:18326/v1/models
-        snapshot: /path/to/ai-edi/data/as2/ai/dsh-model-capacities.json
-```
-
-DSH 启动、渠道变化和定期刷新时会导出容量。EDI 的「获取模型与容量」优先使用网关返回值，并用同地址、同模型且 15 分钟内生成的快照补齐缺少的字段。此配置位于 DSH 桌面 profile 里，会随 Our Free Model 升级保留。卸载时移除该配置条目和容量文件即可。
-
 如果本项目已在终端或 IDEA 正常运行，脚本会复用已有实例，避免重复启动。修改代码后用 `restart` 重新构建并重启：
 
 ```bash
@@ -139,6 +124,35 @@ bash scripts/dev.sh start --no-build
 ```
 
 当前 `dev` 配置连接远程 MySQL `193.112.200.12:13306/ai_edi`，不是旧 H2 文件库。原业务数据已迁移；AS2 报文、私钥及文件配置保存在项目 `data/as2/`，原密钥密码从 `.env.local` 加载。请一起保留和备份数据库、`data/as2/` 与 `.env.local`，不要把密钥文件提交 Git。
+
+### 接入 OpenAI 兼容模型
+
+在「AI 配置 → 模型 → 添加模型供应商」新建连接。每个连接有独立的名称、基础地址、API Key、模型目录和默认模型。同一个服务可以添加多次，已配置的连接无需重建。
+
+1. 填写名称和基础地址。远端使用 HTTPS，本机可用 `http://127.0.0.1:端口`。本机指 EDI 后端所在的运行环境，容器内的回环地址通常无法访问宿主机。仅未启用鉴权的本机 HTTP 接口可留空密钥。
+2. 默认使用 `/v1/chat/completions` 与 `/v1/models`。基础地址已有 `/v1` 时自动去重，非标准路径在「高级设置」里调整。更换请求地址时重新填写对应密钥。
+3. 点击「获取模型与容量」，勾选需要的模型再导入。若服务不提供模型列表，可直接填默认模型 ID 或手动添加。确认上下文和输出预算后保存，展开连接测试默认模型，再按任务绑定模型角色。
+4. 本机网关与云端使用同一入口。例如已开启转发的 DSH 可填 `http://127.0.0.1:18899`，Ollama 可填 `http://127.0.0.1:11434`。请按实际服务填写端口和模型 ID。EDI 不负责启动这些服务。
+
+**可选的本机容量补充**。网关只公布模型 ID 时，可在 AS2 数据目录创建 `ai/model-capacities/<供应商ID>.json`。供应商 ID 见保存后的名称下方。文件的 `endpoint` 必须与模型列表完整 URL 相同，`generatedAt` 为毫秒时间戳，`models` 以模型 ID 为键，值含 `context_window` 和 `max_tokens`。仅补齐列表中已有模型的缺失值，快照有效期 15 分钟。
+
+<details>
+<summary>旧版 DSH 容量导出配置（可选）</summary>
+
+使用 Our Free Model 的 **渠道网关**时，可将 `scripts/dsh-model-capacities.mjs` 复制到 `~/.dsh/profiles/desktop/`，在同目录的 `cordis.patch.yml` 追加以下条目。将端口改成 EDI 中配置的渠道网关端口，`snapshot` 设为实际 AS2 数据目录下的 `ai/dsh-model-capacities.json` 绝对路径。AS2 数据目录由 `EDI_AS2_DATA_DIR` 指定，默认相对于 EDI 工作目录为 `data/as2`。启动 EDI 后该目录应可由运行 DSH 的同一用户写入。
+
+```yaml
+- insert:
+    - id: ai-edi-model-capacities
+      name: ./dsh-model-capacities.mjs
+      config:
+        endpoint: http://127.0.0.1:18326/v1/models
+        snapshot: /path/to/ai-edi/data/as2/ai/dsh-model-capacities.json
+```
+
+DSH 启动、渠道变化和定期刷新时会导出容量。EDI 的「获取模型与容量」优先使用网关返回值，并用同地址、同模型且 15 分钟内生成的快照补齐缺少的字段。此配置位于 DSH 桌面 profile 里，会随 Our Free Model 升级保留。卸载时移除该配置条目和容量文件即可。
+
+</details>
 
 ### 启动网关并查看工具
 

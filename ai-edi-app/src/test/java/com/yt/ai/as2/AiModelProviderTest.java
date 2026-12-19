@@ -129,8 +129,11 @@ class AiModelProviderTest {
     void previousWorkBuddyProviderGetsFreeChannelCapacityWithoutSwitchingModelId() throws Exception {
         when(store.get("AGENT_MODEL_POLICY", "model-policy", AgentModelPolicyService.Settings.class))
                 .thenReturn(AgentModelPolicyService.Settings.EMPTY);
-        var saved = service.saveProviders(new AiModelService.Providers(0, List.of(
-                new AiModelService.Provider("dsh-workbuddy-ai", "WorkBuddy 国际版 (DSH)", "http://127.0.0.1:18326", "/v1/chat/completions", "workbuddy-ai/deepseek-v4.1-flash", "relay-key"))));
+        var file = directory.resolve("ai/providers.json");
+        Files.createDirectories(file.getParent());
+        json.writeValue(file.toFile(), new AiModelService.Providers(1, List.of(
+                new AiModelService.Provider("dsh-workbuddy-ai", "WorkBuddy 国际版 (DSH)", "http://127.0.0.1:18326", "/v1/chat/completions", "workbuddy-ai/deepseek-v4.1-flash", ""))));
+        var saved = service.providers();
         var model = saved.items().get(0).models().get(0);
         assertEquals("workbuddy-ai/deepseek-v4.1-flash", model.id());
         assertEquals(1_000_000, model.contextTokens());
@@ -194,6 +197,44 @@ class AiModelProviderTest {
         assertNull(result.models().get(1).contextTokens());
         assertNull(result.models().get(1).maxOutputTokens());
         assertFalse(result.metadataComplete());
+    }
+
+    @Test
+    void newProviderUsesGenericBudgetEvenWhenModelMatchesLegacyRelay() throws Exception {
+        when(store.get("AGENT_MODEL_POLICY", "model-policy", AgentModelPolicyService.Settings.class))
+                .thenReturn(AgentModelPolicyService.Settings.EMPTY);
+        String model = "workbuddy-ai/deepseek-v4.1-flash";
+        var saved = service.saveProviders(new AiModelService.Providers(0, List.of(
+                new AiModelService.Provider("dsh-workbuddy-ai", "网关", "http://127.0.0.1:18326/v1", "/v1/chat/completions", model, ""))));
+        assertEquals(List.of(new AiModelService.ModelSpec(model, model, 32768, AiModelService.MAX_OUTPUT_AUTO)),
+                saved.items().get(0).models());
+    }
+
+    @Test
+    void loopbackHttpBypassAcceptsOnlyLiteralLoopbackIps() {
+        assertTrue(AiModelService.isLoopbackHttpUrl("http://127.0.0.1:18899"));
+        assertTrue(AiModelService.isLoopbackHttpUrl("http://[::1]:11434"));
+        assertFalse(AiModelService.isLoopbackHttpUrl("http://localhost:18899"));
+        assertFalse(AiModelService.isLoopbackHttpUrl("http://127.0.0.2:18899"));
+        assertFalse(AiModelService.isLoopbackHttpUrl("http://example.com"));
+        assertFalse(AiModelService.isLoopbackHttpUrl("https://127.0.0.1:18899"));
+    }
+
+    @Test
+    void localCapacityMetadataIsScopedToConnectionAndExactCatalogUrl() throws Exception {
+        mockModelListing("{\"data\":[{\"id\":\"team/chat\"}]}");
+        var file = directory.resolve("ai/model-capacities/team-a.json");
+        Files.createDirectories(file.getParent());
+        json.writeValue(file.toFile(), Map.of(
+                "endpoint", "http://127.0.0.1:12001/proxy/models",
+                "generatedAt", System.currentTimeMillis(),
+                "models", Map.of("team/chat", Map.of("context_window", 65536, "max_tokens", 4096))));
+        var draft = new AiModelService.DiscoveryRequest("http://127.0.0.1:12001", "/proxy/models", "");
+        assertEquals(List.of(new AiModelService.DiscoveredModel("team/chat", "team/chat", 65536, 4096)),
+                service.discoverModels("team-a", draft).models());
+        assertNull(service.discoverModels("team-b", draft).models().get(0).contextTokens());
+        assertNull(service.discoverModels("team-a", new AiModelService.DiscoveryRequest(
+                draft.baseUrl(), "/other/models", "")).models().get(0).contextTokens());
     }
 
     @Test
