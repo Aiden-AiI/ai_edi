@@ -157,22 +157,60 @@ ERR_FILE=""
 LOCK_PID=""
 LOCK_HELD="false"
 
+terminate_lock_pid() {
+  local pid="$1"
+  local i=0
+  if [ -z "${pid}" ] || ! kill -0 "${pid}" 2>/dev/null; then
+    return 0
+  fi
+  kill "${pid}" 2>/dev/null || true
+  while kill -0 "${pid}" 2>/dev/null && [ "${i}" -lt 20 ]; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  if kill -0 "${pid}" 2>/dev/null; then
+    kill -9 "${pid}" 2>/dev/null || true
+  fi
+  wait "${pid}" 2>/dev/null || true
+}
+
 cleanup() {
+  local exit_code=$?
+  # 防止重复进入；INT/TERM 经独立 trap 转为 exit，保证清理逻辑仅在 EXIT 时执行一次。
+  trap - EXIT INT TERM
   if [ "${LOCK_HELD}" = "true" ] && [ -n "${LOCK_PID}" ] && kill -0 "${LOCK_PID}" 2>/dev/null; then
     printf "SELECT RELEASE_LOCK('%s');\nQUIT;\n" "${MIGRATION_LOCK_NAME}" >&3 2>/dev/null || true
+    # 立即关闭写端向锁会话投递 EOF，避免子进程卡死时等待无限阻塞并导致明文 mysql.cnf 残留。
+    exec 3>&- 2>/dev/null || true
     IFS= read -r -t 5 _ <&4 || true
-    wait "${LOCK_PID}" 2>/dev/null || true
-  elif [ -n "${LOCK_PID}" ] && kill -0 "${LOCK_PID}" 2>/dev/null; then
-    kill "${LOCK_PID}" 2>/dev/null || true
-    wait "${LOCK_PID}" 2>/dev/null || true
+    exec 4<&- 2>/dev/null || true
+    if kill -0 "${LOCK_PID}" 2>/dev/null; then
+      local i=0
+      while kill -0 "${LOCK_PID}" 2>/dev/null && [ "${i}" -lt 10 ]; do
+        sleep 0.1
+        i=$((i + 1))
+      done
+    fi
+    if kill -0 "${LOCK_PID}" 2>/dev/null; then
+      terminate_lock_pid "${LOCK_PID}"
+    else
+      wait "${LOCK_PID}" 2>/dev/null || true
+    fi
+  else
+    exec 3>&- 2>/dev/null || true
+    exec 4<&- 2>/dev/null || true
+    if [ -n "${LOCK_PID}" ]; then
+      terminate_lock_pid "${LOCK_PID}"
+    fi
   fi
-  exec 3>&- 2>/dev/null || true
-  exec 4<&- 2>/dev/null || true
   if [ -n "${TMP_DIR}" ] && [ -d "${TMP_DIR}" ]; then
     rm -rf "${TMP_DIR}"
   fi
+  return "${exit_code}"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 if [ "${DRY_RUN}" = "true" ]; then
   for sql in "${ORDERED_SQL[@]}"; do
