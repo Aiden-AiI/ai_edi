@@ -18,6 +18,7 @@ import com.yt.ai.infrastructure.dao.Inventory846Mapper;
 import com.yt.ai.infrastructure.dao.Invoice810Mapper;
 import com.yt.ai.infrastructure.dao.Ma1FoundationMapper;
 import com.yt.ai.infrastructure.dao.MetricsRollupMapper;
+import com.yt.ai.infrastructure.dao.OpsWorkItemMapper;
 import com.yt.ai.infrastructure.dao.Order850Mapper;
 import com.yt.ai.infrastructure.dao.Order855Mapper;
 import com.yt.ai.infrastructure.dao.Order856Mapper;
@@ -148,6 +149,11 @@ public class PersistenceConfiguration {
     @Bean
     public Ma1FoundationMapper ma1FoundationMapper(DataSource source, OrderWorkerSettings settings) {
         return new Ma1FoundationMapper(source, settings.isSchemaInitEnabled());
+    }
+    @Bean
+    @DependsOn("ma1FoundationMapper")
+    public OpsWorkItemMapper opsWorkItemMapper(DataSource source) {
+        return new OpsWorkItemMapper(source);
     }
     @Bean
     @DependsOn({"ma1FoundationMapper","order850Mapper","order855Mapper","order856Mapper","invoice810Mapper","inventory846Mapper","inventory846ImapMapper","documentReconcileMapper","p1PlatformMapper","metricsRollupMapper","p2AiMapper","webhookMapper","workflowMapper","workflowMappingMapper","workflowPortLogMapper","governanceMapper","aiUsageMapper","alertMapper","exceptionHubMapper","inventory846GateMapper","dataGovernanceMapper","partnerGuideMapper","as2AsyncMdnMapper"})

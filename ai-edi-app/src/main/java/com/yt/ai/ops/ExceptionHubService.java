@@ -67,6 +67,7 @@ public class ExceptionHubService {
     private volatile AiGatewayService aiGateway;
     private volatile PartnerGuideService partnerGuides;
     private volatile DataGovernanceService dataGovernance;
+    private volatile OpsWorkItemService workItems;
 
     @Autowired
     public ExceptionHubService(IExceptionHubRepository repository, AlertDispatchService alerts) {
@@ -92,6 +93,11 @@ public class ExceptionHubService {
     @Autowired(required = false)
     void attachDataGovernance(DataGovernanceService dataGovernance) {
         this.dataGovernance = dataGovernance;
+    }
+
+    @Autowired(required = false)
+    void attachWorkItems(OpsWorkItemService workItems) {
+        this.workItems = workItems;
     }
 
     /** 幂等写入/聚拢异常单；若为首次触发或已关闭后复发，则派发运维告警（绝不向主链路抛错）。 */
@@ -130,6 +136,7 @@ public class ExceptionHubService {
                 now,
                 now);
         UpsertOutcome outcome = repository.upsertOpen(candidate);
+        projectWorkItemSafely(outcome.item());
         if (outcome.newlyTriggered() && alerts != null) {
             try {
                 ErrorCodePlaybook pb = ErrorCodePlaybookCatalog.get(errorCode);
@@ -347,7 +354,7 @@ public class ExceptionHubService {
         }
         String cleanAssignee = cleanField(assignee, "", 128);
         String cleanNote = cleanField(resolutionNote, "", 512);
-        return repository.updateCase(
+        ExceptionCase saved = repository.updateCase(
                         RbacModels.DEFAULT_ORG_ID,
                         current.id(),
                         status,
@@ -355,6 +362,8 @@ public class ExceptionHubService {
                         cleanNote,
                         clock.millis())
                 .orElseThrow(() -> new NoSuchElementException("异常单不存在: " + current.id()));
+        projectWorkItemSafely(saved);
+        return saved;
     }
 
     /**
@@ -393,7 +402,8 @@ public class ExceptionHubService {
                                 ExceptionStatus.RESOLVED,
                                 item.assignee(),
                                 cleanField("异步重放已真实送达确认：" + cleanDetail, "异步重放已送达", 512),
-                                now);
+                                now)
+                                .ifPresent(this::projectWorkItemSafely);
                     }
                 } else {
                     if (item.status() == ExceptionStatus.IN_PROGRESS) {
@@ -403,10 +413,24 @@ public class ExceptionHubService {
                                 ExceptionStatus.OPEN,
                                 item.assignee(),
                                 cleanField("异步重放后台发送失败（未关闭异常单）：" + cleanDetail, "异步重放失败", 512),
-                                now);
+                                now)
+                                .ifPresent(this::projectWorkItemSafely);
                     }
                 }
             });
+        }
+    }
+
+    private void projectWorkItemSafely(ExceptionCase item) {
+        OpsWorkItemService svc = this.workItems;
+        if (svc == null || item == null) {
+            return;
+        }
+        // 待办投影同步属于衍生视图，失败仅记录告警，绝不回滚或阻断主异常中心写入。
+        try {
+            svc.projectException(item);
+        } catch (Exception ex) {
+            log.warn("同步待办投影失败 exceptionId={}: {}", item.id(), ex.getMessage());
         }
     }
 
