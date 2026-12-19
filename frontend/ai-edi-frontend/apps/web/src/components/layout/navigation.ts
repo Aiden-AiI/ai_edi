@@ -1,6 +1,7 @@
 /** 左侧主导航收敛为 4 个工作区；AI 助手作为顶栏全局独立入口，保留原路由与面包屑口径。 */
 export const WORKSPACE_GROUPS = ["工作台", "单据", "接入", "治理"] as const
 export const GLOBAL_AI_GROUP = "AI 助手"
+export const CUSTOM_RECONCILE_ROUTE = "custom-reconcile"
 
 /** Sections of a page reached from the sidebar; the first one is the page's default. */
 export const subNavigation: Record<string, [string, string][]> = {
